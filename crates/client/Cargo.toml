@@ -1,0 +1,6 @@
+[package]
+name = "discord-client"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
