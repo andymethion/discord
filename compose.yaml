@@ -4,11 +4,11 @@ services:
   postgres:
     image: docker.io/library/postgres:19-alpine
     environment:
-      POSTGRES_USER: discord
-      POSTGRES_PASSWORD: discord
-      POSTGRES_DB: discord
+      POSTGRES_USER: "${POSTGRES_USER:-discord}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-discord}"
+      POSTGRES_DB: "${POSTGRES_DB:-discord}"
     ports:
-      - "127.0.0.1:15432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -21,7 +21,7 @@ services:
     image: docker.io/valkey/valkey:9-alpine
     command: ["valkey-server", "--appendonly", "yes"]
     ports:
-      - "127.0.0.1:16379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - valkey-data:/data
     healthcheck:
@@ -34,7 +34,7 @@ services:
     image: docker.io/scylladb/scylla:2026.4
     command: ["--developer-mode", "1", "--smp", "1"]
     ports:
-      - "127.0.0.1:19042:9042"
+      - "127.0.0.1:9042:9042"
     volumes:
       - scylla-data:/var/lib/scylla
 
@@ -42,11 +42,11 @@ services:
     image: docker.io/dxflrs/garage:v2.6.0
     command: ["/garage", "-c", "/etc/garage.toml", "server"]
     environment:
-      GARAGE_RPC_SECRET: "0000000000000000000000000000000000000000000000000000000000000000"
-      GARAGE_ADMIN_TOKEN: "discord-local-admin-token"
+      GARAGE_RPC_SECRET: "${GARAGE_RPC_SECRET:-0000000000000000000000000000000000000000000000000000000000000000}"
+      GARAGE_ADMIN_TOKEN: "${GARAGE_ADMIN_TOKEN:-discord-local-admin-token}"
     ports:
-      - "127.0.0.1:13900:3900"
-      - "127.0.0.1:13903:3903"
+      - "127.0.0.1:3900:3900"
+      - "127.0.0.1:3903:3903"
     volumes:
       - ./garage.toml:/etc/garage.toml:ro,z
       - garage-meta:/var/lib/garage/meta

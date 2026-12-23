@@ -19,7 +19,7 @@ cp .env.example .env   # optional: the built-in defaults already match these val
 podman compose up -d
 ```
 
-Host ports used on your machine: Postgres `15432`, Valkey `16379`, ScyllaDB `19042`, Garage `13900` (S3) and `13903` (admin).
+Host ports used on your machine: Postgres `5432`, Valkey `6379`, ScyllaDB `9042`, Garage `3900` (S3) and `3903` (admin). The Compose file reads service settings from `.env` when present.
 
 In one terminal, start the server and check its health endpoint:
 

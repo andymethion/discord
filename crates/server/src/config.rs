@@ -58,13 +58,13 @@ impl Config {
             })?;
 
         let postgres_host = string(&vars, "POSTGRES_HOST", "127.0.0.1");
-        let postgres_port = port(&vars, "POSTGRES_PORT", 15432)?;
+        let postgres_port = port(&vars, "POSTGRES_PORT", 5432)?;
         let postgres_user = string(&vars, "POSTGRES_USER", "discord");
         let postgres_password = string(&vars, "POSTGRES_PASSWORD", "discord");
         let postgres_db = string(&vars, "POSTGRES_DB", "discord");
 
         let valkey_host = string(&vars, "VALKEY_HOST", "127.0.0.1");
-        let valkey_port = port(&vars, "VALKEY_PORT", 16379)?;
+        let valkey_port = port(&vars, "VALKEY_PORT", 6379)?;
         let valkey_db: u32 = number(&vars, "VALKEY_DB", 0)?;
 
         let scylla_hosts: Vec<String> = vars
@@ -77,14 +77,14 @@ impl Config {
                     .map(str::to_string)
                     .collect()
             })
-            .unwrap_or_else(|| vec!["127.0.0.1:19042".to_string()]);
+            .unwrap_or_else(|| vec!["127.0.0.1:9042".to_string()]);
         if scylla_hosts.is_empty() {
             return Err(ConfigError::EmptyScyllaHosts);
         }
 
         let s3_scheme = string(&vars, "S3_SCHEME", "http");
         let s3_host = string(&vars, "S3_HOST", "127.0.0.1");
-        let s3_port = port(&vars, "S3_PORT", 13900)?;
+        let s3_port = port(&vars, "S3_PORT", 3900)?;
 
         Ok(Self {
             bind_addr,
@@ -160,11 +160,11 @@ mod tests {
         assert_eq!(config.bind_addr, SocketAddr::from(([127, 0, 0, 1], 8080)));
         assert_eq!(
             config.database_url,
-            "postgres://discord:discord@127.0.0.1:15432/discord"
+            "postgres://discord:discord@127.0.0.1:5432/discord"
         );
-        assert_eq!(config.valkey_url, "redis://127.0.0.1:16379/0");
-        assert_eq!(config.scylla_hosts, vec!["127.0.0.1:19042"]);
-        assert_eq!(config.s3_endpoint, "http://127.0.0.1:13900");
+        assert_eq!(config.valkey_url, "redis://127.0.0.1:6379/0");
+        assert_eq!(config.scylla_hosts, vec!["127.0.0.1:9042"]);
+        assert_eq!(config.s3_endpoint, "http://127.0.0.1:3900");
         assert_eq!(config.s3_region, "garage");
         assert_eq!(config.s3_bucket, "attachments");
         assert_eq!(config.s3_access_key_id, None);
