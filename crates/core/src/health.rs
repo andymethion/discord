@@ -2,58 +2,63 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
+use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
 }
 
-/// Check `GET {base_url}/health` on a local or plain-HTTP server.
-pub fn check_health(base_url: &str) -> Result<HealthResponse, String> {
-    let (authority, path) = parse_base_url(base_url)?;
-    let mut address = authority
-        .to_socket_addrs()
-        .map_err(|error| format!("invalid server address: {error}"))?
-        .next()
-        .ok_or_else(|| "server address did not resolve".to_string())?;
+#[derive(Debug, Error)]
+pub enum HealthError {
+    #[error("only http:// server URLs are supported for now")]
+    UnsupportedScheme,
+    #[error("server address '{0}' did not resolve")]
+    UnresolvedAddress(String),
+    #[error("health check io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("malformed health response")]
+    MalformedResponse,
+    #[error("health endpoint returned: {0}")]
+    UnexpectedStatus(String),
+    #[error("invalid health response: {0}")]
+    InvalidBody(#[from] serde_json::Error),
+}
 
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))
-        .map_err(|error| format!("connect to server: {error}"))?;
-    let _ = &mut address;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .map_err(|error| error.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_millis(500)))
-        .map_err(|error| error.to_string())?;
+/// Check `GET {base_url}/health` on a local or plain-HTTP server.
+pub fn check_health(base_url: &str) -> Result<HealthResponse, HealthError> {
+    let (authority, path) = parse_base_url(base_url)?;
+    let address = authority
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| HealthError::UnresolvedAddress(authority.clone()))?;
+
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
+    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
 
     let request = format!("GET {path} HTTP/1.0\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| format!("send health request: {error}"))?;
+    stream.write_all(request.as_bytes())?;
 
     let mut raw = String::new();
-    stream
-        .read_to_string(&mut raw)
-        .map_err(|error| format!("read health response: {error}"))?;
+    stream.read_to_string(&mut raw)?;
 
     let (head, body) = raw
         .split_once("\r\n\r\n")
-        .ok_or_else(|| "malformed health response".to_string())?;
+        .ok_or(HealthError::MalformedResponse)?;
     if !head.starts_with("HTTP/1.0 200") && !head.starts_with("HTTP/1.1 200") {
-        return Err(format!(
-            "health endpoint returned: {}",
-            head.lines().next().unwrap_or_default()
+        return Err(HealthError::UnexpectedStatus(
+            head.lines().next().unwrap_or_default().to_string(),
         ));
     }
 
-    serde_json::from_str(body).map_err(|error| format!("invalid health response: {error}"))
+    Ok(serde_json::from_str(body)?)
 }
 
-fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
+fn parse_base_url(base_url: &str) -> Result<(String, String), HealthError> {
     let rest = base_url
         .strip_prefix("http://")
-        .ok_or_else(|| "only http:// server URLs are supported for now".to_string())?;
+        .ok_or(HealthError::UnsupportedScheme)?;
     let rest = rest.trim_end_matches('/');
     match rest.find('/') {
         Some(index) => Ok((
