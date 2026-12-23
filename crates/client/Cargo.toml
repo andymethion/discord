@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+discord-core = { path = "../core" }
 gpui = "0.3"
 gpui_platform = "0.3"
 

@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 axum = "0.8"
+discord-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 

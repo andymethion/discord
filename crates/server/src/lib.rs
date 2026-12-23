@@ -1,15 +1,12 @@
 pub mod config;
 
 use axum::{routing::get, Json, Router};
-use serde::Serialize;
-
-#[derive(Serialize)]
-struct HealthResponse {
-    status: &'static str,
-}
+use discord_core::health::HealthResponse;
 
 async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse { status: "ok" })
+    Json(HealthResponse {
+        status: "ok".to_string(),
+    })
 }
 
 pub fn app() -> Router {

@@ -1118,6 +1118,7 @@ dependencies = [
 name = "discord-client"
 version = "0.1.0"
 dependencies = [
+ "discord-core",
  "gpui",
  "gpui_platform",
 ]
@@ -1125,12 +1126,17 @@ dependencies = [
 [[package]]
 name = "discord-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "discord-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "discord-core",
  "serde",
  "tokio",
  "tower",
