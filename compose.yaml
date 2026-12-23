@@ -2,7 +2,7 @@ name: discord
 
 services:
   postgres:
-    image: docker.io/library/postgres:17-alpine
+    image: docker.io/library/postgres:19-alpine
     environment:
       POSTGRES_USER: discord
       POSTGRES_PASSWORD: discord
@@ -18,7 +18,7 @@ services:
       retries: 12
 
   valkey:
-    image: docker.io/valkey/valkey:8-alpine
+    image: docker.io/valkey/valkey:9-alpine
     command: ["valkey-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:16379:6379"
@@ -31,7 +31,7 @@ services:
       retries: 12
 
   scylla:
-    image: docker.io/scylladb/scylla:6.2
+    image: docker.io/scylladb/scylla:2026.4
     command: ["--developer-mode", "1", "--smp", "1"]
     ports:
       - "127.0.0.1:19042:9042"
@@ -39,7 +39,7 @@ services:
       - scylla-data:/var/lib/scylla
 
   garage:
-    image: docker.io/dxflrs/garage:v2.5.0
+    image: docker.io/dxflrs/garage:v2.6.0
     command: ["/garage", "-c", "/etc/garage.toml", "server"]
     environment:
       GARAGE_RPC_SECRET: "0000000000000000000000000000000000000000000000000000000000000000"
