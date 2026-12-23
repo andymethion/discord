@@ -31,6 +31,18 @@ If a command fails with a quota error, inform the user and suggest `npx ctx7@lat
 - ScyllaDB keeps the messages themselves, grouped by channel in the order sent.
 - Valkey keeps temporary info like who is online; Garage keeps the actual files.
 
+## Task Workflow
+
+- Keep the roadmap in ROADMAP.md as numbered tasks with lettered subtasks, two levels only.
+- Give every task its own branch; push each subtask as one commit on that branch.
+- Never create sub-subtasks; split an oversized subtask into siblings before starting work.
+
+## Decision Points
+
+- Ask the user whenever a roadmap task or subtask requires a decision from them.
+- Present the options with trade-offs and a recommendation, then wait for their answer.
+- Never improvise an unspecified choice; stop and ask before implementing anything unsure.
+
 ## Test Driven
 
 - Write one failing test first, verify the expected failure, and only then write code.
