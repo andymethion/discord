@@ -12,7 +12,7 @@ mkdir -p "$DEST/postgres" "$DEST/scylla" "$DEST/garage" "$DEST/valkey" "$DEST/co
 compose() { podman compose "$@"; }
 
 container_id() {
-    podman ps -q --filter "label=com.docker.compose.service=$1" | head -1
+    podman ps -aq --filter "label=com.docker.compose.service=$1" --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-discord}" | head -1
 }
 
 echo "== Postgres dump =="
