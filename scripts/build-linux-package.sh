@@ -69,7 +69,6 @@ Release: 1%{?dist}
 Summary: Self-hosted Discord alternative desktop client
 License: MIT
 Source0: discord-client_${VERSION}_linux-${RPM_ARCH}.tar.gz
-BuildRequires: gcc, pkgconf-pkg-config
 Requires: fontconfig, libwayland-client, libxkbcommon, libxkbcommon-x11, libxcb, vulkan-loader
 %description
 A privacy-first, self-hosted community chat client with end-to-end
