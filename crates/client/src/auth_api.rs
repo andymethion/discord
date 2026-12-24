@@ -235,7 +235,15 @@ pub fn send_message(
     channel_id: &str,
     body: &str,
 ) -> Result<MessageSummary, String> {
-    send_message_with_attachments(base_url, access_token, server_id, channel_id, body, &[])
+    send_message_with_attachments(
+        base_url,
+        access_token,
+        server_id,
+        channel_id,
+        body,
+        &[],
+        None,
+    )
 }
 
 pub fn send_message_with_attachments(
@@ -245,10 +253,12 @@ pub fn send_message_with_attachments(
     channel_id: &str,
     body: &str,
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<MessageSummary, String> {
     let request = CreateMessageRequest {
         body: body.to_string(),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let payload = to_json(&request)?;
     request_json(
@@ -286,6 +296,7 @@ pub fn edit_message(
     let request = CreateMessageRequest {
         body: body.to_string(),
         attachment_ids: Vec::new(),
+        reply_to_id: None,
     };
     let payload = to_json(&request)?;
     request_json(
@@ -418,7 +429,14 @@ pub fn send_direct_message(
     conversation_id: &str,
     ciphertext: &[u8],
 ) -> Result<DirectMessageSummary, String> {
-    send_direct_message_with_attachments(base_url, access_token, conversation_id, ciphertext, &[])
+    send_direct_message_with_attachments(
+        base_url,
+        access_token,
+        conversation_id,
+        ciphertext,
+        &[],
+        None,
+    )
 }
 
 pub fn send_direct_message_with_attachments(
@@ -427,10 +445,12 @@ pub fn send_direct_message_with_attachments(
     conversation_id: &str,
     ciphertext: &[u8],
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<DirectMessageSummary, String> {
     let request = SendDirectMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let body = to_json(&request)?;
     request_json(
@@ -718,7 +738,7 @@ pub fn send_group_message(
     group_id: &str,
     ciphertext: &[u8],
 ) -> Result<discord_core::groups::GroupMessageSummary, String> {
-    send_group_message_with_attachments(base_url, access_token, group_id, ciphertext, &[])
+    send_group_message_with_attachments(base_url, access_token, group_id, ciphertext, &[], None)
 }
 
 pub fn send_group_message_with_attachments(
@@ -727,10 +747,12 @@ pub fn send_group_message_with_attachments(
     group_id: &str,
     ciphertext: &[u8],
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<discord_core::groups::GroupMessageSummary, String> {
     let request = discord_core::groups::SendGroupMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let body = to_json(&request)?;
     request_json(
@@ -893,6 +915,7 @@ pub fn send_encrypted_channel_message(
         channel_id,
         ciphertext,
         &[],
+        None,
     )
 }
 
@@ -903,10 +926,12 @@ pub fn send_encrypted_channel_message_with_attachments(
     channel_id: &str,
     ciphertext: &[u8],
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<discord_core::servers::EncryptedChannelMessageSummary, String> {
     let request = discord_core::servers::SendEncryptedChannelMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let body = to_json(&request)?;
     request_json(
@@ -1190,6 +1215,108 @@ fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub fn mark_read(
+    base_url: &str,
+    access_token: &str,
+    context_kind: &str,
+    context_id: &str,
+    last_read_at_ms: i64,
+) -> Result<discord_core::read_positions::ReadPositionSummary, String> {
+    let request = discord_core::read_positions::MarkReadRequest {
+        context_kind: context_kind.to_string(),
+        context_id: context_id.to_string(),
+        last_read_at_ms,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/read-positions",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_unread_counters(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<discord_core::read_positions::UnreadCountSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/unread-counters",
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn add_reaction(
+    base_url: &str,
+    access_token: &str,
+    context_kind: &str,
+    context_id: &str,
+    message_id: &str,
+    emoji: &str,
+) -> Result<discord_core::reactions::ReactionSummary, String> {
+    let request = discord_core::reactions::AddReactionRequest {
+        context_kind: context_kind.to_string(),
+        context_id: context_id.to_string(),
+        message_id: message_id.to_string(),
+        emoji: emoji.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/reactions",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn remove_reaction(
+    base_url: &str,
+    access_token: &str,
+    context_kind: &str,
+    context_id: &str,
+    message_id: &str,
+    emoji: &str,
+) -> Result<(), String> {
+    let request = discord_core::reactions::AddReactionRequest {
+        context_kind: context_kind.to_string(),
+        context_id: context_id.to_string(),
+        message_id: message_id.to_string(),
+        emoji: emoji.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        "/reactions",
+        Some(&body),
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_reactions(
+    base_url: &str,
+    access_token: &str,
+    context_kind: &str,
+    context_id: &str,
+) -> Result<Vec<discord_core::reactions::ReactionSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/reactions?context_kind={context_kind}&context_id={context_id}"),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1280,11 +1407,13 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        complete_attachment, create_channel, create_group, create_server, delete_message,
-        download_url, edit_message, list_direct_conversations, list_encrypted_channel_messages,
-        list_group_messages, list_messages, list_pending_channel_welcomes, list_server_members,
-        list_user_devices, login, presign_attachment, presign_direct_attachment, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
+        add_reaction, complete_attachment, create_channel, create_group, create_server,
+        delete_message, download_url, edit_message, list_direct_conversations,
+        list_encrypted_channel_messages, list_group_messages, list_messages,
+        list_pending_channel_welcomes, list_reactions, list_server_members, list_unread_counters,
+        list_user_devices, login, mark_read, presign_attachment, presign_direct_attachment,
+        search_users, send_encrypted_channel_message, send_group_message, send_message,
+        store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1585,6 +1714,58 @@ mod tests {
 
         assert_eq!(presigned.file_id, "file1");
         assert_eq!(presigned.object_key, "uploads/file1/secret.bin");
+    }
+
+    #[test]
+    fn unread_counters_parse_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"context_kind":"channel","context_id":"chan1","unread_count":3},{"context_kind":"direct","context_id":"conv1","unread_count":0}]"#,
+        );
+
+        let counters = list_unread_counters(&base, "token").unwrap();
+
+        assert_eq!(counters.len(), 2);
+        assert_eq!(counters[0].unread_count, 3);
+        assert_eq!(counters[1].context_kind, "direct");
+    }
+
+    #[test]
+    fn mark_read_parses_the_position() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"context_kind":"channel","context_id":"chan1","last_read_at_ms":123}"#,
+        );
+
+        let position = mark_read(&base, "token", "channel", "chan1", 123).unwrap();
+
+        assert_eq!(position.last_read_at_ms, 123);
+    }
+
+    #[test]
+    fn reactions_parse_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"user_id":"user1","message_id":"msg1","emoji":"👍"}]"#,
+        );
+
+        let reactions = list_reactions(&base, "token", "channel", "chan1").unwrap();
+
+        assert_eq!(reactions.len(), 1);
+        assert_eq!(reactions[0].emoji, "👍");
+    }
+
+    #[test]
+    fn add_reaction_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"user_id":"user1","message_id":"msg1","emoji":"❤️"}"#,
+        );
+
+        let reaction = add_reaction(&base, "token", "channel", "chan1", "msg1", "❤️").unwrap();
+
+        assert_eq!(reaction.emoji, "❤️");
+        assert_eq!(reaction.message_id, "msg1");
     }
 
     #[test]

@@ -353,6 +353,8 @@ pub async fn send_encrypted_channel_message_handler(
     let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
     let attachment_ids = crate::files::parse_attachment_ids(&request.attachment_ids)
         .map_err(|message| error(StatusCode::BAD_REQUEST, "validation_failed", message))?;
+    let reply_to_id = crate::files::parse_optional_uuid(&request.reply_to_id, "reply_to_id")
+        .map_err(|message| error(StatusCode::BAD_REQUEST, "validation_failed", message))?;
     let record = crate::servers::send_encrypted_channel_message(
         &state.pool,
         scylla,
@@ -361,6 +363,7 @@ pub async fn send_encrypted_channel_message_handler(
         user.user_id,
         &ciphertext,
         &attachment_ids,
+        reply_to_id,
     )
     .await
     .map_err(map_server_error)?;
@@ -375,6 +378,7 @@ pub async fn send_encrypted_channel_message_handler(
             .iter()
             .map(|id| id.to_string())
             .collect(),
+        reply_to_id: record.reply_to_id.map(|id| id.to_string()),
     };
     crate::realtime::publish_event(
         &state,
@@ -429,6 +433,7 @@ pub async fn list_encrypted_channel_messages_handler(
                         .iter()
                         .map(|id| id.to_string())
                         .collect(),
+                    reply_to_id: record.reply_to_id.map(|id| id.to_string()),
                 },
             )
             .collect(),
