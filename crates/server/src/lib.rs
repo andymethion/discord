@@ -14,6 +14,7 @@ pub mod reactions_api;
 pub mod read_positions;
 pub mod read_positions_api;
 pub mod realtime;
+pub mod search_api;
 pub mod search_index;
 pub mod servers;
 pub mod servers_api;
@@ -162,6 +163,10 @@ pub fn app(state: AppState) -> Router {
             "/groups/{id}/messages",
             axum::routing::post(groups_api::send_group_message)
                 .get(groups_api::list_group_messages),
+        )
+        .route(
+            "/servers/{id}/search",
+            axum::routing::get(search_api::search_server_handler),
         )
         .route(
             "/servers/{id}/categories",

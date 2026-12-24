@@ -77,3 +77,27 @@ pub async fn search_messages(
     .await?;
     Ok(hits)
 }
+
+/// Full-text search restricted to the given channels (filtered by caller).
+pub async fn search_messages_in_channels(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_ids: &[Uuid],
+    query: &str,
+    limit: i64,
+) -> Result<Vec<SearchHitRecord>, sqlx::Error> {
+    let limit = limit.clamp(1, 100);
+    if channel_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let hits = sqlx::query_as::<_, SearchHitRecord>(
+        "SELECT message_id, channel_id, server_id, author_id, body, created_at_ms FROM message_index WHERE server_id = $1 AND channel_id = ANY($2) AND search_vector @@ plainto_tsquery('english', $3) ORDER BY ts_rank(search_vector, plainto_tsquery('english', $3)) DESC, created_at_ms DESC LIMIT $4",
+    )
+    .bind(server_id)
+    .bind(channel_ids)
+    .bind(query)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(hits)
+}
