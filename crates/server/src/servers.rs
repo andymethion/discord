@@ -107,6 +107,7 @@ pub struct ChannelRecord {
     pub name: String,
     pub kind: String,
     pub position: i32,
+    pub category_id: Option<Uuid>,
 }
 
 pub fn validate_channel_name(name: &str) -> Result<String, ServerError> {
@@ -166,7 +167,7 @@ pub async fn create_channel(
     .await?;
 
     let channel = sqlx::query_as::<_, ChannelRecord>(
-        "INSERT INTO channels (server_id, name, kind, position) VALUES ($1, $2, 'text', $3) RETURNING id, server_id, name, kind, position",
+        "INSERT INTO channels (server_id, name, kind, position) VALUES ($1, $2, 'text', $3) RETURNING id, server_id, name, kind, position, category_id",
     )
     .bind(server_id)
     .bind(name)
@@ -364,7 +365,7 @@ pub async fn list_channels_for_member(
 ) -> Result<Vec<ChannelRecord>, ServerError> {
     get_server_with_role(pool, server_id, user_id).await?;
     let channels = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position FROM channels WHERE server_id = $1 ORDER BY position, id",
+        "SELECT id, server_id, name, kind, position, category_id FROM channels WHERE server_id = $1 ORDER BY position, id",
     )
     .bind(server_id)
     .fetch_all(pool)
@@ -762,6 +763,170 @@ pub async fn list_encrypted_channel_messages(
         });
     }
     Ok(messages)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct CategoryRecord {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub position: i32,
+}
+
+pub fn validate_category_name(name: &str) -> Result<String, ServerError> {
+    let trimmed = name.trim();
+    if (1..=100).contains(&trimmed.chars().count()) {
+        Ok(trimmed.to_string())
+    } else {
+        Err(ServerError::Validation {
+            field: "name",
+            message: "must be 1-100 characters".to_string(),
+        })
+    }
+}
+
+async fn require_server_admin(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2")
+            .bind(server_id)
+            .bind(actor_id)
+            .fetch_optional(pool)
+            .await?;
+    match role.as_deref() {
+        Some("owner") | Some("admin") => Ok(()),
+        _ => Err(ServerError::Forbidden),
+    }
+}
+
+pub async fn create_category(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+    position: Option<i32>,
+) -> Result<CategoryRecord, ServerError> {
+    let name = validate_category_name(name)?;
+    require_server_admin(pool, server_id, actor_id).await?;
+    let position = match position {
+        Some(position) => position,
+        None => sqlx::query_scalar(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM channel_categories WHERE server_id = $1",
+        )
+        .bind(server_id)
+        .fetch_one(pool)
+        .await?,
+    };
+    let record = sqlx::query_as::<_, CategoryRecord>(
+        "INSERT INTO channel_categories (server_id, name, position) VALUES ($1, $2, $3) RETURNING id, server_id, name, position",
+    )
+    .bind(server_id)
+    .bind(name)
+    .bind(position)
+    .fetch_one(pool)
+    .await?;
+    Ok(record)
+}
+
+pub async fn list_categories(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<CategoryRecord>, ServerError> {
+    get_server_with_role(pool, server_id, actor_id).await?;
+    let records = sqlx::query_as::<_, CategoryRecord>(
+        "SELECT id, server_id, name, position FROM channel_categories WHERE server_id = $1 ORDER BY position, id",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(records)
+}
+
+pub async fn update_category(
+    pool: &PgPool,
+    server_id: Uuid,
+    category_id: Uuid,
+    actor_id: Uuid,
+    name: Option<&str>,
+    position: Option<i32>,
+) -> Result<CategoryRecord, ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let validated_name = match name {
+        Some(name) => Some(validate_category_name(name)?),
+        None => None,
+    };
+    let record = sqlx::query_as::<_, CategoryRecord>(
+        "UPDATE channel_categories SET name = COALESCE($3, name), position = COALESCE($4, position) WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, position",
+    )
+    .bind(category_id)
+    .bind(server_id)
+    .bind(validated_name)
+    .bind(position)
+    .fetch_optional(pool)
+    .await?;
+    match record {
+        Some(record) => Ok(record),
+        None => Err(ServerError::ChannelNotFound),
+    }
+}
+
+pub async fn delete_category(
+    pool: &PgPool,
+    server_id: Uuid,
+    category_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let result = sqlx::query("DELETE FROM channel_categories WHERE id = $1 AND server_id = $2")
+        .bind(category_id)
+        .bind(server_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::ChannelNotFound);
+    }
+    Ok(())
+}
+
+pub async fn assign_channel_category(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    category_id: Option<Uuid>,
+) -> Result<ChannelRecord, ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    if let Some(category_id) = category_id {
+        let valid: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM channel_categories WHERE id = $1 AND server_id = $2",
+        )
+        .bind(category_id)
+        .bind(server_id)
+        .fetch_optional(pool)
+        .await?;
+        if valid.is_none() {
+            return Err(ServerError::Validation {
+                field: "category_id",
+                message: "must reference a category in this server".to_string(),
+            });
+        }
+    }
+    let record = sqlx::query_as::<_, ChannelRecord>(
+        "UPDATE channels SET category_id = $3 WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, kind, position, category_id",
+    )
+    .bind(channel_id)
+    .bind(server_id)
+    .bind(category_id)
+    .fetch_optional(pool)
+    .await?;
+    match record {
+        Some(record) => Ok(record),
+        None => Err(ServerError::ChannelNotFound),
+    }
 }
 
 #[cfg(test)]

@@ -99,6 +99,18 @@ fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
         name: channel.name.clone(),
         kind: channel.kind.clone(),
         position: channel.position,
+        category_id: channel.category_id.map(|id| id.to_string()),
+    }
+}
+
+fn category_summary(
+    category: &crate::servers::CategoryRecord,
+) -> discord_core::servers::CategorySummary {
+    discord_core::servers::CategorySummary {
+        id: category.id.to_string(),
+        server_id: category.server_id.to_string(),
+        name: category.name.clone(),
+        position: category.position,
     }
 }
 
@@ -139,6 +151,93 @@ pub async fn join_server(
         .await
         .map_err(map_server_error)?;
     Ok(Json(server_summary(&with_role)))
+}
+
+pub async fn create_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(request): Json<discord_core::servers::CreateCategoryRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let record = crate::servers::create_category(
+        &state.pool,
+        server_id,
+        user.user_id,
+        &request.name,
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(category_summary(&record))))
+}
+
+pub async fn list_categories_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::CategorySummary>>> {
+    let records = crate::servers::list_categories(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(category_summary).collect()))
+}
+
+pub async fn update_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, category_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::UpdateCategoryRequest>,
+) -> ApiResult<Json<discord_core::servers::CategorySummary>> {
+    let record = crate::servers::update_category(
+        &state.pool,
+        server_id,
+        category_id,
+        user.user_id,
+        request.name.as_deref(),
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(category_summary(&record)))
+}
+
+pub async fn delete_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, category_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::delete_category(&state.pool, server_id, category_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn assign_channel_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignCategoryRequest>,
+) -> ApiResult<Json<ChannelSummary>> {
+    let category_id = match &request.category_id {
+        None => None,
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                "category_id must be a UUID",
+            )
+        })?),
+    };
+    let record = crate::servers::assign_channel_category(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        category_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(channel_summary(&record)))
 }
 
 pub async fn create_channel_handler(

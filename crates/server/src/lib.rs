@@ -163,6 +163,20 @@ pub fn app(state: AppState) -> Router {
                 .get(groups_api::list_group_messages),
         )
         .route(
+            "/servers/{id}/categories",
+            axum::routing::post(servers_api::create_category_handler)
+                .get(servers_api::list_categories_handler),
+        )
+        .route(
+            "/servers/{id}/categories/{category_id}",
+            axum::routing::patch(servers_api::update_category_handler)
+                .delete(servers_api::delete_category_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/category",
+            axum::routing::post(servers_api::assign_channel_category_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/welcomes",
             axum::routing::post(servers_api::store_channel_welcome_handler),
         )

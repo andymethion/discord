@@ -27,6 +27,9 @@ pub struct HomeScreen {
     servers: Vec<ServerSummary>,
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
+    categories: Vec<discord_core::servers::CategorySummary>,
+    show_new_category: bool,
+    new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
     channel_mls_id: Option<String>,
     encrypted_messages: Vec<discord_core::servers::EncryptedChannelMessageSummary>,
@@ -98,6 +101,9 @@ impl HomeScreen {
             servers: Vec::new(),
             selected_server_id: None,
             channels: Vec::new(),
+            categories: Vec::new(),
+            show_new_category: false,
+            new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
             channel_mls_id: None,
             encrypted_messages: Vec::new(),
@@ -197,6 +203,11 @@ impl HomeScreen {
                 }
                 self.status = format!("{} channel(s)", channels.len());
                 self.channels = channels;
+                if let Ok(categories) =
+                    auth_api::list_categories(&self.server_url, &self.access_token, &server_id)
+                {
+                    self.categories = categories;
+                }
             }
             Err(error) => self.status = error,
         }
@@ -2455,6 +2466,27 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn create_category(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .new_category_name
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_category(&self.server_url, &self.access_token, &server_id, &name) {
+            Ok(created) => {
+                self.new_category_name.update(cx, |input, _| input.clear());
+                self.show_new_category = false;
+                self.load_channels();
+                self.status = format!("Created category {}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn create_invite(&mut self, cx: &mut Context<Self>) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.status = "select a server first".to_string();
@@ -2669,7 +2701,32 @@ impl Render for HomeScreen {
             .map(|server| server.name.clone());
 
         let mut channel_list = div().flex().flex_col().gap_1();
-        for channel in &self.channels {
+        let mut grouped_channels: Vec<(&ChannelSummary, Option<String>)> = Vec::new();
+        for category in &self.categories {
+            channel_list = channel_list.child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .text_sm()
+                    .text_color(rgba(0xa6adc8))
+                    .child(category.name.to_uppercase()),
+            );
+            for channel in self
+                .channels
+                .iter()
+                .filter(|channel| channel.category_id.as_deref() == Some(category.id.as_str()))
+            {
+                grouped_channels.push((channel, Some(category.id.clone())));
+            }
+        }
+        for channel in self
+            .channels
+            .iter()
+            .filter(|channel| channel.category_id.is_none())
+        {
+            grouped_channels.push((channel, None));
+        }
+        for (channel, _category_id) in grouped_channels {
             let channel_id = channel.id.clone();
             let selected = self.selected_channel_id.as_deref() == Some(channel.id.as_str());
             channel_list = channel_list.child(
@@ -2742,6 +2799,35 @@ impl Render for HomeScreen {
                             .bg(rgba(0x5865f2))
                             .on_click(cx.listener(|screen, _, _, cx| screen.create_channel(cx)))
                             .child("Create channel"),
+                    );
+            }
+            channel_column = channel_column.child(
+                div()
+                    .id("new-category-toggle")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_new_category = !screen.show_new_category;
+                        cx.notify();
+                    }))
+                    .child("New category"),
+            );
+            if self.show_new_category {
+                channel_column = channel_column
+                    .child(labelled_field("Name", self.new_category_name.clone()))
+                    .child(
+                        div()
+                            .id("create-category")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(cx.listener(|screen, _, _, cx| screen.create_category(cx)))
+                            .child("Create category"),
                     );
             }
             channel_column = channel_column.child(
