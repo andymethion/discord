@@ -26,7 +26,7 @@ pub fn save_group_map(path: &Path, map: &HashMap<String, String>) -> Result<(), 
     )
     .map_err(|error| error.to_string())
 }
-use openmls::prelude::{tls_codec::*, *};
+use openmls::prelude::{*, tls_codec::*};
 use openmls_basic_credential::SignatureKeyPair;
 
 fn group_id_hex(group: &MlsGroup) -> String {
@@ -57,13 +57,25 @@ pub fn establish_direct(
     provider: &MlsProvider,
     credential: &CredentialWithKey,
     signer: &SignatureKeyPair,
-    mut peer_key_package_bytes: &[u8],
+    peer_key_package_bytes: &[u8],
 ) -> Result<(String, Vec<u8>, Vec<u8>), String> {
-    let peer_key_package_in = KeyPackageIn::tls_deserialize(&mut peer_key_package_bytes)
-        .map_err(|error| format!("invalid peer key package: {error}"))?;
-    let peer_key_package = peer_key_package_in
-        .validate(provider.crypto(), ProtocolVersion::Mls10)
-        .map_err(|error| format!("invalid peer key package: {error}"))?;
+    establish_group(provider, credential, signer, &[peer_key_package_bytes])
+}
+
+/// Creates a group and adds every peer identified by their KeyPackage.
+/// Returns the group id plus the serialized Welcome and commit; with no
+/// peers the Welcome/commit are empty.
+pub fn establish_group(
+    provider: &MlsProvider,
+    credential: &CredentialWithKey,
+    signer: &SignatureKeyPair,
+    peer_key_package_bytes: &[&[u8]],
+) -> Result<(String, Vec<u8>, Vec<u8>), String> {
+    let mut peer_key_packages = Vec::new();
+    for bytes in peer_key_package_bytes {
+        peer_key_packages.push(parse_key_package(provider, bytes)?);
+    }
+    let peer_refs: &[KeyPackage] = &peer_key_packages;
 
     let create_config = MlsGroupCreateConfig::builder()
         .ciphersuite(CIPHERSUITE)
@@ -72,9 +84,13 @@ pub fn establish_direct(
     let mut group = MlsGroup::new(provider, signer, &create_config, credential.clone())
         .map_err(|error| format!("create MLS group: {error}"))?;
 
+    if peer_refs.is_empty() {
+        return Ok((group_id_hex(&group), Vec::new(), Vec::new()));
+    }
+
     let (commit_out, welcome_out, _group_info) = group
-        .add_members(provider, signer, core::slice::from_ref(&peer_key_package))
-        .map_err(|error| format!("add peer to MLS group: {error}"))?;
+        .add_members(provider, signer, peer_refs)
+        .map_err(|error| format!("add peers to MLS group: {error}"))?;
     group
         .merge_pending_commit(provider)
         .map_err(|error| format!("merge pending commit: {error}"))?;

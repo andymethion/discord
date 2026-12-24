@@ -3,8 +3,9 @@ use crate::text_input::TextInput;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{DeviceSummary, UserSummary};
 use discord_core::conversations::{DirectConversationListItem, DirectMessageSummary};
+use discord_core::groups::{GroupMessageSummary, GroupSummary};
 use discord_core::messages::MessageSummary;
-use discord_core::servers::{ChannelSummary, ServerSummary};
+use discord_core::servers::{ChannelSummary, MemberSummary, ServerSummary};
 use gpui::{
     div, rgba, uniform_list, AppContext, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window,
@@ -15,6 +16,7 @@ pub enum HomeMode {
     #[default]
     Servers,
     Direct,
+    Groups,
 }
 
 pub struct HomeScreen {
@@ -50,6 +52,17 @@ pub struct HomeScreen {
     direct_group_id: Option<String>,
     dm_composer: Entity<TextInput>,
     pending_welcome_count: usize,
+    groups: Vec<GroupSummary>,
+    selected_group_id: Option<String>,
+    group_members: Vec<MemberSummary>,
+    group_messages: Vec<GroupMessageSummary>,
+    group_plaintext: std::collections::HashMap<String, String>,
+    group_mls_id: Option<String>,
+    group_composer: Entity<TextInput>,
+    group_name_input: Entity<TextInput>,
+    group_members_input: Entity<TextInput>,
+    group_new_member_input: Entity<TextInput>,
+    pending_group_count: usize,
     realtime_key: Option<String>,
     realtime_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     realtime_outbound: Option<tokio::sync::mpsc::Sender<String>>,
@@ -100,6 +113,17 @@ impl HomeScreen {
             direct_group_id: None,
             dm_composer: cx.new(|cx| TextInput::new(cx, "Encrypted message")),
             pending_welcome_count: 0,
+            groups: Vec::new(),
+            selected_group_id: None,
+            group_members: Vec::new(),
+            group_messages: Vec::new(),
+            group_plaintext: std::collections::HashMap::new(),
+            group_mls_id: None,
+            group_composer: cx.new(|cx| TextInput::new(cx, "Encrypted group message")),
+            group_name_input: cx.new(|cx| TextInput::new(cx, "Group name")),
+            group_members_input: cx.new(|cx| TextInput::new(cx, "User IDs, separated by commas")),
+            group_new_member_input: cx.new(|cx| TextInput::new(cx, "User ID to add")),
+            pending_group_count: 0,
             realtime_key: None,
             realtime_stop: None,
             realtime_outbound: None,
@@ -111,6 +135,8 @@ impl HomeScreen {
         screen.refresh_servers();
         screen.refresh_direct_conversations();
         screen.refresh_pending_count();
+        screen.refresh_groups();
+        screen.refresh_pending_group_count();
         screen
     }
 
@@ -198,6 +224,13 @@ impl HomeScreen {
                 }
                 None => return,
             },
+            HomeMode::Groups => match self.selected_group_id.clone() {
+                Some(group_id) => {
+                    let key = format!("group:{group_id}");
+                    (group_id, key)
+                }
+                None => return,
+            },
         };
         if self.realtime_key.as_deref() == Some(key.as_str()) {
             return;
@@ -252,6 +285,10 @@ impl HomeScreen {
                 Some(conversation_id) => (conversation_id, self.dm_composer.clone()),
                 None => return false,
             },
+            HomeMode::Groups => match self.selected_group_id.clone() {
+                Some(group_id) => (group_id, self.group_composer.clone()),
+                None => return false,
+            },
         };
         let Some(outbound) = &self.realtime_outbound else {
             return false;
@@ -283,6 +320,14 @@ impl HomeScreen {
             "direct_message.created" => {
                 if self.selected_conversation_id.as_deref() == Some(event.channel_id.as_str()) {
                     self.load_direct_messages();
+                }
+                return;
+            }
+            "group_message.created" => {
+                if self.mode == HomeMode::Groups
+                    && self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
+                {
+                    self.load_group_messages();
                 }
                 return;
             }
@@ -992,6 +1037,586 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn enter_groups_mode(&mut self, cx: &mut Context<Self>) {
+        self.mode = HomeMode::Groups;
+        self.stop_realtime();
+        self.refresh_groups();
+        self.refresh_pending_group_count();
+        if self.selected_group_id.is_some() {
+            self.start_realtime_listener(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_groups(&mut self) {
+        match auth_api::list_groups(&self.server_url, &self.access_token) {
+            Ok(groups) => self.groups = groups,
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn refresh_pending_group_count(&mut self) {
+        if let Ok(pending) =
+            auth_api::list_pending_group_welcomes(&self.server_url, &self.access_token)
+        {
+            self.pending_group_count = pending.len();
+        }
+    }
+
+    fn current_signer(
+        &mut self,
+        provider: &crate::mls_keys::MlsProvider,
+    ) -> Option<openmls_basic_credential::SignatureKeyPair> {
+        let keys = self.device_keys_or_status()?;
+        match crate::mls_keys::credential_and_signer(provider, &self.current_user_id, &keys) {
+            Ok((_credential, signer)) => Some(signer),
+            Err(error) => {
+                self.status = error;
+                None
+            }
+        }
+    }
+
+    fn create_group_from_form(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .group_name_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let members_raw = self
+            .group_members_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let member_ids: Vec<String> = members_raw
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+
+        let summary = match auth_api::create_group(
+            &self.server_url,
+            &self.access_token,
+            &name,
+            &member_ids,
+        ) {
+            Ok(summary) => summary,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        // Fetch one KeyPackage per member device and establish the MLS group.
+        let mut key_packages: Vec<(String, Vec<u8>)> = Vec::new();
+        for member_id in &member_ids {
+            let devices = match auth_api::list_user_devices(
+                &self.server_url,
+                &self.access_token,
+                member_id,
+            ) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+            let Some(device) = devices.iter().find(|device| !device.revoked) else {
+                self.status = format!("user {member_id} has no active device");
+                cx.notify();
+                return;
+            };
+            let package = match auth_api::fetch_next_key_package(
+                &self.server_url,
+                &self.access_token,
+                &device.id,
+            ) {
+                Ok(response) => match STANDARD.decode(&response.key_package_b64) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.status = format!("invalid key package from server: {error}");
+                        cx.notify();
+                        return;
+                    }
+                },
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+            key_packages.push((member_id.clone(), package));
+        }
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(keys) = self.device_keys_or_status() else {
+            cx.notify();
+            return;
+        };
+        let (credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let kp_refs: Vec<&[u8]> = key_packages
+            .iter()
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect();
+        let (group_mls_id, welcome_bytes, commit_bytes) =
+            match crate::mls_session::establish_group(&provider, &credential, &signer, &kp_refs) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+
+        if !welcome_bytes.is_empty() {
+            for (member_id, _) in &key_packages {
+                if let Err(error) = auth_api::store_group_welcome(
+                    &self.server_url,
+                    &self.access_token,
+                    &summary.id,
+                    member_id,
+                    &welcome_bytes,
+                    &commit_bytes,
+                ) {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            }
+            if let Err(error) = auth_api::store_group_commit(
+                &self.server_url,
+                &self.access_token,
+                &summary.id,
+                &commit_bytes,
+            ) {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        }
+
+        let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+        map.insert(summary.id.clone(), group_mls_id.clone());
+        let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+
+        self.group_name_input.update(cx, |input, _| input.clear());
+        self.group_members_input
+            .update(cx, |input, _| input.clear());
+        self.group_mls_id = Some(group_mls_id);
+        self.selected_group_id = Some(summary.id.clone());
+        self.refresh_groups();
+        self.select_group(summary, cx);
+        self.status = "Group created".to_string();
+        cx.notify();
+    }
+
+    fn select_group(&mut self, summary: GroupSummary, cx: &mut Context<Self>) {
+        self.selected_group_id = Some(summary.id.clone());
+        self.group_mls_id =
+            crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
+                .get(&summary.id)
+                .cloned();
+        if let Ok(members) =
+            auth_api::list_group_members(&self.server_url, &self.access_token, &summary.id)
+        {
+            self.group_members = members;
+        }
+        self.load_group_messages();
+        self.start_realtime_listener(cx);
+        cx.notify();
+    }
+
+    fn load_group_messages(&mut self) {
+        let Some(group_id) = self.selected_group_id.clone() else {
+            self.group_messages.clear();
+            self.group_plaintext.clear();
+            return;
+        };
+        let summaries = match auth_api::list_group_messages(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            50,
+            None,
+        ) {
+            Ok(summaries) => summaries,
+            Err(error) => {
+                self.group_messages.clear();
+                self.group_plaintext.clear();
+                self.status = error;
+                return;
+            }
+        };
+
+        let mut plaintext = std::collections::HashMap::new();
+        if let Some(group_mls_id) = self.group_mls_id.clone() {
+            if let Ok(provider) =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+            {
+                if let Ok(commits) =
+                    auth_api::list_group_commits(&self.server_url, &self.access_token, &group_id)
+                {
+                    for commit in &commits {
+                        if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                            let _ = crate::mls_session::apply_commit(
+                                &provider,
+                                &group_mls_id,
+                                &commit_bytes,
+                            );
+                        }
+                    }
+                }
+                for summary in &summaries {
+                    let text = STANDARD
+                        .decode(&summary.ciphertext_b64)
+                        .ok()
+                        .and_then(|bytes| {
+                            crate::mls_session::decrypt_direct(&provider, &group_mls_id, &bytes)
+                                .ok()
+                        })
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_else(|| "[undecryptable message]".to_string());
+                    plaintext.insert(summary.id.clone(), text);
+                }
+            }
+        }
+        self.status = format!("{} encrypted group message(s)", summaries.len());
+        self.group_messages = summaries;
+        self.group_plaintext = plaintext;
+    }
+
+    fn send_current_group_message(&mut self, cx: &mut Context<Self>) {
+        let (Some(group_id), Some(group_mls_id)) =
+            (self.selected_group_id.clone(), self.group_mls_id.clone())
+        else {
+            self.status = "select a group first".to_string();
+            cx.notify();
+            return;
+        };
+        let body = self
+            .group_composer
+            .read_with(cx, |input, _| input.content().to_string());
+        if body.trim().is_empty() {
+            return;
+        }
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(signer) = self.current_signer(&provider) else {
+            cx.notify();
+            return;
+        };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &group_mls_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match auth_api::send_group_message(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            &ciphertext,
+        ) {
+            Ok(sent) => {
+                self.group_plaintext.insert(sent.id.clone(), body);
+                self.group_messages.insert(0, sent);
+                self.group_composer.update(cx, |input, _| input.clear());
+                self.status = "Message sent".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn join_pending_group(&mut self, cx: &mut Context<Self>) {
+        let pending =
+            match auth_api::list_pending_group_welcomes(&self.server_url, &self.access_token) {
+                Ok(pending) => pending,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(welcome) = pending.into_iter().next() else {
+            self.pending_group_count = 0;
+            self.status = "No pending group invitation".to_string();
+            cx.notify();
+            return;
+        };
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let welcome_bytes = match STANDARD.decode(&welcome.welcome_b64) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("invalid welcome from server: {error}");
+                cx.notify();
+                return;
+            }
+        };
+        let group_mls_id = match crate::mls_session::join_direct(&provider, &welcome_bytes) {
+            Ok(group_id) => group_id,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        if let Err(error) =
+            auth_api::mark_group_welcome_consumed(&self.server_url, &self.access_token, &welcome.id)
+        {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+
+        let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+        map.insert(welcome.conversation_id.clone(), group_mls_id);
+        let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+
+        self.refresh_groups();
+        self.refresh_pending_group_count();
+        if let Some(summary) = self
+            .groups
+            .iter()
+            .find(|group| group.id == welcome.conversation_id)
+            .cloned()
+        {
+            self.select_group(summary, cx);
+        }
+        self.status = "Joined group conversation".to_string();
+        cx.notify();
+    }
+
+    fn add_member_to_selected_group(&mut self, cx: &mut Context<Self>) {
+        let (Some(group_id), Some(group_mls_id)) =
+            (self.selected_group_id.clone(), self.group_mls_id.clone())
+        else {
+            self.status = "select a group first".to_string();
+            cx.notify();
+            return;
+        };
+        let new_user_id = self
+            .group_new_member_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let new_user_id = new_user_id.trim().to_string();
+        if new_user_id.is_empty() {
+            return;
+        }
+
+        let devices =
+            match auth_api::list_user_devices(&self.server_url, &self.access_token, &new_user_id) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(device) = devices.iter().find(|device| !device.revoked) else {
+            self.status = "that user has no active device".to_string();
+            cx.notify();
+            return;
+        };
+        let key_package = match auth_api::fetch_next_key_package(
+            &self.server_url,
+            &self.access_token,
+            &device.id,
+        ) {
+            Ok(response) => match STANDARD.decode(&response.key_package_b64) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.status = format!("invalid key package from server: {error}");
+                    cx.notify();
+                    return;
+                }
+            },
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(signer) = self.current_signer(&provider) else {
+            cx.notify();
+            return;
+        };
+        let (welcome_bytes, commit_bytes) = match crate::mls_session::add_member_to_group(
+            &provider,
+            &group_mls_id,
+            &signer,
+            &key_package,
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        if let Err(error) = auth_api::add_group_member(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            &new_user_id,
+        ) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        if let Err(error) = auth_api::store_group_welcome(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            &new_user_id,
+            &welcome_bytes,
+            &commit_bytes,
+        ) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        if let Err(error) = auth_api::store_group_commit(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            &commit_bytes,
+        ) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+
+        self.group_new_member_input
+            .update(cx, |input, _| input.clear());
+        if let Ok(members) =
+            auth_api::list_group_members(&self.server_url, &self.access_token, &group_id)
+        {
+            self.group_members = members;
+        }
+        self.status = "Member added".to_string();
+        cx.notify();
+    }
+
+    fn remove_member_from_selected_group(&mut self, user_id: String, cx: &mut Context<Self>) {
+        let (Some(group_id), Some(group_mls_id)) =
+            (self.selected_group_id.clone(), self.group_mls_id.clone())
+        else {
+            return;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(signer) = self.current_signer(&provider) else {
+            cx.notify();
+            return;
+        };
+        let leaf_index = match crate::mls_session::member_leaf_index(
+            &provider,
+            &group_mls_id,
+            user_id.as_bytes(),
+        ) {
+            Ok(index) => index,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let commit_bytes = match crate::mls_session::remove_member_from_group(
+            &provider,
+            &group_mls_id,
+            &signer,
+            leaf_index,
+        ) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        if let Err(error) =
+            auth_api::remove_group_member(&self.server_url, &self.access_token, &group_id, &user_id)
+        {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        if let Err(error) = auth_api::store_group_commit(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            &commit_bytes,
+        ) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+
+        if let Ok(members) =
+            auth_api::list_group_members(&self.server_url, &self.access_token, &group_id)
+        {
+            self.group_members = members;
+        }
+        self.load_group_messages();
+        self.status = "Member removed".to_string();
+        cx.notify();
+    }
+
     fn create_channel(&mut self, cx: &mut Context<Self>) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.status = "select a server first".to_string();
@@ -1296,6 +1921,25 @@ impl Render for HomeScreen {
             )
             .child(
                 div()
+                    .id("mode-groups")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if self.mode == HomeMode::Groups {
+                        rgba(0x5865f2)
+                    } else {
+                        rgba(0xffffff11)
+                    })
+                    .on_click(cx.listener(|screen, _, _, cx| screen.enter_groups_mode(cx)))
+                    .child(if self.pending_group_count > 0 {
+                        format!("Groups ({})", self.pending_group_count)
+                    } else {
+                        "Groups".to_string()
+                    }),
+            )
+            .child(
+                div()
                     .id("mode-direct")
                     .px_3()
                     .py_2()
@@ -1454,6 +2098,255 @@ impl Render for HomeScreen {
             );
         }
 
+        let mut group_list = div().flex().flex_col().gap_1();
+        for group in &self.groups {
+            let selected = self.selected_group_id.as_deref() == Some(group.id.as_str());
+            let clicked = group.clone();
+            group_list =
+                group_list.child(
+                    div()
+                        .id(format!("group-{}", group.id))
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            rgba(0x5865f2)
+                        } else {
+                            rgba(0xffffff11)
+                        })
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.select_group(clicked.clone(), cx)
+                        }))
+                        .child(format!("{} ({})", group.name, group.participant_count)),
+                );
+        }
+        if self.groups.is_empty() {
+            group_list = group_list.child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(0xa6adc8))
+                    .child("No groups yet"),
+            );
+        }
+
+        let mut group_members_list = div().flex().flex_col().gap_1();
+        for member in &self.group_members {
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(member.display_name.clone()));
+            if member.user_id != self.current_user_id {
+                let remove_id = member.user_id.clone();
+                row = row.child(
+                    div()
+                        .id(format!("remove-member-{}", member.user_id))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xff5555))
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.remove_member_from_selected_group(remove_id.clone(), cx)
+                        }))
+                        .child("Remove"),
+                );
+            }
+            group_members_list = group_members_list.child(row);
+        }
+
+        let selected_group_name = self
+            .selected_group_id
+            .as_ref()
+            .and_then(|id| self.groups.iter().find(|group| &group.id == id))
+            .map(|group| group.name.clone());
+
+        let mut group_left = div()
+            .w_72()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .border_r_1()
+            .border_color(rgba(0xffffff22))
+            .child(div().text_xl().child("Groups"))
+            .child(labelled_field("Name", self.group_name_input.clone()))
+            .child(labelled_field(
+                "Member user IDs (comma separated)",
+                self.group_members_input.clone(),
+            ))
+            .child(
+                div()
+                    .id("create-group")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0x5865f2))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.create_group_from_form(cx)))
+                    .child("Create group"),
+            );
+
+        if self.pending_group_count > 0 {
+            group_left = group_left.child(
+                div()
+                    .id("join-pending-group")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffcc66))
+                    .text_color(rgba(0x1e1e2e))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.join_pending_group(cx)))
+                    .child(format!("Join pending group ({})", self.pending_group_count)),
+            );
+        }
+
+        group_left = group_left
+            .child(group_list)
+            .child(div().text_lg().child("Members"))
+            .child(group_members_list);
+
+        let mut group_main = div().flex_1().h_full().flex().flex_col().child(
+            div()
+                .w_full()
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(rgba(0xffffff22))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xl().child(match &selected_group_name {
+                    Some(name) => name.clone(),
+                    None => "Select a group".to_string(),
+                })),
+        );
+
+        if self.selected_group_id.is_some() {
+            group_main = group_main.child(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.group_new_member_input.clone()))
+                    .child(
+                        div()
+                            .id("add-group-member")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.add_member_to_selected_group(cx)
+                            }))
+                            .child("Add member"),
+                    ),
+            );
+        }
+
+        let group_layout = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .h_full()
+            .child(group_left)
+            .child(
+                group_main
+                    .child(div().flex_1().child(if self.group_messages.is_empty() {
+                        div()
+                            .px_4()
+                            .py_3()
+                            .text_color(rgba(0xa6adc8))
+                            .child("No encrypted messages yet")
+                            .into_any_element()
+                    } else {
+                        uniform_list(
+                            "group-messages",
+                            self.group_messages.len(),
+                            cx.processor(|screen, range, _window, _cx| {
+                                let mut items = Vec::new();
+                                for ix in range {
+                                    let Some(message): Option<&GroupMessageSummary> = screen
+                                        .group_messages
+                                        .get(screen.group_messages.len() - 1 - ix)
+                                    else {
+                                        continue;
+                                    };
+                                    let author = screen
+                                        .group_members
+                                        .iter()
+                                        .find(|member| member.user_id == message.sender_user_id)
+                                        .map(|member| member.display_name.clone())
+                                        .unwrap_or_else(|| {
+                                            message.sender_user_id.chars().take(8).collect()
+                                        });
+                                    let body = screen
+                                        .group_plaintext
+                                        .get(&message.id)
+                                        .cloned()
+                                        .unwrap_or_else(|| "[encrypted message]".to_string());
+                                    items.push(
+                                        div()
+                                            .px_4()
+                                            .py_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div().text_sm().text_color(rgba(0xa6adc8)).child(
+                                                    format!(
+                                                        "{} · {}",
+                                                        author,
+                                                        format_time_ms(message.created_at_ms)
+                                                    ),
+                                                ),
+                                            )
+                                            .child(div().child(body)),
+                                    );
+                                }
+                                items
+                            }),
+                        )
+                        .h_full()
+                        .into_any_element()
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .px_4()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(rgba(0xffffff22))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child(self.group_composer.clone()))
+                            .child(
+                                div()
+                                    .id("send-group-message")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgba(0x5865f2))
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.send_current_group_message(cx)
+                                    }))
+                                    .child("Send"),
+                            ),
+                    ),
+            );
+
         let direct_layout = div()
             .flex()
             .flex_row()
@@ -1588,6 +2481,7 @@ impl Render for HomeScreen {
             .child(mode_column)
             .child(match self.mode {
                 HomeMode::Direct => direct_layout,
+                HomeMode::Groups => group_layout,
                 HomeMode::Servers => div()
                     .flex()
                     .flex_row()
