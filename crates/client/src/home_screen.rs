@@ -46,6 +46,7 @@ pub struct HomeScreen {
     voice_camera_on: bool,
     show_server_tools: bool,
     show_emoji_picker: bool,
+    attach_path_input: Entity<TextInput>,
     show_new_group: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
@@ -140,6 +141,7 @@ impl HomeScreen {
             voice_camera_on: false,
             show_server_tools: false,
             show_emoji_picker: false,
+            attach_path_input: cx.new(|cx| TextInput::new(cx, "File path to attach (optional)")),
             show_new_group: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
@@ -925,6 +927,59 @@ impl HomeScreen {
         row
     }
 
+    /// Downloads one attachment (decrypting it with the MLS group when a
+    /// group id is supplied) and caches the decoded image.
+    fn fetch_attachment_image(
+        &mut self,
+        provider: Option<&crate::mls_keys::MlsProvider>,
+        group_id: Option<&str>,
+        file_id: &str,
+    ) {
+        if self.attachment_images.contains_key(file_id) {
+            return;
+        }
+        let Ok(response) = auth_api::download_url(&self.server_url, &self.access_token, file_id)
+        else {
+            return;
+        };
+        let Ok(bytes) = auth_api::download_bytes(&response.download_url) else {
+            return;
+        };
+        let plain = match (provider, group_id) {
+            (Some(provider), Some(group_id)) => {
+                match crate::mls_session::decrypt_file(provider, group_id, &bytes) {
+                    Ok(decrypted) => decrypted,
+                    Err(_) => return,
+                }
+            }
+            _ => bytes,
+        };
+        if let Ok(image) = decode_image(&plain) {
+            self.attachment_images.insert(file_id.to_string(), image);
+        }
+        if let Ok(thumbnail) = make_thumbnail(&plain, 320) {
+            self.attachment_thumbnails
+                .insert(file_id.to_string(), thumbnail);
+        }
+    }
+
+    fn attachment_element(&self, file_id: &str) -> gpui::AnyElement {
+        match self
+            .attachment_thumbnails
+            .get(file_id)
+            .or_else(|| self.attachment_images.get(file_id))
+        {
+            Some(image) => gpui::img(gpui::ImageSource::Render(image.clone()))
+                .max_h(gpui::px(240.0))
+                .into_any_element(),
+            None => div()
+                .text_sm()
+                .text_color(rgba(crate::theme::TEXT_MUTED))
+                .child("[image attachment]")
+                .into_any_element(),
+        }
+    }
+
     fn load_attachment_images(&mut self) {
         let mut missing: Vec<String> = Vec::new();
         for message in &self.messages {
@@ -1109,6 +1164,134 @@ impl HomeScreen {
             Err(error) => self.status = error,
         }
         cx.notify();
+    }
+
+    /// Uploads the file named in the attach-path field (when set) directly
+    /// to Garage — encrypting it with the MLS group first in encrypted
+    /// contexts — and returns its file id for the outgoing message.
+    fn prepare_attachment_upload(
+        &mut self,
+        cx: &mut Context<Self>,
+        group_id: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let path = self
+            .attach_path_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let path = path.trim().to_string();
+        if path.is_empty() {
+            return Ok(Vec::new());
+        }
+        let bytes = std::fs::read(&path).map_err(|error| format!("read {path}: {error}"))?;
+        let filename = std::path::Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_string());
+
+        let (upload_bytes, content_type) = if let Some(group_id) = group_id {
+            let provider =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())?;
+            let signer = self
+                .current_signer(&provider)
+                .ok_or_else(|| self.status.clone())?;
+            let encrypted = crate::mls_session::encrypt_file(&provider, group_id, &signer, &bytes)?;
+            (encrypted, "application/octet-stream".to_string())
+        } else {
+            (bytes, guess_content_type(&path).to_string())
+        };
+
+        let presigned = match self.mode {
+            HomeMode::Servers => {
+                let (Some(server_id), Some(channel_id)) = (
+                    self.selected_server_id.clone(),
+                    self.selected_channel_id.clone(),
+                ) else {
+                    return Err("select a channel first".to_string());
+                };
+                auth_api::presign_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    &server_id,
+                    &channel_id,
+                    &filename,
+                    &content_type,
+                    upload_bytes.len() as i64,
+                )
+            }
+            HomeMode::Direct => {
+                let Some(conversation_id) = self.selected_conversation_id.clone() else {
+                    return Err("select a conversation first".to_string());
+                };
+                auth_api::presign_direct_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    &conversation_id,
+                    &filename,
+                    &content_type,
+                    upload_bytes.len() as i64,
+                )
+            }
+            HomeMode::Groups => {
+                let Some(group_id) = self.selected_group_id.clone() else {
+                    return Err("select a group first".to_string());
+                };
+                auth_api::presign_group_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    &group_id,
+                    &filename,
+                    &content_type,
+                    upload_bytes.len() as i64,
+                )
+            }
+        }?;
+
+        auth_api::upload_presigned(&presigned.upload_url, &content_type, &upload_bytes)?;
+
+        let completed = match self.mode {
+            HomeMode::Servers => {
+                let (Some(server_id), Some(channel_id)) = (
+                    self.selected_server_id.clone(),
+                    self.selected_channel_id.clone(),
+                ) else {
+                    return Err("select a channel first".to_string());
+                };
+                auth_api::complete_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    &server_id,
+                    &channel_id,
+                    &presigned.file_id,
+                    None,
+                )
+            }
+            HomeMode::Direct => {
+                let Some(conversation_id) = self.selected_conversation_id.clone() else {
+                    return Err("select a conversation first".to_string());
+                };
+                auth_api::complete_direct_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    &conversation_id,
+                    &presigned.file_id,
+                    None,
+                )
+            }
+            HomeMode::Groups => {
+                let Some(group_id) = self.selected_group_id.clone() else {
+                    return Err("select a group first".to_string());
+                };
+                auth_api::complete_group_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    &group_id,
+                    &presigned.file_id,
+                    None,
+                )
+            }
+        }?;
+
+        self.attach_path_input.update(cx, |input, _| input.clear());
+        Ok(vec![completed.id])
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
@@ -1399,6 +1582,19 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.encrypted_messages = summaries;
+        {
+            let provider =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
+            let ids: Vec<String> = self
+                .encrypted_messages
+                .iter()
+                .flat_map(|m| m.attachment_ids.iter().cloned())
+                .collect();
+            let group_id = self.channel_mls_id.clone();
+            for file_id in ids {
+                self.fetch_attachment_image(provider.as_ref(), group_id.as_deref(), &file_id);
+            }
+        }
         self.load_reactions_for("channel", &channel_id);
         self.mark_context_read("channel", &channel_id, latest_encrypted);
         self.encrypted_plaintext = plaintext;
@@ -1446,13 +1642,22 @@ impl HomeScreen {
                 return;
             }
         };
+        let mls_group = self.channel_mls_id.clone();
+        let attachment_ids = match self.prepare_attachment_upload(cx, mls_group.as_deref()) {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
         match auth_api::send_encrypted_channel_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &server_id,
             &channel_id,
             &ciphertext,
-            &[],
+            &attachment_ids,
             self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
@@ -1523,13 +1728,21 @@ impl HomeScreen {
         let body = self
             .composer_input
             .read_with(cx, |input, _| input.content().to_string());
+        let attachment_ids = match self.prepare_attachment_upload(cx, None) {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
         match auth_api::send_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &server_id,
             &channel_id,
             &body,
-            &[],
+            &attachment_ids,
             self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
@@ -1923,6 +2136,19 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.direct_messages = summaries;
+        {
+            let provider =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
+            let ids: Vec<String> = self
+                .direct_messages
+                .iter()
+                .flat_map(|m| m.attachment_ids.iter().cloned())
+                .collect();
+            let group_id = self.direct_group_id.clone();
+            for file_id in ids {
+                self.fetch_attachment_image(provider.as_ref(), group_id.as_deref(), &file_id);
+            }
+        }
         self.load_reactions_for("direct", &conversation_id);
         self.mark_context_read("direct", &conversation_id, latest_direct);
         self.direct_plaintext = plaintext;
@@ -1978,12 +2204,21 @@ impl HomeScreen {
                 return;
             }
         };
+        let mls_group = self.direct_group_id.clone();
+        let attachment_ids = match self.prepare_attachment_upload(cx, mls_group.as_deref()) {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
         match auth_api::send_direct_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &conversation_id,
             &ciphertext,
-            &[],
+            &attachment_ids,
             self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
@@ -2375,6 +2610,19 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.group_messages = summaries;
+        {
+            let provider =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
+            let ids: Vec<String> = self
+                .group_messages
+                .iter()
+                .flat_map(|m| m.attachment_ids.iter().cloned())
+                .collect();
+            let group_id = self.group_mls_id.clone();
+            for file_id in ids {
+                self.fetch_attachment_image(provider.as_ref(), group_id.as_deref(), &file_id);
+            }
+        }
         self.load_reactions_for("group", &group_id);
         self.mark_context_read("group", &group_id, latest_group);
         self.group_plaintext = plaintext;
@@ -2420,12 +2668,21 @@ impl HomeScreen {
                 return;
             }
         };
+        let mls_group = self.group_mls_id.clone();
+        let attachment_ids = match self.prepare_attachment_upload(cx, mls_group.as_deref()) {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
         match auth_api::send_group_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &group_id,
             &ciphertext,
-            &[],
+            &attachment_ids,
             self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
@@ -3102,6 +3359,25 @@ fn author_line(author_id: &str, label: String, created_at_ms: i64) -> gpui::Div 
         )
 }
 
+fn guess_content_type(path: &str) -> &'static str {
+    let lower = path.to_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".pdf") {
+        "application/pdf"
+    } else if lower.ends_with(".txt") || lower.ends_with(".md") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 fn group_reactions(
     reactions: &[discord_core::reactions::ReactionSummary],
     current_user_id: &str,
@@ -3603,7 +3879,11 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
                         .child("Search"),
                 )
-                .child(self.search_results_list(cx));
+                .child(self.search_results_list(cx))
+                .child(labelled_field(
+                    "Attach file path (optional)",
+                    self.attach_path_input.clone(),
+                ));
             if self.show_server_tools {
                 channel_column = channel_column
                     .child(labelled_field("Tag name", self.forum_tag_input.clone()))
@@ -4195,6 +4475,11 @@ impl Render for HomeScreen {
                 );
         }
 
+        group_left = group_left.child(labelled_field(
+            "Attach file path (optional)",
+            self.attach_path_input.clone(),
+        ));
+
         let mut group_main = div().flex_1().h_full().flex().flex_col().child(
             div()
                 .w_full()
@@ -4288,8 +4573,11 @@ impl Render for HomeScreen {
                                             message.created_at_ms,
                                         ));
                                     }
-                                    content =
-                                        content.child(quote).child(div().child(body)).child(chips);
+                                    content = content.child(quote).child(div().child(body));
+                                    for file_id in &message.attachment_ids {
+                                        content = content.child(screen.attachment_element(file_id));
+                                    }
+                                    content = content.child(chips);
                                     items.push(
                                         div()
                                             .px_4()
@@ -4350,7 +4638,11 @@ impl Render for HomeScreen {
             .child(
                 direct_left
                     .child(div().text_lg().child("Conversations"))
-                    .child(conversation_list),
+                    .child(conversation_list)
+                    .child(labelled_field(
+                        "Attach file path (optional)",
+                        self.attach_path_input.clone(),
+                    )),
             )
             .child(
                 div()
@@ -4446,8 +4738,11 @@ impl Render for HomeScreen {
                                             message.created_at_ms,
                                         ));
                                     }
-                                    content =
-                                        content.child(quote).child(div().child(body)).child(chips);
+                                    content = content.child(quote).child(div().child(body));
+                                    for file_id in &message.attachment_ids {
+                                        content = content.child(screen.attachment_element(file_id));
+                                    }
+                                    content = content.child(chips);
                                     items.push(
                                         div()
                                             .px_4()
@@ -4655,7 +4950,11 @@ impl Render for HomeScreen {
                                                             message.created_at_ms,
                                                         ));
                                                     }
-                                                    content = content.child(quote).child(div().child(body)).child(chips);
+                                                    content = content.child(quote).child(div().child(body));
+                                                    for file_id in &message.attachment_ids {
+                                                        content = content.child(screen.attachment_element(file_id));
+                                                    }
+                                                    content = content.child(chips);
                                                     items.push(
                                                         div()
                                                             .px_4()
@@ -5018,9 +5317,20 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_image, format_time_ms, group_reactions, is_continuation, typing_due, HomeMode,
-        HomeScreen,
+        decode_image, format_time_ms, group_reactions, guess_content_type, is_continuation,
+        typing_due, HomeMode, HomeScreen,
     };
+
+    #[test]
+    fn content_type_guessing() {
+        assert_eq!(guess_content_type("/tmp/photo.PNG"), "image/png");
+        assert_eq!(guess_content_type("scan.jpeg"), "image/jpeg");
+        assert_eq!(guess_content_type("notes.md"), "text/plain");
+        assert_eq!(
+            guess_content_type("archive.zip"),
+            "application/octet-stream"
+        );
+    }
 
     #[test]
     fn continuation_grouping_rules() {
