@@ -29,6 +29,8 @@ pub struct HomeScreen {
     channels: Vec<ChannelSummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
     roles: Vec<discord_core::servers::RoleSummary>,
+    threads: Vec<ChannelSummary>,
+    thread_title_input: Entity<TextInput>,
     role_name_input: Entity<TextInput>,
     role_id_input: Entity<TextInput>,
     show_new_category: bool,
@@ -108,6 +110,8 @@ impl HomeScreen {
             channels: Vec::new(),
             categories: Vec::new(),
             roles: Vec::new(),
+            threads: Vec::new(),
+            thread_title_input: cx.new(|cx| TextInput::new(cx, "Thread title")),
             role_name_input: cx.new(|cx| TextInput::new(cx, "Role name")),
             role_id_input: cx.new(|cx| TextInput::new(cx, "Role ID")),
             show_new_category: false,
@@ -917,7 +921,59 @@ impl HomeScreen {
         }
     }
 
+    fn load_threads(&mut self) {
+        self.threads.clear();
+        if self.selected_server_encrypted() {
+            return;
+        }
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        if let Ok(threads) = auth_api::list_threads(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            self.threads = threads;
+        }
+    }
+
+    fn create_thread(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let title = self
+            .thread_title_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_thread(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            title.trim(),
+            None,
+        ) {
+            Ok(created) => {
+                self.thread_title_input.update(cx, |input, _| input.clear());
+                self.load_threads();
+                self.status = format!("Created thread {}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_messages(&mut self) {
+        self.load_threads();
         if self.selected_server_encrypted() {
             self.load_encrypted_channel_messages();
             return;
@@ -3061,6 +3117,38 @@ impl Render for HomeScreen {
                         .bg(rgba(0xffffff22))
                         .on_click(cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)))
                         .child("Grant role to selected channel"),
+                );
+            for thread in &self.threads {
+                let thread_id = thread.id.clone();
+                channel_column = channel_column.child(
+                    div()
+                        .id(format!("thread-{}", thread.id))
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff11))
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.select_channel(thread_id.clone(), cx)
+                        }))
+                        .child(format!("🧵 {}", thread.name)),
+                );
+            }
+            channel_column = channel_column
+                .child(labelled_field(
+                    "Thread title",
+                    self.thread_title_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("create-thread")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.create_thread(cx)))
+                        .child("New thread in selected channel"),
                 );
             channel_column = channel_column.child(
                 div()

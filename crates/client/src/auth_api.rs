@@ -1505,6 +1505,43 @@ pub fn grant_channel_role(
     Ok(())
 }
 
+pub fn create_thread(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    title: &str,
+    root_message_id: Option<&str>,
+) -> Result<discord_core::servers::ChannelSummary, String> {
+    let request = discord_core::servers::CreateThreadRequest {
+        title: title.to_string(),
+        root_message_id: root_message_id.map(str::to_string),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/threads"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_threads(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<Vec<discord_core::servers::ChannelSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/threads"),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1600,8 +1637,8 @@ mod tests {
         download_url, edit_message, list_categories, list_channel_members,
         list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
         list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
-        list_server_members, list_unread_counters, list_user_devices, login, mark_read,
-        presign_attachment, presign_direct_attachment, search_users,
+        list_server_members, list_threads, list_unread_counters, list_user_devices, login,
+        mark_read, presign_attachment, presign_direct_attachment, search_users,
         send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
@@ -2008,6 +2045,20 @@ mod tests {
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].permissions, 3);
         assert!(roles[0].is_default);
+    }
+
+    #[test]
+    fn list_threads_parses_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"thread1","server_id":"srv1","name":"Off-topic","kind":"thread","position":1,"category_id":null,"is_private":false,"parent_id":"chan1","thread_root_message_id":null}]"#,
+        );
+
+        let threads = list_threads(&base, "token", "srv1", "chan1").unwrap();
+
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].kind, "thread");
+        assert_eq!(threads[0].parent_id.as_deref(), Some("chan1"));
     }
 
     #[test]

@@ -24,6 +24,13 @@ pub struct CreateChannelRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateThreadRequest {
+    pub title: String,
+    #[serde(default)]
+    pub root_message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddChannelMemberRequest {
     pub user_id: String,
 }
@@ -39,6 +46,10 @@ pub struct ChannelSummary {
     pub category_id: Option<String>,
     #[serde(default)]
     pub is_private: bool,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub thread_root_message_id: Option<String>,
 }
 
 pub const PERM_VIEW_CHANNELS: i64 = 1;

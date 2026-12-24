@@ -130,6 +130,8 @@ pub struct ChannelRecord {
     pub position: i32,
     pub category_id: Option<Uuid>,
     pub is_private: bool,
+    pub parent_id: Option<Uuid>,
+    pub thread_root_message_id: Option<Uuid>,
 }
 
 pub fn validate_channel_name(name: &str) -> Result<String, ServerError> {
@@ -228,7 +230,7 @@ pub async fn create_channel_with_visibility(
     .await?;
 
     let channel = sqlx::query_as::<_, ChannelRecord>(
-        "INSERT INTO channels (server_id, name, kind, position, is_private) VALUES ($1, $2, 'text', $3, $4) RETURNING id, server_id, name, kind, position, category_id, is_private",
+        "INSERT INTO channels (server_id, name, kind, position, is_private) VALUES ($1, $2, 'text', $3, $4) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
     )
     .bind(server_id)
     .bind(name)
@@ -437,7 +439,7 @@ pub async fn list_channels_for_member(
 ) -> Result<Vec<ChannelRecord>, ServerError> {
     let membership = get_server_with_role(pool, server_id, user_id).await?;
     let channels = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position, category_id, is_private FROM channels WHERE server_id = $1 ORDER BY position, id",
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND kind = 'text' ORDER BY position, id",
     )
     .bind(server_id)
     .fetch_all(pool)
@@ -1002,7 +1004,7 @@ pub async fn assign_channel_category(
         }
     }
     let record = sqlx::query_as::<_, ChannelRecord>(
-        "UPDATE channels SET category_id = $3 WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, kind, position, category_id, is_private",
+        "UPDATE channels SET category_id = $3 WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
     )
     .bind(channel_id)
     .bind(server_id)
@@ -1027,15 +1029,29 @@ pub async fn channel_accessible_by(
     if server_role == "owner" || server_role == "admin" {
         return Ok(true);
     }
-    let row: Option<(Uuid, bool)> =
-        sqlx::query_as("SELECT server_id, is_private FROM channels WHERE id = $1")
-            .bind(channel_id)
-            .fetch_optional(pool)
-            .await?;
+    // Threads inherit the visibility of their parent channel.
+    let mut current_id = channel_id;
+    let row: Option<(Uuid, bool, Option<Uuid>)> = loop {
+        let row: Option<(Uuid, bool, Option<Uuid>)> =
+            sqlx::query_as("SELECT server_id, is_private, parent_id FROM channels WHERE id = $1")
+                .bind(current_id)
+                .fetch_optional(pool)
+                .await?;
+        match row {
+            Some((server_id, is_private, Some(parent_id))) => {
+                let _ = (server_id, is_private);
+                current_id = parent_id;
+                continue;
+            }
+            other => break other,
+        }
+    };
+    let channel_id = current_id;
     match row {
         None => Ok(false),
-        Some((_, false)) => Ok(true),
-        Some((server_id, true)) => {
+        Some((_, _, Some(_))) => Ok(false),
+        Some((_, false, None)) => Ok(true),
+        Some((server_id, true, None)) => {
             let listed: Option<Uuid> = sqlx::query_scalar(
                 "SELECT user_id FROM channel_members WHERE channel_id = $1 AND user_id = $2",
             )
@@ -1487,6 +1503,92 @@ pub async fn revoke_channel_role(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub fn validate_thread_title(title: &str) -> Result<String, ServerError> {
+    let trimmed = title.trim();
+    if (1..=100).contains(&trimmed.chars().count()) {
+        Ok(trimmed.to_string())
+    } else {
+        Err(ServerError::Validation {
+            field: "title",
+            message: "must be 1-100 characters".to_string(),
+        })
+    }
+}
+
+pub async fn create_thread(
+    pool: &PgPool,
+    server_id: Uuid,
+    parent_channel_id: Uuid,
+    actor_id: Uuid,
+    title: &str,
+    root_message_id: Option<Uuid>,
+) -> Result<ChannelRecord, ServerError> {
+    let title = validate_thread_title(title)?;
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if !channel_accessible_by(pool, parent_channel_id, actor_id, &membership.role).await? {
+        return Err(ServerError::Forbidden);
+    }
+    let parent: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT c.id, c.server_id, c.kind, s.encryption_mode FROM channels c JOIN servers s ON s.id = c.server_id WHERE c.id = $1",
+    )
+    .bind(parent_channel_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((_, parent_server_id, parent_kind, encryption_mode)) = parent else {
+        return Err(ServerError::ChannelNotFound);
+    };
+    if parent_server_id != server_id || parent_kind != "text" {
+        return Err(ServerError::ChannelNotFound);
+    }
+    if encryption_mode == "encrypted" {
+        return Err(ServerError::Validation {
+            field: "encryption_mode",
+            message: "threads are not supported on encrypted servers yet".to_string(),
+        });
+    }
+    if root_message_id.is_some() {
+        // Root messages are only recorded as a link; existence in the parent
+        // channel is checked by the messages service when posting replies.
+    }
+    let position: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM channels WHERE server_id = $1",
+    )
+    .bind(server_id)
+    .fetch_one(pool)
+    .await?;
+    let record = sqlx::query_as::<_, ChannelRecord>(
+        "INSERT INTO channels (server_id, name, kind, position, parent_id, thread_root_message_id) VALUES ($1, $2, 'thread', $3, $4, $5) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
+    )
+    .bind(server_id)
+    .bind(title)
+    .bind(position)
+    .bind(parent_channel_id)
+    .bind(root_message_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(record)
+}
+
+pub async fn list_threads(
+    pool: &PgPool,
+    server_id: Uuid,
+    parent_channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<ChannelRecord>, ServerError> {
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if !channel_accessible_by(pool, parent_channel_id, actor_id, &membership.role).await? {
+        return Err(ServerError::Forbidden);
+    }
+    let records = sqlx::query_as::<_, ChannelRecord>(
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND parent_id = $2 AND kind = 'thread' ORDER BY created_at, id",
+    )
+    .bind(server_id)
+    .bind(parent_channel_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(records)
 }
 
 #[cfg(test)]

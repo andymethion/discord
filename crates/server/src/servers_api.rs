@@ -101,6 +101,8 @@ fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
         position: channel.position,
         category_id: channel.category_id.map(|id| id.to_string()),
         is_private: channel.is_private,
+        parent_id: channel.parent_id.map(|id| id.to_string()),
+        thread_root_message_id: channel.thread_root_message_id.map(|id| id.to_string()),
     }
 }
 
@@ -435,6 +437,46 @@ pub async fn revoke_channel_role_handler(
         .await
         .map_err(map_server_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn create_thread_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::CreateThreadRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let root_message_id = match &request.root_message_id {
+        None => None,
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                "root_message_id must be a UUID",
+            )
+        })?),
+    };
+    let record = crate::servers::create_thread(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        &request.title,
+        root_message_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(channel_summary(&record))))
+}
+
+pub async fn list_threads_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<ChannelSummary>>> {
+    let records = crate::servers::list_threads(&state.pool, server_id, channel_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(channel_summary).collect()))
 }
 
 pub async fn create_channel_handler(

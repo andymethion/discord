@@ -204,6 +204,11 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(servers_api::remove_role_handler),
         )
         .route(
+            "/servers/{id}/channels/{channel_id}/threads",
+            axum::routing::post(servers_api::create_thread_handler)
+                .get(servers_api::list_threads_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/roles",
             axum::routing::post(servers_api::grant_channel_role_handler),
         )
