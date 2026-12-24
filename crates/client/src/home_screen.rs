@@ -379,7 +379,13 @@ impl HomeScreen {
             .map(|server| server.role.clone())
             .unwrap_or_default();
         let can_kick = my_role == "owner" || my_role == "admin";
-        let mut list = div().flex_1().flex().flex_col().gap_1();
+        let mut list = div()
+            .id("members-scroll")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .overflow_y_scroll();
         for member in &self.server_members {
             let is_me = member.user_id == self.current_user_id;
             let label = if is_me {
@@ -5640,7 +5646,13 @@ impl Render for HomeScreen {
                     .flex()
                     .flex_row()
                     .flex_1()
-                    .child(channel_column)
+                    .child(
+                        div()
+                            .id("channel-column-scroll")
+                            .h_full()
+                            .overflow_y_scroll()
+                            .child(channel_column),
+                    )
                     .child(match &selected_channel_name {
                         Some(name) => {
                             let name = name.clone();
