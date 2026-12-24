@@ -44,6 +44,8 @@ pub struct HomeScreen {
     joined_voice_channel_id: Option<String>,
     voice_client: Option<crate::voice_client::VoiceClient>,
     voice_camera_on: bool,
+    show_server_tools: bool,
+    show_new_group: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
@@ -135,6 +137,8 @@ impl HomeScreen {
             joined_voice_channel_id: None,
             voice_client: None,
             voice_camera_on: false,
+            show_server_tools: false,
+            show_new_group: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
@@ -3061,7 +3065,12 @@ fn labelled_field(label: &'static str, input: Entity<TextInput>) -> impl IntoEle
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(label))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                .child(label),
+        )
         .child(input)
 }
 
@@ -3079,14 +3088,23 @@ impl Render for HomeScreen {
                     .rounded_md()
                     .cursor_pointer()
                     .bg(if selected {
-                        rgba(0x5865f2)
+                        rgba(crate::theme::ACCENT)
                     } else {
-                        rgba(0xffffff22)
+                        rgba(crate::theme::BG_RAISED)
+                    })
+                    .text_color(if selected {
+                        rgba(0xffffff)
+                    } else {
+                        rgba(crate::theme::TEXT)
                     })
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_server(server_id.clone(), cx)
                     }))
-                    .child(format!("{} ({})", server.name, server.encryption_mode)),
+                    .child(if server.encryption_mode == "encrypted" {
+                        format!("{} 🔒", server.name)
+                    } else {
+                        server.name.clone()
+                    }),
             );
         }
         if self.servers.is_empty() {
@@ -3099,6 +3117,7 @@ impl Render for HomeScreen {
         }
 
         let mut sidebar = div()
+            .bg(rgba(crate::theme::BG_PANEL))
             .w_64()
             .h_full()
             .flex()
@@ -3257,6 +3276,7 @@ impl Render for HomeScreen {
         }
 
         let mut channel_column = div()
+            .bg(rgba(crate::theme::BG_PANEL))
             .w_64()
             .h_full()
             .flex()
@@ -3367,93 +3387,119 @@ impl Render for HomeScreen {
                             .child("Create category"),
                     );
             }
-            channel_column = channel_column
-                .child(labelled_field(
-                    "Grant access",
-                    self.channel_member_input.clone(),
-                ))
-                .child(
-                    div()
-                        .id("grant-channel-access")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)))
-                        .child("Grant access to selected channel"),
-                );
-            for role in &self.roles {
-                channel_column = channel_column.child(
-                    div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
-                        "@{} · {} · {}",
-                        role.name,
-                        role.id.chars().take(8).collect::<String>(),
-                        role.permissions
-                    )),
-                );
+            channel_column = channel_column.child(
+                div()
+                    .id("server-tools-toggle")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_server_tools = !screen.show_server_tools;
+                        cx.notify();
+                    }))
+                    .child(if self.show_server_tools {
+                        "Hide server tools"
+                    } else {
+                        "Server tools"
+                    }),
+            );
+            if self.show_server_tools {
+                channel_column = channel_column
+                    .child(labelled_field(
+                        "Grant access",
+                        self.channel_member_input.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("grant-channel-access")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)),
+                            )
+                            .child("Grant access to selected channel"),
+                    );
+                for role in &self.roles {
+                    channel_column = channel_column.child(
+                        div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
+                            "@{} · {} · {}",
+                            role.name,
+                            role.id.chars().take(8).collect::<String>(),
+                            role.permissions
+                        )),
+                    );
+                }
+                channel_column = channel_column
+                    .child(labelled_field("Role name", self.role_name_input.clone()))
+                    .child(
+                        div()
+                            .id("create-role-member")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.create_role_with_permissions(
+                                    discord_core::servers::PERM_VIEW_CHANNELS
+                                        | discord_core::servers::PERM_SEND_MESSAGES,
+                                    cx,
+                                )
+                            }))
+                            .child("Create member role"),
+                    )
+                    .child(
+                        div()
+                            .id("create-role-moderator")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.create_role_with_permissions(
+                                    discord_core::servers::PERM_VIEW_CHANNELS
+                                        | discord_core::servers::PERM_SEND_MESSAGES
+                                        | discord_core::servers::PERM_MANAGE_CHANNELS
+                                        | discord_core::servers::PERM_MANAGE_MEMBERS,
+                                    cx,
+                                )
+                            }))
+                            .child("Create moderator role"),
+                    )
+                    .child(labelled_field("Role ID", self.role_id_input.clone()))
+                    .child(
+                        div()
+                            .id("assign-role")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.assign_role_to_member(cx)),
+                            )
+                            .child("Assign role to member (user ID above)"),
+                    )
+                    .child(
+                        div()
+                            .id("grant-role-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)),
+                            )
+                            .child("Grant role to selected channel"),
+                    );
             }
-            channel_column = channel_column
-                .child(labelled_field("Role name", self.role_name_input.clone()))
-                .child(
-                    div()
-                        .id("create-role-member")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            screen.create_role_with_permissions(
-                                discord_core::servers::PERM_VIEW_CHANNELS
-                                    | discord_core::servers::PERM_SEND_MESSAGES,
-                                cx,
-                            )
-                        }))
-                        .child("Create member role"),
-                )
-                .child(
-                    div()
-                        .id("create-role-moderator")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            screen.create_role_with_permissions(
-                                discord_core::servers::PERM_VIEW_CHANNELS
-                                    | discord_core::servers::PERM_SEND_MESSAGES
-                                    | discord_core::servers::PERM_MANAGE_CHANNELS
-                                    | discord_core::servers::PERM_MANAGE_MEMBERS,
-                                cx,
-                            )
-                        }))
-                        .child("Create moderator role"),
-                )
-                .child(labelled_field("Role ID", self.role_id_input.clone()))
-                .child(
-                    div()
-                        .id("assign-role")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.assign_role_to_member(cx)))
-                        .child("Assign role to member (user ID above)"),
-                )
-                .child(
-                    div()
-                        .id("grant-role-channel")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)))
-                        .child("Grant role to selected channel"),
-                );
             for thread in &self.threads {
                 let thread_id = thread.id.clone();
                 channel_column = channel_column.child(
@@ -3514,19 +3560,22 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
                         .child("Search"),
                 )
-                .child(self.search_results_list(cx))
-                .child(labelled_field("Tag name", self.forum_tag_input.clone()))
-                .child(
-                    div()
-                        .id("create-forum-tag")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.create_forum_tag(cx)))
-                        .child("New tag in selected forum"),
-                );
+                .child(self.search_results_list(cx));
+            if self.show_server_tools {
+                channel_column = channel_column
+                    .child(labelled_field("Tag name", self.forum_tag_input.clone()))
+                    .child(
+                        div()
+                            .id("create-forum-tag")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| screen.create_forum_tag(cx)))
+                            .child("New tag in selected forum"),
+                    );
+            }
             if self.selected_channel_is_voice() {
                 let joined_here = self.joined_voice_channel_id.is_some();
                 channel_column = channel_column
@@ -3624,6 +3673,7 @@ impl Render for HomeScreen {
         }
 
         let mode_column = div()
+            .bg(rgba(crate::theme::BG_RAIL))
             .w_40()
             .h_full()
             .flex()
@@ -3680,9 +3730,9 @@ impl Render for HomeScreen {
                     })
                     .on_click(cx.listener(|screen, _, _, cx| screen.enter_direct_mode(cx)))
                     .child(if self.pending_welcome_count > 0 {
-                        format!("Direct messages ({})", self.pending_welcome_count)
+                        format!("Direct ({})", self.pending_welcome_count)
                     } else {
-                        "Direct messages".to_string()
+                        "Direct".to_string()
                     }),
             );
 
@@ -3770,6 +3820,7 @@ impl Render for HomeScreen {
             });
 
         let mut direct_left = div()
+            .bg(rgba(crate::theme::BG_PANEL))
             .w_72()
             .h_full()
             .flex()
@@ -3892,6 +3943,7 @@ impl Render for HomeScreen {
             .map(|group| group.name.clone());
 
         let mut group_left = div()
+            .bg(rgba(crate::theme::BG_PANEL))
             .w_72()
             .h_full()
             .flex()
@@ -3901,22 +3953,43 @@ impl Render for HomeScreen {
             .border_r_1()
             .border_color(rgba(0xffffff22))
             .child(div().text_xl().child("Groups"))
-            .child(labelled_field("Name", self.group_name_input.clone()))
-            .child(labelled_field(
-                "Member user IDs (comma separated)",
-                self.group_members_input.clone(),
-            ))
             .child(
                 div()
-                    .id("create-group")
+                    .id("new-group-toggle")
                     .px_3()
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0x5865f2))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.create_group_from_form(cx)))
-                    .child("Create group"),
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_new_group = !screen.show_new_group;
+                        cx.notify();
+                    }))
+                    .child(if self.show_new_group {
+                        "Hide new group form"
+                    } else {
+                        "New group"
+                    }),
             );
+        if self.show_new_group {
+            group_left = group_left
+                .child(labelled_field("Name", self.group_name_input.clone()))
+                .child(labelled_field(
+                    "Member user IDs (comma separated)",
+                    self.group_members_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("create-group")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0x5865f2))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.create_group_from_form(cx)))
+                        .child("Create group"),
+                );
+        }
 
         if self.pending_group_count > 0 {
             group_left = group_left.child(
@@ -3938,6 +4011,28 @@ impl Render for HomeScreen {
             .child(div().text_lg().child("Members"))
             .child(group_members_list);
 
+        if self.selected_group_id.is_some() {
+            group_left = group_left
+                .child(labelled_field(
+                    "Add member by user ID",
+                    self.group_new_member_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("add-group-member")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::ACCENT))
+                        .text_center()
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| screen.add_member_to_selected_group(cx)),
+                        )
+                        .child("Add member"),
+                );
+        }
+
         let mut group_main = div().flex_1().h_full().flex().flex_col().child(
             div()
                 .w_full()
@@ -3953,33 +4048,6 @@ impl Render for HomeScreen {
                     None => "Select a group".to_string(),
                 })),
         );
-
-        if self.selected_group_id.is_some() {
-            group_main = group_main.child(
-                div()
-                    .w_full()
-                    .px_4()
-                    .py_2()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(self.group_new_member_input.clone()))
-                    .child(
-                        div()
-                            .id("add-group-member")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(0x5865f2))
-                            .on_click(cx.listener(|screen, _, _, cx| {
-                                screen.add_member_to_selected_group(cx)
-                            }))
-                            .child("Add member"),
-                    ),
-            );
-        }
 
         let group_layout = div()
             .flex()
@@ -4232,6 +4300,8 @@ impl Render for HomeScreen {
             .size_full()
             .flex()
             .flex_row()
+            .bg(rgba(crate::theme::BG_APP))
+            .text_color(rgba(crate::theme::TEXT))
             .child(mode_column)
             .child(match self.mode {
                 HomeMode::Direct => direct_layout,
@@ -4554,7 +4624,7 @@ impl Render for HomeScreen {
                                                             .py_0p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
-                                                            .bg(rgba(0xff5555))
+                                                            .bg(rgba(crate::theme::DANGER))
                                                             .on_click(cx.listener(
                                                                 move |screen, _, _, cx| {
                                                                     screen.delete_current_message(
@@ -4625,7 +4695,7 @@ impl Render for HomeScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_image, format_time_ms, group_reactions, typing_due, HomeScreen};
+    use super::{decode_image, format_time_ms, group_reactions, typing_due, HomeMode, HomeScreen};
 
     #[test]
     fn typing_is_throttled_to_three_seconds() {
@@ -4694,7 +4764,7 @@ mod tests {
     #[test]
     #[ignore = "renders offscreen UI screenshots into $SCREENSHOT_DIR"]
     fn capture_ui_screenshots() {
-        use gpui::{AppContext, px, size};
+        use gpui::{px, size, AppContext};
 
         let dir = std::env::var("SCREENSHOT_DIR")
             .unwrap_or_else(|_| "/tmp/opencode/ui-shots".to_string());
@@ -4804,5 +4874,95 @@ mod tests {
             .capture_screenshot(home_window.into())
             .expect("capture home screenshot");
         home_image.save(format!("{dir}/home.png")).unwrap();
+
+        let direct_window = cx
+            .open_window(size(px(1100.0), px(700.0)), |_, cx| {
+                cx.new(|cx| {
+                    let mut screen = HomeScreen::new(
+                        cx,
+                        "http://127.0.0.1:8080".to_string(),
+                        "token".to_string(),
+                        "user-owner".to_string(),
+                        "device-1".to_string(),
+                    );
+                    screen.mode = HomeMode::Direct;
+                    screen.direct_conversations =
+                        vec![discord_core::conversations::DirectConversationListItem {
+                            conversation_id: "conv1".to_string(),
+                            peer_user_id: "user2".to_string(),
+                            peer_username: "marie".to_string(),
+                            peer_display_name: "Marie Dupont".to_string(),
+                        }];
+                    screen.selected_conversation_id = Some("conv1".to_string());
+                    screen.selected_peer = Some(discord_core::auth::UserSummary {
+                        id: "user2".to_string(),
+                        email: "marie@example.com".to_string(),
+                        username: "marie".to_string(),
+                        display_name: "Marie Dupont".to_string(),
+                    });
+                    screen.direct_messages =
+                        vec![discord_core::conversations::DirectMessageSummary {
+                            id: "dmsg1".to_string(),
+                            conversation_id: "conv1".to_string(),
+                            sender_user_id: "user2".to_string(),
+                            ciphertext_b64: String::new(),
+                            created_at_ms: 3_723_000,
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                        }];
+                    screen.direct_plaintext.insert(
+                        "dmsg1".to_string(),
+                        "Salut ! Tu as vu la nouvelle version ?".to_string(),
+                    );
+                    screen
+                })
+            })
+            .expect("open direct window");
+        cx.run_until_parked();
+        let direct_image = cx
+            .capture_screenshot(direct_window.into())
+            .expect("capture direct screenshot");
+        direct_image.save(format!("{dir}/direct.png")).unwrap();
+
+        let group_window = cx
+            .open_window(size(px(1100.0), px(700.0)), |_, cx| {
+                cx.new(|cx| {
+                    let mut screen = HomeScreen::new(
+                        cx,
+                        "http://127.0.0.1:8080".to_string(),
+                        "token".to_string(),
+                        "user-owner".to_string(),
+                        "device-1".to_string(),
+                    );
+                    screen.mode = HomeMode::Groups;
+                    screen.groups = vec![discord_core::groups::GroupSummary {
+                        id: "grp1".to_string(),
+                        name: "Équipe projet".to_string(),
+                        created_by: "user-owner".to_string(),
+                        participant_count: 3,
+                    }];
+                    screen.selected_group_id = Some("grp1".to_string());
+                    screen.group_messages = vec![discord_core::groups::GroupMessageSummary {
+                        id: "gmsg1".to_string(),
+                        conversation_id: "grp1".to_string(),
+                        sender_user_id: "user2".to_string(),
+                        ciphertext_b64: String::new(),
+                        created_at_ms: 3_780_000,
+                        attachment_ids: Vec::new(),
+                        reply_to_id: None,
+                    }];
+                    screen.group_plaintext.insert(
+                        "gmsg1".to_string(),
+                        "On se retrouve à 14h pour la démo.".to_string(),
+                    );
+                    screen
+                })
+            })
+            .expect("open group window");
+        cx.run_until_parked();
+        let group_image = cx
+            .capture_screenshot(group_window.into())
+            .expect("capture group screenshot");
+        group_image.save(format!("{dir}/group.png")).unwrap();
     }
 }

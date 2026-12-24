@@ -5,8 +5,8 @@ use crate::session_store::{default_store, SessionStore, StoredSession};
 use crate::text_input::TextInput;
 use discord_core::auth::{RegisterDeviceRequest, RegisterRequest, UserSummary};
 use gpui::{
-    div, rgba, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window,
+    div, px, rgba, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,8 +427,30 @@ fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(label))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                .child(label),
+        )
         .child(input)
+}
+
+fn status_color(status: &str) -> u32 {
+    let lowered = status.to_lowercase();
+    if lowered.contains("error")
+        || lowered.contains("fail")
+        || lowered.contains("invalid")
+        || lowered.contains("unreachable")
+        || lowered.contains("required")
+        || lowered.contains("denied")
+    {
+        crate::theme::DANGER
+    } else if lowered.contains("ok") || lowered.contains("created") || lowered.contains("signed") {
+        crate::theme::SUCCESS
+    } else {
+        crate::theme::TEXT_SECONDARY
+    }
 }
 
 impl Render for AuthScreen {
@@ -440,8 +462,8 @@ impl Render for AuthScreen {
             .items_center()
             .justify_center()
             .gap_4()
-            .bg(rgba(0x1e1e2e))
-            .text_color(rgba(0xffffff));
+            .bg(rgba(crate::theme::BG_APP))
+            .text_color(rgba(crate::theme::TEXT));
 
         if let Some(user) = &self.user {
             let mut signed_in = root
@@ -577,8 +599,31 @@ impl Render for AuthScreen {
             };
         }
 
-        let mut form = root
-            .child(div().text_xl().child("discord"))
+        let mut form = div()
+            .w(px(400.0))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .bg(rgba(crate::theme::BG_PANEL))
+            .border_1()
+            .border_color(rgba(crate::theme::BORDER_STRONG))
+            .rounded_xl()
+            .px_8()
+            .py_8()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_2xl().child("discord"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                            .child("Self-hosted community chat"),
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -586,6 +631,8 @@ impl Render for AuthScreen {
                     .child(
                         div()
                             .id("sign-in-tab")
+                            .flex_1()
+                            .text_center()
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -604,6 +651,8 @@ impl Render for AuthScreen {
                     .child(
                         div()
                             .id("sign-up-tab")
+                            .flex_1()
+                            .text_center()
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -622,7 +671,7 @@ impl Render for AuthScreen {
             )
             .child(
                 div()
-                    .w_80()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -632,7 +681,7 @@ impl Render for AuthScreen {
         if self.mode == AuthMode::SignUp {
             form = form.child(
                 div()
-                    .w_80()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -642,7 +691,7 @@ impl Render for AuthScreen {
 
         form = form.child(
             div()
-                .w_80()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -652,7 +701,7 @@ impl Render for AuthScreen {
         if self.mode == AuthMode::SignUp {
             form = form.child(
                 div()
-                    .w_80()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -660,26 +709,30 @@ impl Render for AuthScreen {
             );
         }
 
-        form.child(
-            div()
-                .id("submit-auth")
-                .px_4()
-                .py_2()
-                .rounded_md()
-                .cursor_pointer()
-                .bg(rgba(0x5865f2))
-                .on_click(cx.listener(|screen, _, _, cx| screen.submit(cx)))
-                .child(if self.mode == AuthMode::SignIn {
-                    "Sign in"
-                } else {
-                    "Create account"
-                }),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgba(0xa6adc8))
-                .child(self.status.clone()),
+        root.child(
+            form.child(
+                div()
+                    .id("submit-auth")
+                    .w_full()
+                    .py_3()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::ACCENT))
+                    .text_center()
+                    .on_click(cx.listener(|screen, _, _, cx| screen.submit(cx)))
+                    .child(if self.mode == AuthMode::SignIn {
+                        "Sign in"
+                    } else {
+                        "Create account"
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_center()
+                    .text_color(rgba(status_color(&self.status)))
+                    .child(self.status.clone()),
+            ),
         )
         .into_any_element()
     }

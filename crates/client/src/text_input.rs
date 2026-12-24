@@ -109,14 +109,14 @@ impl Render for TextInput {
             .px_3()
             .py_2()
             .rounded_md()
-            .bg(gpui::rgba(0xffffff22))
+            .bg(gpui::rgba(crate::theme::BG_INPUT))
             .border_1()
-            .border_color(gpui::rgba(0xffffff33))
+            .border_color(gpui::rgba(crate::theme::BORDER_STRONG))
             .text_base()
             .text_color(if is_empty {
-                gpui::rgba(0xffffff88)
+                gpui::rgba(crate::theme::TEXT_MUTED)
             } else {
-                gpui::rgba(0xffffffff)
+                gpui::rgba(crate::theme::TEXT)
             })
             .child(self.display_text())
     }

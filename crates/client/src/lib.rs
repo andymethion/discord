@@ -12,4 +12,5 @@ pub mod mls_session;
 pub mod realtime_client;
 pub mod session_store;
 pub mod text_input;
+pub mod theme;
 pub mod voice_client;
