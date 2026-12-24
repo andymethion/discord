@@ -1,0 +1,190 @@
+use discord_core::auth::{
+    AuthResponse, LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest, UserSummary,
+};
+use serde::Serialize;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+pub fn register(base_url: &str, request: &RegisterRequest) -> Result<AuthResponse, String> {
+    let body = to_json(request)?;
+    request_json(base_url, "POST", "/auth/register", Some(&body), None)
+}
+
+pub fn login(base_url: &str, email: &str, password: &str) -> Result<AuthResponse, String> {
+    let request = LoginRequest {
+        email: email.to_string(),
+        password: password.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(base_url, "POST", "/auth/login", Some(&body), None)
+}
+
+pub fn refresh(base_url: &str, refresh_token: &str) -> Result<AuthResponse, String> {
+    let request = RefreshRequest {
+        refresh_token: refresh_token.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(base_url, "POST", "/auth/refresh", Some(&body), None)
+}
+
+pub fn logout(base_url: &str, refresh_token: &str) -> Result<(), String> {
+    let request = LogoutRequest {
+        refresh_token: refresh_token.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(base_url, "POST", "/auth/logout", Some(&body), None)?;
+    let body = response;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {body}"));
+    }
+    Ok(())
+}
+
+pub fn me(base_url: &str, access_token: &str) -> Result<UserSummary, String> {
+    request_json::<UserSummary>(base_url, "GET", "/auth/me", None, Some(access_token))
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|error| error.to_string())
+}
+
+fn request_json<T>(
+    base_url: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    access_token: Option<&str>,
+) -> Result<T, String>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let (status, response_body) = request_raw(base_url, method, path, body, access_token)?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response_body}"));
+    }
+    serde_json::from_str(&response_body)
+        .map_err(|error| format!("invalid server response: {error}"))
+}
+
+fn request_raw(
+    base_url: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    access_token: Option<&str>,
+) -> Result<(u16, String), String> {
+    let (authority, prefix) = parse_base_url(base_url)?;
+    let body_text = body.unwrap_or_default().to_string();
+    let address = authority
+        .to_socket_addrs()
+        .map_err(|error| error.to_string())?
+        .next()
+        .ok_or_else(|| "server address did not resolve".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+        .map_err(|error| format!("connect to server: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| error.to_string())?;
+
+    let mut request = format!(
+        "{method} {prefix}{path} HTTP/1.0\r\nHost: {authority}\r\nConnection: close\r\nAccept: application/json\r\n"
+    );
+    if let Some(token) = access_token {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if body.is_some() {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body_text.len()
+        ));
+    }
+    request.push_str("\r\n");
+    request.push_str(&body_text);
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())?;
+
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|error| error.to_string())?;
+    let (head, response_body) = raw
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "malformed server response".to_string())?;
+    let status_line = head.lines().next().unwrap_or_default();
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| "malformed server response".to_string())?;
+
+    Ok((status, response_body.to_string()))
+}
+
+fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
+    let rest = base_url
+        .strip_prefix("http://")
+        .ok_or_else(|| "only http:// server URLs are supported for now".to_string())?;
+    let rest = rest.trim_end_matches('/');
+    match rest.find('/') {
+        Some(index) => Ok((rest[..index].to_string(), rest[index..].to_string())),
+        None => Ok((rest.to_string(), String::new())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::login;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn spawn_one_shot_server(status: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let response = format!(
+                    "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn login_parses_token_pair_and_user() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"access_token":"a","refresh_token":"r","token_type":"Bearer","expires_in":900,"user":{"id":"1","email":"alice@example.com","username":"alice","display_name":"Alice"}}"#,
+        );
+
+        let response = login(&base, "alice@example.com", "password123").unwrap();
+
+        assert_eq!(response.access_token, "a");
+        assert_eq!(response.refresh_token, "r");
+        assert_eq!(response.user.username, "alice");
+    }
+
+    #[test]
+    fn login_surfaces_server_errors() {
+        let base = spawn_one_shot_server(
+            "401 Unauthorized",
+            r#"{"error":{"code":"invalid_credentials","message":"invalid email or password"}}"#,
+        );
+
+        let error = login(&base, "alice@example.com", "wrong-password").unwrap_err();
+
+        assert!(error.contains("401"));
+        assert!(error.contains("invalid_credentials"));
+    }
+}

@@ -104,70 +104,27 @@ pub fn validate_profile(
     username: &str,
     display_name: Option<&str>,
 ) -> Result<(String, String, String), AuthError> {
-    let email = normalize_email(email)?;
-    let username = normalize_username(username)?;
-    let display_name = match display_name.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) => {
-            if name.chars().count() > 64 {
-                return Err(AuthError::Validation {
-                    field: "display_name",
-                    message: "must be at most 64 characters".to_string(),
-                });
-            }
-            name.to_string()
-        }
-        None => username.clone(),
-    };
-    Ok((email, username, display_name))
+    discord_core::validation::validate_profile(email, username, display_name)
+        .map_err(map_validation_error)
+}
+
+fn map_validation_error(error: discord_core::validation::ValidationError) -> AuthError {
+    AuthError::Validation {
+        field: error.field,
+        message: error.message,
+    }
 }
 
 pub fn normalize_email(email: &str) -> Result<String, AuthError> {
-    let normalized = email.trim().to_lowercase();
-    let valid = normalized.len() <= 254
-        && !normalized.chars().any(char::is_whitespace)
-        && normalized.matches('@').count() == 1
-        && normalized.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-        });
-    if !valid {
-        return Err(AuthError::Validation {
-            field: "email",
-            message: "must be a valid email address".to_string(),
-        });
-    }
-    Ok(normalized)
+    discord_core::validation::normalize_email(email).map_err(map_validation_error)
 }
 
 pub fn normalize_username(username: &str) -> Result<String, AuthError> {
-    let normalized = username.trim().to_lowercase();
-    let valid = (3..=32).contains(&normalized.len())
-        && normalized
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric())
-        && normalized
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.'));
-    if !valid {
-        return Err(AuthError::Validation {
-            field: "username",
-            message: "must be 3-32 characters using letters, digits, '_' or '.'".to_string(),
-        });
-    }
-    Ok(normalized)
+    discord_core::validation::normalize_username(username).map_err(map_validation_error)
 }
 
 pub fn validate_password(password: &str) -> Result<(), AuthError> {
-    if password.chars().count() < 8 {
-        return Err(AuthError::Validation {
-            field: "password",
-            message: "must be at least 8 characters".to_string(),
-        });
-    }
-    Ok(())
+    discord_core::validation::validate_password(password).map_err(map_validation_error)
 }
 
 #[cfg(test)]

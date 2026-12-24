@@ -1234,6 +1234,8 @@ dependencies = [
  "discord-core",
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
