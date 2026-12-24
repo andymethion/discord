@@ -21,6 +21,8 @@ pub struct AuthScreen {
     username: Entity<TextInput>,
     password: Entity<TextInput>,
     confirm_password: Entity<TextInput>,
+    recovery_input: Entity<TextInput>,
+    device_keys_missing: bool,
     status: String,
     recovery_phrase: Option<String>,
     user: Option<UserSummary>,
@@ -31,12 +33,15 @@ pub struct AuthScreen {
 
 impl AuthScreen {
     pub fn new(cx: &mut Context<Self>, server_url: String, initial_status: String) -> Self {
+        let device_keys_missing = !matches!(DeviceKeyPair::load_from_keyring(), Ok(Some(_)));
         let mut screen = Self {
             mode: AuthMode::SignIn,
             email: cx.new(|cx| TextInput::new(cx, "Email")),
             username: cx.new(|cx| TextInput::new(cx, "Username")),
             password: cx.new(|cx| TextInput::new(cx, "Password")),
             confirm_password: cx.new(|cx| TextInput::new(cx, "Confirm password")),
+            recovery_input: cx.new(|cx| TextInput::new(cx, "Recovery phrase")),
+            device_keys_missing,
             status: initial_status.clone(),
             recovery_phrase: None,
             user: None,
@@ -89,13 +94,30 @@ impl AuthScreen {
 
     fn ensure_device_registered(&mut self, access_token: &str) {
         let keys = match DeviceKeyPair::load_from_keyring() {
-            Ok(Some(_keys)) => return,
+            Ok(Some(_keys)) => {
+                self.device_keys_missing = false;
+                return;
+            }
             Ok(None) => {
+                match crate::auth_api::get_recovery_vault(&self.server_url, access_token) {
+                    Ok(Some(_ciphertext)) => {
+                        self.device_keys_missing = true;
+                        self.status =
+                            "Enter your recovery phrase to restore this device".to_string();
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.status = format!("could not check for a recovery vault: {error}");
+                        return;
+                    }
+                }
                 let keys = generate_device_keys();
                 if let Err(error) = keys.save_to_keyring() {
                     self.status = format!("device key storage failed: {error}");
                     return;
                 }
+                self.device_keys_missing = false;
                 keys
             }
             Err(error) => {
@@ -159,11 +181,71 @@ impl AuthScreen {
         cx.notify();
     }
 
+    fn restore_device_keys(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        let phrase = self
+            .recovery_input
+            .read_with(cx, |input, _| input.content().to_string());
+
+        let ciphertext =
+            match crate::auth_api::get_recovery_vault(&self.server_url, &session.access_token) {
+                Ok(Some(ciphertext)) => ciphertext,
+                Ok(None) => {
+                    self.status = "no recovery vault exists for this account".to_string();
+                    cx.notify();
+                    return;
+                }
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+
+        let keys = match crate::crypto_vault::decrypt_vault(&phrase, &ciphertext) {
+            Ok(keys) => keys,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        if let Err(error) = keys.save_to_keyring() {
+            self.status = format!("device key storage failed: {error}");
+            cx.notify();
+            return;
+        }
+
+        let request = RegisterDeviceRequest {
+            name: format!("{} desktop", std::env::consts::OS),
+            signing_public_key: keys.signing_public_key().to_string(),
+            encryption_public_key: keys.encryption_public_key().to_string(),
+        };
+        if let Err(error) =
+            crate::auth_api::register_device(&self.server_url, &session.access_token, &request)
+        {
+            self.status = format!("device registration failed: {error}");
+            cx.notify();
+            return;
+        }
+
+        self.recovery_input.update(cx, |input, _| input.clear());
+        self.device_keys_missing = false;
+        self.status = "Device keys restored".to_string();
+        cx.notify();
+    }
+
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             let _ = auth_api::logout(&self.server_url, &session.refresh_token);
         }
         let _ = self.store.clear();
+        self.recovery_input.update(cx, |input, _| input.clear());
         self.session = None;
         self.user = None;
         self.recovery_phrase = None;
@@ -275,20 +357,44 @@ impl Render for AuthScreen {
                         .bg(rgba(0x5865f2))
                         .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
                         .child("Sign out"),
-                )
-                .child(
-                    div()
-                        .id("generate-recovery-phrase")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(
-                            cx.listener(|screen, _, _, cx| screen.generate_recovery_vault(cx)),
-                        )
-                        .child("Generate recovery phrase"),
                 );
+            if self.device_keys_missing {
+                return signed_in
+                    .child(
+                        div()
+                            .w_80()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(field("Recovery phrase", self.recovery_input.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("restore-device-keys")
+                            .px_4()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.restore_device_keys(cx)),
+                            )
+                            .child("Restore device keys"),
+                    )
+                    .into_any_element();
+            }
+
+            let signed_in = signed_in.child(
+                div()
+                    .id("generate-recovery-phrase")
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.generate_recovery_vault(cx)))
+                    .child("Generate recovery phrase"),
+            );
 
             return match &self.recovery_phrase {
                 Some(phrase) => signed_in
