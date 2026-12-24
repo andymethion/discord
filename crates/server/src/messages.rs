@@ -19,7 +19,7 @@ pub enum MessageError {
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
     #[error("message store error: {0}")]
-    Store(#[from] scylla::errors::ExecutionError),
+    Store(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,25 +51,7 @@ pub async fn send_message(
 ) -> Result<MessageRecord, MessageError> {
     let body = validate_message_body(body)?;
 
-    let server_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
-            .bind(channel_id)
-            .fetch_optional(pool)
-            .await?;
-    let Some(server_id) = server_id else {
-        return Err(MessageError::ChannelNotFound);
-    };
-
-    get_server_with_role(pool, server_id, author_id)
-        .await
-        .map_err(|error| match error {
-            ServerError::Forbidden => MessageError::Forbidden,
-            ServerError::Database(db_error) => MessageError::Database(db_error),
-            other => MessageError::Validation {
-                field: "channel_id",
-                message: other.to_string(),
-            },
-        })?;
+    require_channel_member(pool, channel_id, author_id).await?;
 
     let created_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -85,7 +67,8 @@ pub async fn send_message(
             "INSERT INTO discord.messages (channel_id, created_at_ms, id, author_id, body) VALUES (?, ?, ?, ?, ?)",
             (channel_id, created_at_ms, id, author_id, body.clone()),
         )
-        .await?;
+        .await
+        .map_err(|error| MessageError::Store(error.to_string()))?;
 
     Ok(MessageRecord {
         id,
@@ -96,9 +79,104 @@ pub async fn send_message(
     })
 }
 
+pub fn normalize_limit(limit: Option<u32>) -> Result<u32, MessageError> {
+    Ok(limit.unwrap_or(50).clamp(1, 100))
+}
+
+async fn require_channel_member(
+    pool: &PgPool,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Uuid, MessageError> {
+    let server_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(server_id) = server_id else {
+        return Err(MessageError::ChannelNotFound);
+    };
+
+    get_server_with_role(pool, server_id, actor_id)
+        .await
+        .map_err(|error| match error {
+            ServerError::Forbidden => MessageError::Forbidden,
+            ServerError::Database(db_error) => MessageError::Database(db_error),
+            other => MessageError::Validation {
+                field: "channel_id",
+                message: other.to_string(),
+            },
+        })?;
+
+    Ok(server_id)
+}
+
+/// Newest messages first. `before_ms` restricts to messages strictly older
+/// than that Unix-millis timestamp, used as the pagination cursor.
+pub async fn list_messages(
+    pool: &PgPool,
+    scylla: &Session,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<MessageRecord>, MessageError> {
+    require_channel_member(pool, channel_id, actor_id).await?;
+    let limit = normalize_limit(Some(limit))? as i32;
+
+    let result = match before_ms {
+        Some(before_ms) => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, channel_id, author_id, body, created_at_ms FROM discord.messages WHERE channel_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, before_ms, limit),
+                )
+                .await
+        }
+        None => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, channel_id, author_id, body, created_at_ms FROM discord.messages WHERE channel_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, limit),
+                )
+                .await
+        }
+    }
+    .map_err(|error| MessageError::Store(error.to_string()))?;
+
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| MessageError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(Uuid, Uuid, Uuid, String, i64)>()
+        .map_err(|error| MessageError::Store(error.to_string()))?;
+
+    let mut messages = Vec::new();
+    for row in rows {
+        let (id, channel_id, author_id, body, created_at_ms) =
+            row.map_err(|error| MessageError::Store(error.to_string()))?;
+        messages.push(MessageRecord {
+            id,
+            channel_id,
+            author_id,
+            body,
+            created_at_ms,
+        });
+    }
+    Ok(messages)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_message_body;
+    use super::{normalize_limit, validate_message_body};
+
+    #[test]
+    fn limit_defaults_and_clamps() {
+        assert_eq!(normalize_limit(None).unwrap(), 50);
+        assert_eq!(normalize_limit(Some(0)).unwrap(), 1);
+        assert_eq!(normalize_limit(Some(500)).unwrap(), 100);
+        assert_eq!(normalize_limit(Some(10)).unwrap(), 10);
+    }
 
     #[test]
     fn body_is_trimmed_and_length_checked() {
