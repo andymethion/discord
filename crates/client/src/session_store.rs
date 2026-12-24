@@ -7,6 +7,8 @@ pub struct StoredSession {
     pub access_token: String,
     pub refresh_token: String,
     #[serde(default)]
+    pub expires_at_ms: Option<i64>,
+    #[serde(default)]
     pub device_id: Option<String>,
     pub user: UserSummary,
 }
@@ -96,6 +98,7 @@ mod tests {
         StoredSession {
             access_token: "access".to_string(),
             refresh_token: "refresh".to_string(),
+            expires_at_ms: None,
             device_id: None,
             user: UserSummary {
                 id: "1".to_string(),

@@ -22,6 +22,9 @@ pub enum HomeMode {
 pub struct HomeScreen {
     server_url: String,
     access_token: String,
+    refresh_token: Option<String>,
+    access_token_expires_at_ms: Option<i64>,
+    current_user_summary: Option<UserSummary>,
     current_user_id: String,
     current_device_id: String,
     servers: Vec<ServerSummary>,
@@ -117,6 +120,9 @@ impl HomeScreen {
         let mut screen = Self {
             server_url,
             access_token,
+            refresh_token: None,
+            access_token_expires_at_ms: None,
+            current_user_summary: None,
             current_user_id,
             current_device_id,
             servers: Vec::new(),
@@ -207,7 +213,58 @@ impl HomeScreen {
         screen
     }
 
+    /// Hands the long-lived refresh token to the home screen so the
+    /// session can renew itself instead of expiring after 900 s.
+    pub fn set_session_refresh(
+        &mut self,
+        refresh_token: String,
+        expires_at_ms: Option<i64>,
+        user: UserSummary,
+    ) {
+        self.refresh_token = Some(refresh_token);
+        self.access_token_expires_at_ms = expires_at_ms;
+        self.current_user_summary = Some(user);
+    }
+
+    /// Refreshes the access token when it is due; on failure the retry is
+    /// deferred by a minute so rendering stays cheap.
+    fn ensure_fresh_token(&mut self) {
+        let Some(refresh_token) = self.refresh_token.clone() else {
+            return;
+        };
+        let now = now_ms();
+        if !token_refresh_due(self.access_token_expires_at_ms, now) {
+            return;
+        }
+        match auth_api::refresh(&self.server_url, &refresh_token) {
+            Ok(pair) => {
+                let expires_at_ms = Some(token_expiry_ms(now, pair.expires_in));
+                self.access_token = pair.access_token.clone();
+                self.refresh_token = Some(pair.refresh_token.clone());
+                self.access_token_expires_at_ms = expires_at_ms;
+                self.current_user_id = pair.user.id.clone();
+                self.current_user_summary = Some(pair.user.clone());
+                let stored = crate::session_store::StoredSession {
+                    access_token: pair.access_token.clone(),
+                    refresh_token: pair.refresh_token.clone(),
+                    expires_at_ms,
+                    device_id: (!self.current_device_id.is_empty())
+                        .then(|| self.current_device_id.clone()),
+                    user: pair.user.clone(),
+                };
+                let _ = crate::session_store::default_store().save(&stored);
+                // Reconnect realtime with the new token on the next start.
+                self.realtime_key = None;
+            }
+            Err(error) => {
+                self.access_token_expires_at_ms = Some(now + 60_000);
+                self.status = format!("Session refresh failed: {error}");
+            }
+        }
+    }
+
     fn refresh_servers(&mut self) {
+        self.ensure_fresh_token();
         self.refresh_unread_counters();
         match auth_api::list_servers(&self.server_url, &self.access_token) {
             Ok(servers) => {
@@ -3414,6 +3471,28 @@ fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, Strin
     )))
 }
 
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Whether the access token should be refreshed now. Unknown expiry
+/// (legacy stored sessions) counts as due so it is renewed once.
+pub(crate) fn token_refresh_due(expires_at_ms: Option<i64>, now_ms: i64) -> bool {
+    expires_at_ms.is_none_or(|expires| now_ms >= expires)
+}
+
+/// Refresh instant: 60 s before the server-side expiry. A zero lifetime
+/// is due immediately.
+pub(crate) fn token_expiry_ms(now_ms: i64, expires_in_s: u64) -> i64 {
+    if expires_in_s == 0 {
+        return now_ms;
+    }
+    now_ms + (expires_in_s.saturating_sub(60) * 1000) as i64
+}
+
 fn typing_due(last_sent_ms: Option<i64>, now_ms: i64) -> bool {
     last_sent_ms.is_none_or(|last| now_ms - last >= 3_000)
 }
@@ -3441,6 +3520,10 @@ fn labelled_field(label: &'static str, input: Entity<TextInput>) -> impl IntoEle
 
 impl Render for HomeScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_fresh_token();
+        if self.realtime_key.is_none() {
+            self.start_realtime_listener(cx);
+        }
         let mut sidebar = div()
             .flex()
             .flex_col()
@@ -5318,8 +5401,19 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         decode_image, format_time_ms, group_reactions, guess_content_type, is_continuation,
-        typing_due, HomeMode, HomeScreen,
+        token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
     };
+
+    #[test]
+    fn token_refresh_rules() {
+        // Unknown expiry counts as due so legacy sessions refresh once.
+        assert!(token_refresh_due(None, 1_000_000));
+        assert!(!token_refresh_due(Some(2_000_000), 1_000_000));
+        assert!(token_refresh_due(Some(1_000_000), 1_000_000));
+        // Refresh 60 s before the server-side expiry (900 s -> 840 s).
+        assert_eq!(token_expiry_ms(0, 900), 840_000);
+        assert_eq!(token_expiry_ms(5_000, 0), 5_000);
+    }
 
     #[test]
     fn content_type_guessing() {

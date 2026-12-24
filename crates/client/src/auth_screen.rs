@@ -79,9 +79,14 @@ impl AuthScreen {
 
         match auth_api::refresh(&self.server_url, &stored.refresh_token) {
             Ok(pair) => {
+                let expires_at_ms = Some(crate::home_screen::token_expiry_ms(
+                    crate::home_screen::now_ms(),
+                    pair.expires_in,
+                ));
                 let restored = StoredSession {
                     access_token: pair.access_token,
                     refresh_token: pair.refresh_token,
+                    expires_at_ms,
                     device_id: stored.device_id.clone(),
                     user: pair.user.clone(),
                 };
@@ -401,9 +406,14 @@ impl AuthScreen {
 
         match result {
             Ok(response) => {
+                let expires_at_ms = Some(crate::home_screen::token_expiry_ms(
+                    crate::home_screen::now_ms(),
+                    response.expires_in,
+                ));
                 let stored = StoredSession {
                     access_token: response.access_token,
                     refresh_token: response.refresh_token,
+                    expires_at_ms,
                     device_id: None,
                     user: response.user.clone(),
                 };
@@ -535,14 +545,19 @@ impl Render for AuthScreen {
                     let server_url = self.server_url.clone();
                     let user_id = session.user.id.clone();
                     let device_id = session.device_id.clone().unwrap_or_default();
+                    let refresh_token = session.refresh_token.clone();
+                    let expires_at_ms = session.expires_at_ms;
+                    let user = session.user.clone();
                     self.home = Some(cx.new(|cx| {
-                        crate::home_screen::HomeScreen::new(
+                        let mut home = crate::home_screen::HomeScreen::new(
                             cx,
                             server_url,
                             session.access_token,
                             user_id,
                             device_id,
-                        )
+                        );
+                        home.set_session_refresh(refresh_token, expires_at_ms, user);
+                        home
                     }));
                 }
             }
