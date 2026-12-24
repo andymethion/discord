@@ -48,6 +48,7 @@ pub struct HomeScreen {
     joined_voice_channel_id: Option<String>,
     voice_client: Option<crate::voice_client::VoiceClient>,
     voice_camera_on: bool,
+    voice_mic_on: bool,
     show_server_tools: bool,
     show_emoji_picker: bool,
     history_exhausted: bool,
@@ -152,6 +153,7 @@ impl HomeScreen {
             joined_voice_channel_id: None,
             voice_client: None,
             voice_camera_on: false,
+            voice_mic_on: true,
             show_server_tools: false,
             show_emoji_picker: false,
             history_exhausted: false,
@@ -1639,7 +1641,7 @@ impl HomeScreen {
                 match crate::voice_client::VoiceClient::join(
                     &joined.livekit_url,
                     &joined.token,
-                    true,
+                    self.voice_mic_on,
                     self.voice_camera_on,
                     self.voice_screen_on,
                     e2ee_key,
@@ -4557,6 +4559,25 @@ impl Render for HomeScreen {
                                 "Leave voice"
                             } else {
                                 "Join voice"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-voice-mic")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.voice_mic_on = !screen.voice_mic_on;
+                                screen.status = "Microphone applies on next join".to_string();
+                                cx.notify();
+                            }))
+                            .child(if self.voice_mic_on {
+                                "Mic: On"
+                            } else {
+                                "Mic: Off"
                             }),
                     )
                     .child(
