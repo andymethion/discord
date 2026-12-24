@@ -1,0 +1,171 @@
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use discord_server::config::Config;
+use discord_server::db::{connect_pool, run_migrations};
+use discord_server::AppState;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use tower::ServiceExt;
+
+async fn call(
+    state: AppState,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header("Authorization", format!("Bearer {token}"));
+    }
+    let response = discord_server::app(state)
+        .oneshot(
+            builder
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, value)
+}
+
+async fn register(state: AppState, email: &str, username: &str) -> String {
+    let (status, body) = call(
+        state,
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email": email, "username": username, "password": "super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    body["access_token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn servers_channels_members_and_invite_over_http() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+    };
+
+    let owner_token = register(state.clone(), "olga@example.com", "olga").await;
+    let guest_token = register(state.clone(), "pete@example.com", "pete").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name":"Olga's community"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["encryption_mode"], "encrypted");
+    assert_eq!(body["role"], "owner");
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/servers",
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({"max_uses": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let code = body["code"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&guest_token),
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["role"], "member");
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&guest_token),
+        json!({"name":"guest-channel"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"general"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["name"], "general");
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/channels"),
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/members"),
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let usernames: Vec<&str> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member["username"].as_str().unwrap())
+        .collect();
+    assert!(usernames.contains(&"olga"));
+    assert!(usernames.contains(&"pete"));
+}

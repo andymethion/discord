@@ -316,6 +316,81 @@ pub async fn join_server_by_invite(
     Ok(server)
 }
 
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ServerWithRole {
+    pub id: Uuid,
+    pub name: String,
+    pub encryption_mode: String,
+    pub owner_id: Uuid,
+    pub role: String,
+}
+
+pub async fn get_server_with_role(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> Result<ServerWithRole, ServerError> {
+    sqlx::query_as::<_, ServerWithRole>(
+        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role FROM servers s JOIN server_members m ON m.server_id = s.id WHERE s.id = $1 AND m.user_id = $2",
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(ServerError::Forbidden)
+}
+
+pub async fn list_servers_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<ServerWithRole>, ServerError> {
+    let servers = sqlx::query_as::<_, ServerWithRole>(
+        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role FROM servers s JOIN server_members m ON m.server_id = s.id WHERE m.user_id = $1 ORDER BY s.created_at, s.id",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(servers)
+}
+
+pub async fn list_channels_for_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<ChannelRecord>, ServerError> {
+    get_server_with_role(pool, server_id, user_id).await?;
+    let channels = sqlx::query_as::<_, ChannelRecord>(
+        "SELECT id, server_id, name, kind, position FROM channels WHERE server_id = $1 ORDER BY position, id",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(channels)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct MemberRecord {
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+}
+
+pub async fn list_members_for_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<MemberRecord>, ServerError> {
+    get_server_with_role(pool, server_id, user_id).await?;
+    let members = sqlx::query_as::<_, MemberRecord>(
+        "SELECT m.user_id, u.username, u.display_name, m.role FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(members)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
