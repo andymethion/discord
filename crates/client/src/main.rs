@@ -14,6 +14,7 @@ fn check_server(base_url: &str) -> String {
 }
 
 fn main() {
+    let _ = dotenvy::dotenv();
     application().run(|cx: &mut App| {
         let base_url = server_url();
         let initial_status = check_server(&base_url);
