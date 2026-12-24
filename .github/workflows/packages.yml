@@ -1,0 +1,55 @@
+name: Build client packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GPUI system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libwayland-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libvulkan-dev libfreetype-dev libexpat1-dev libx11-dev \
+            dpkg-dev rpm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Linux package
+        run: ./scripts/build-linux-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: discord-client-linux
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*linux*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Windows package
+        shell: bash
+        run: ./scripts/build-windows-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: discord-client-windows
+          path: dist/*.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build macOS package
+        run: ./scripts/build-macos-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: discord-client-macos
+          path: dist/*.zip
