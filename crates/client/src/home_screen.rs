@@ -35,6 +35,8 @@ pub struct HomeScreen {
     attachment_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     attachment_thumbnails: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     unread_counts: std::collections::HashMap<String, i64>,
+    reactions_by_message:
+        std::collections::HashMap<String, Vec<discord_core::reactions::ReactionSummary>>,
     show_new_server: bool,
     encrypted: bool,
     name_input: Entity<TextInput>,
@@ -102,6 +104,7 @@ impl HomeScreen {
             attachment_images: std::collections::HashMap::new(),
             attachment_thumbnails: std::collections::HashMap::new(),
             unread_counts: std::collections::HashMap::new(),
+            reactions_by_message: std::collections::HashMap::new(),
             show_new_server: false,
             encrypted: true,
             name_input: cx.new(|cx| TextInput::new(cx, "Server name")),
@@ -680,6 +683,127 @@ impl HomeScreen {
         }
     }
 
+    fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
+        self.reactions_by_message.clear();
+        if let Ok(reactions) = auth_api::list_reactions(
+            &self.server_url,
+            &self.access_token,
+            context_kind,
+            context_id,
+        ) {
+            for reaction in reactions {
+                self.reactions_by_message
+                    .entry(reaction.message_id.clone())
+                    .or_default()
+                    .push(reaction);
+            }
+        }
+    }
+
+    fn toggle_reaction(
+        &mut self,
+        context_kind: String,
+        context_id: String,
+        message_id: String,
+        emoji: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mine = self
+            .reactions_by_message
+            .get(&message_id)
+            .map(|list| {
+                list.iter()
+                    .any(|r| r.emoji == emoji && r.user_id == self.current_user_id)
+            })
+            .unwrap_or(false);
+        let result = if mine {
+            auth_api::remove_reaction(
+                &self.server_url,
+                &self.access_token,
+                &context_kind,
+                &context_id,
+                &message_id,
+                &emoji,
+            )
+        } else {
+            auth_api::add_reaction(
+                &self.server_url,
+                &self.access_token,
+                &context_kind,
+                &context_id,
+                &message_id,
+                &emoji,
+            )
+            .map(|_| ())
+        };
+        if let Err(error) = result {
+            self.status = error;
+        } else {
+            self.load_reactions_for(&context_kind, &context_id);
+        }
+        cx.notify();
+    }
+
+    fn reaction_row(
+        &self,
+        context_kind: &str,
+        context_id: &str,
+        message_id: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut row = div().flex().flex_row().gap_1();
+        if let Some(list) = self.reactions_by_message.get(message_id) {
+            for (emoji, count, _mine) in group_reactions(list, &self.current_user_id) {
+                let kind = context_kind.to_string();
+                let context = context_id.to_string();
+                let message = message_id.to_string();
+                let chosen = emoji.clone();
+                row = row.child(
+                    div()
+                        .id(format!("react-{message_id}-{emoji}"))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.toggle_reaction(
+                                kind.clone(),
+                                context.clone(),
+                                message.clone(),
+                                chosen.clone(),
+                                cx,
+                            )
+                        }))
+                        .child(format!("{emoji} {count}")),
+                );
+            }
+        }
+        let kind = context_kind.to_string();
+        let context = context_id.to_string();
+        let message = message_id.to_string();
+        row = row.child(
+            div()
+                .id(format!("react-add-{message_id}"))
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(rgba(0xa6adc8))
+                .on_click(cx.listener(move |screen, _, _, cx| {
+                    screen.toggle_reaction(
+                        kind.clone(),
+                        context.clone(),
+                        message.clone(),
+                        "👍".to_string(),
+                        cx,
+                    )
+                }))
+                .child("👍＋"),
+        );
+        row
+    }
+
     fn load_attachment_images(&mut self) {
         let mut missing: Vec<String> = Vec::new();
         for message in &self.messages {
@@ -734,6 +858,7 @@ impl HomeScreen {
                     .max()
                     .unwrap_or(0);
                 let channel_id = channel_id.clone();
+                self.load_reactions_for("channel", &channel_id);
                 self.mark_context_read("channel", &channel_id, latest);
             }
             Err(error) => {
@@ -811,6 +936,7 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.encrypted_messages = summaries;
+        self.load_reactions_for("channel", &channel_id);
         self.mark_context_read("channel", &channel_id, latest_encrypted);
         self.encrypted_plaintext = plaintext;
     }
@@ -1324,6 +1450,7 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.direct_messages = summaries;
+        self.load_reactions_for("direct", &conversation_id);
         self.mark_context_read("direct", &conversation_id, latest_direct);
         self.direct_plaintext = plaintext;
     }
@@ -1769,6 +1896,7 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.group_messages = summaries;
+        self.load_reactions_for("group", &group_id);
         self.mark_context_read("group", &group_id, latest_group);
         self.group_plaintext = plaintext;
     }
@@ -2269,6 +2397,33 @@ fn make_thumbnail(bytes: &[u8], max_dim: u32) -> Result<std::sync::Arc<gpui::Ren
     Ok(std::sync::Arc::new(gpui::RenderImage::new(
         smallvec::SmallVec::from_elem(frame, 1),
     )))
+}
+
+fn group_reactions(
+    reactions: &[discord_core::reactions::ReactionSummary],
+    current_user_id: &str,
+) -> Vec<(String, usize, bool)> {
+    let mut groups: Vec<(String, usize, bool)> = Vec::new();
+    for reaction in reactions {
+        match groups
+            .iter_mut()
+            .find(|(emoji, _, _)| emoji == &reaction.emoji)
+        {
+            Some((_, count, mine)) => {
+                *count += 1;
+                if reaction.user_id == current_user_id {
+                    *mine = true;
+                }
+            }
+            None => groups.push((
+                reaction.emoji.clone(),
+                1,
+                reaction.user_id == current_user_id,
+            )),
+        }
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    groups
 }
 
 fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, String> {
@@ -2903,7 +3058,7 @@ impl Render for HomeScreen {
                         uniform_list(
                             "group-messages",
                             self.group_messages.len(),
-                            cx.processor(|screen, range, _window, _cx| {
+                            cx.processor(|screen, range, _window, cx| {
                                 let mut items = Vec::new();
                                 for ix in range {
                                     let Some(message): Option<&GroupMessageSummary> = screen
@@ -2925,6 +3080,12 @@ impl Render for HomeScreen {
                                         .get(&message.id)
                                         .cloned()
                                         .unwrap_or_else(|| "[encrypted message]".to_string());
+                                    let chips = screen.reaction_row(
+                                        "group",
+                                        &message.conversation_id.clone(),
+                                        &message.id.clone(),
+                                        cx,
+                                    );
                                     items.push(
                                         div()
                                             .px_4()
@@ -2941,7 +3102,8 @@ impl Render for HomeScreen {
                                                     ),
                                                 ),
                                             )
-                                            .child(div().child(body)),
+                                            .child(div().child(body))
+                                            .child(chips),
                                     );
                                 }
                                 items
@@ -3020,7 +3182,7 @@ impl Render for HomeScreen {
                         uniform_list(
                             "direct-messages",
                             self.direct_messages.len(),
-                            cx.processor(|screen, range, _window, _cx| {
+                            cx.processor(|screen, range, _window, cx| {
                                 let mut items = Vec::new();
                                 for ix in range {
                                     let Some(message): Option<&DirectMessageSummary> = screen
@@ -3046,6 +3208,12 @@ impl Render for HomeScreen {
                                         .get(&message.id)
                                         .cloned()
                                         .unwrap_or_else(|| "[encrypted message]".to_string());
+                                    let chips = screen.reaction_row(
+                                        "direct",
+                                        &message.conversation_id.clone(),
+                                        &message.id.clone(),
+                                        cx,
+                                    );
                                     items.push(
                                         div()
                                             .px_4()
@@ -3062,7 +3230,8 @@ impl Render for HomeScreen {
                                                     ),
                                                 ),
                                             )
-                                            .child(div().child(body)),
+                                            .child(div().child(body))
+                                            .child(chips),
                                     );
                                 }
                                 items
@@ -3165,7 +3334,7 @@ impl Render for HomeScreen {
                                         uniform_list(
                                             "encrypted-messages",
                                             self.encrypted_messages.len(),
-                                            cx.processor(|screen, range, _window, _cx| {
+                                            cx.processor(|screen, range, _window, cx| {
                                                 let mut items = Vec::new();
                                                 for ix in range {
                                                     let Some(message): Option<
@@ -3194,6 +3363,12 @@ impl Render for HomeScreen {
                                                         .unwrap_or_else(|| {
                                                             "[encrypted message]".to_string()
                                                         });
+                                                                                                        let chips = screen.reaction_row(
+                                                        "channel",
+                                                        &screen.selected_channel_id.clone().unwrap_or_default(),
+                                                        &message.id.clone(),
+                                                        cx,
+                                                    );
                                                     items.push(
                                                         div()
                                                             .px_4()
@@ -3213,7 +3388,8 @@ impl Render for HomeScreen {
                                                                         )
                                                                     )),
                                                             )
-                                                            .child(div().child(body)),
+                                                            .child(div().child(body))
+                                            .child(chips),
                                                     );
                                                 }
                                                 items
@@ -3291,6 +3467,16 @@ impl Render for HomeScreen {
                                                         }
                                                     }
                                                 }
+
+                                                item = item.child(screen.reaction_row(
+                                                    "channel",
+                                                    &screen
+                                                        .selected_channel_id
+                                                        .clone()
+                                                        .unwrap_or_default(),
+                                                    &message.id.clone(),
+                                                    cx,
+                                                ));
 
                                                 if screen.editing_message_id.as_deref()
                                                     == Some(message.id.as_str())
@@ -3445,7 +3631,7 @@ impl Render for HomeScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_image, format_time_ms, typing_due};
+    use super::{decode_image, format_time_ms, group_reactions, typing_due};
 
     #[test]
     fn typing_is_throttled_to_three_seconds() {
@@ -3485,6 +3671,23 @@ mod tests {
         let thumbnail = super::make_thumbnail(&png, 320).unwrap();
         let size = thumbnail.size(0);
         assert_eq!((size.width.0, size.height.0), (320, 160));
+    }
+
+    #[test]
+    fn groups_reactions_by_emoji_with_counts() {
+        let make = |user: &str, emoji: &str| discord_core::reactions::ReactionSummary {
+            user_id: user.to_string(),
+            message_id: "msg1".to_string(),
+            emoji: emoji.to_string(),
+        };
+        let groups = group_reactions(
+            &[make("me", "👍"), make("other", "👍"), make("other", "❤️")],
+            "me",
+        );
+        assert_eq!(
+            groups,
+            vec![("❤️".to_string(), 1, false), ("👍".to_string(), 2, true)]
+        );
     }
 
     #[test]
