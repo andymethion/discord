@@ -32,6 +32,7 @@ pub struct HomeScreen {
     encrypted_messages: Vec<discord_core::servers::EncryptedChannelMessageSummary>,
     encrypted_plaintext: std::collections::HashMap<String, String>,
     messages: Vec<MessageSummary>,
+    attachment_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     show_new_server: bool,
     encrypted: bool,
     name_input: Entity<TextInput>,
@@ -96,6 +97,7 @@ impl HomeScreen {
             encrypted_messages: Vec::new(),
             encrypted_plaintext: std::collections::HashMap::new(),
             messages: Vec::new(),
+            attachment_images: std::collections::HashMap::new(),
             show_new_server: false,
             encrypted: true,
             name_input: cx.new(|cx| TextInput::new(cx, "Server name")),
@@ -595,6 +597,25 @@ impl HomeScreen {
         }
     }
 
+    fn load_attachment_images(&mut self) {
+        let mut missing: Vec<String> = Vec::new();
+        for message in &self.messages {
+            for file_id in &message.attachment_ids {
+                if !self.attachment_images.contains_key(file_id) && !missing.contains(file_id) {
+                    missing.push(file_id.clone());
+                }
+            }
+        }
+        for file_id in missing {
+            let decoded = auth_api::download_url(&self.server_url, &self.access_token, &file_id)
+                .and_then(|response| auth_api::download_bytes(&response.download_url))
+                .and_then(|bytes| decode_image(&bytes));
+            if let Ok(image) = decoded {
+                self.attachment_images.insert(file_id, image);
+            }
+        }
+    }
+
     fn load_messages(&mut self) {
         if self.selected_server_encrypted() {
             self.load_encrypted_channel_messages();
@@ -618,6 +639,7 @@ impl HomeScreen {
             Ok(messages) => {
                 self.status = format!("{} message(s)", messages.len());
                 self.messages = messages;
+                self.load_attachment_images();
             }
             Err(error) => {
                 self.messages.clear();
@@ -2126,6 +2148,15 @@ impl HomeScreen {
     }
 }
 
+fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, String> {
+    let decoded =
+        image::load_from_memory(bytes).map_err(|error| format!("invalid image: {error}"))?;
+    let frame = image::Frame::new(decoded.to_rgba8());
+    Ok(std::sync::Arc::new(gpui::RenderImage::new(
+        smallvec::SmallVec::from_elem(frame, 1),
+    )))
+}
+
 fn typing_due(last_sent_ms: Option<i64>, now_ms: i64) -> bool {
     last_sent_ms.is_none_or(|last| now_ms - last >= 3_000)
 }
@@ -3103,6 +3134,29 @@ impl Render for HomeScreen {
                                                     )
                                                     .child(div().child(message.body.clone()));
 
+                                                for file_id in &message.attachment_ids {
+                                                    match screen.attachment_images.get(file_id) {
+                                                        Some(image) => {
+                                                            item = item.child(
+                                                                gpui::img(
+                                                                    gpui::ImageSource::Render(
+                                                                        image.clone(),
+                                                                    ),
+                                                                )
+                                                                .max_h(gpui::px(240.0)),
+                                                            );
+                                                        }
+                                                        None => {
+                                                            item = item.child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .text_color(rgba(0xa6adc8))
+                                                                    .child("[image attachment]"),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+
                                                 if screen.editing_message_id.as_deref()
                                                     == Some(message.id.as_str())
                                                 {
@@ -3256,13 +3310,27 @@ impl Render for HomeScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_time_ms, typing_due};
+    use super::{decode_image, format_time_ms, typing_due};
 
     #[test]
     fn typing_is_throttled_to_three_seconds() {
         assert!(typing_due(None, 1_000));
         assert!(!typing_due(Some(1_000), 3_999));
         assert!(typing_due(Some(1_000), 4_000));
+    }
+
+    #[test]
+    fn decodes_a_png_image() {
+        // 1x1 transparent PNG.
+        let png: Vec<u8> = vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0,
+            5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let image = decode_image(&png).unwrap();
+        assert_eq!(image.frame_count(), 1);
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (1, 1));
     }
 
     #[test]

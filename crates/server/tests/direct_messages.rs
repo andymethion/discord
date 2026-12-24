@@ -78,6 +78,7 @@ async fn participants_exchange_encrypted_direct_messages() {
         scylla: Some(Arc::new(scylla)),
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let alice_token = register(state.clone(), "amy@example.com", "amy").await;

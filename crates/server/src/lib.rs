@@ -188,5 +188,9 @@ pub fn app(state: AppState) -> Router {
             "/servers/{id}/channels/{channel_id}/attachments/{file_id}/complete",
             axum::routing::post(attachments_api::complete_upload),
         )
+        .route(
+            "/files/{file_id}/download-url",
+            axum::routing::get(attachments_api::download_url),
+        )
         .with_state(state)
 }

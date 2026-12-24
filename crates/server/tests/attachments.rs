@@ -96,11 +96,19 @@ async fn presigned_upload_to_garage_round_trips() {
     config.s3_access_key_id = Some(access_key_id);
     config.s3_secret_access_key = Some(secret_access_key);
     let s3 = discord_server::db::s3::build_s3_client(&config).expect("s3 client");
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = discord_server::db::scylla::connect_session(&scylla_hosts)
+        .await
+        .unwrap();
+    discord_server::db::scylla::run_scylla_schema(&scylla)
+        .await
+        .unwrap();
 
     let state = AppState {
         pool,
         config,
-        scylla: None,
+        scylla: Some(std::sync::Arc::new(scylla)),
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
         s3: Some(s3),
@@ -173,6 +181,52 @@ async fn presigned_upload_to_garage_round_trips() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["size_bytes"], 11);
     assert_eq!(body["content_type"], "image/png");
+
+    // The completed file can be attached to a channel message.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages"),
+        Some(&owner_token),
+        json!({"body":"look at this","attachment_ids":[file_id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["attachment_ids"][0], file_id.as_str());
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["attachment_ids"][0], file_id.as_str());
+
+    // Only members can obtain a download URL for the attachment.
+    let (status, _) = call(
+        state.clone(),
+        "GET",
+        &format!("/files/{file_id}/download-url"),
+        Some(&outsider_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/files/{file_id}/download-url"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let download_url = body["download_url"].as_str().unwrap().to_string();
+    assert!(download_url.contains("X-Amz-Signature="));
 
     // Encrypted servers reject the plain presign flow.
     let (status, body) = call(

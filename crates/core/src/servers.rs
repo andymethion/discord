@@ -127,6 +127,12 @@ pub struct AttachmentSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadUrlResponse {
+    pub download_url: String,
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberSummary {
     pub user_id: String,
     pub username: String,

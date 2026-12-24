@@ -235,8 +235,20 @@ pub fn send_message(
     channel_id: &str,
     body: &str,
 ) -> Result<MessageSummary, String> {
+    send_message_with_attachments(base_url, access_token, server_id, channel_id, body, &[])
+}
+
+pub fn send_message_with_attachments(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    body: &str,
+    attachment_ids: &[String],
+) -> Result<MessageSummary, String> {
     let request = CreateMessageRequest {
         body: body.to_string(),
+        attachment_ids: attachment_ids.to_vec(),
     };
     let payload = to_json(&request)?;
     request_json(
@@ -273,6 +285,7 @@ pub fn edit_message(
 ) -> Result<MessageSummary, String> {
     let request = CreateMessageRequest {
         body: body.to_string(),
+        attachment_ids: Vec::new(),
     };
     let payload = to_json(&request)?;
     request_json(
@@ -964,6 +977,92 @@ pub fn upload_presigned(url: &str, content_type: &str, bytes: &[u8]) -> Result<(
     Ok(())
 }
 
+pub fn download_url(
+    base_url: &str,
+    access_token: &str,
+    file_id: &str,
+) -> Result<discord_core::servers::DownloadUrlResponse, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/files/{file_id}/download-url"),
+        None,
+        Some(access_token),
+    )
+}
+
+/// Downloads bytes from a presigned HTTP GET URL (local Garage in dev).
+pub fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "only http:// download URLs are supported for now".to_string())?;
+    let (authority, path) = rest
+        .split_once('/')
+        .ok_or_else(|| "invalid download url".to_string())?;
+    let mut stream = TcpStream::connect(authority).map_err(|error| error.to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| error.to_string())?;
+    let request = format!("GET /{path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())?;
+
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .map_err(|error| error.to_string())?;
+    let header_end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| "malformed download response".to_string())?;
+    let headers = String::from_utf8_lossy(&response[..header_end]).into_owned();
+    let status: u16 = headers
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| "malformed download response".to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("download failed with status {status}"));
+    }
+    let body = &response[header_end + 4..];
+    if headers
+        .to_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        return decode_chunked(body);
+    }
+    Ok(body.to_vec())
+}
+
+fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut rest = data;
+    loop {
+        let line_end = rest
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .ok_or_else(|| "malformed chunked body".to_string())?;
+        let size_str = String::from_utf8_lossy(&rest[..line_end]).into_owned();
+        let size = usize::from_str_radix(size_str.trim(), 16)
+            .map_err(|_| "malformed chunk size".to_string())?;
+        if size == 0 {
+            break;
+        }
+        let start = line_end + 2;
+        let end = start + size;
+        if end > rest.len() {
+            return Err("truncated chunked body".to_string());
+        }
+        out.extend_from_slice(&rest[start..end]);
+        rest = &rest[end..];
+        if rest.starts_with(b"\r\n") {
+            rest = &rest[2..];
+        }
+    }
+    Ok(out)
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1055,7 +1154,7 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         complete_attachment, create_channel, create_group, create_server, delete_message,
-        edit_message, list_direct_conversations, list_encrypted_channel_messages,
+        download_url, edit_message, list_direct_conversations, list_encrypted_channel_messages,
         list_group_messages, list_messages, list_pending_channel_welcomes, list_server_members,
         list_user_devices, login, presign_attachment, search_users, send_encrypted_channel_message,
         send_group_message, send_message, store_channel_welcome,
@@ -1352,6 +1451,19 @@ mod tests {
 
         assert_eq!(completed.size_bytes, Some(11));
         assert_eq!(completed.context_kind, "channel");
+    }
+
+    #[test]
+    fn download_url_parses_the_response() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"download_url":"http://127.0.0.1:3900/attachments/uploads/file1/photo.png?X-Amz-Signature=abc","expires_in":900}"#,
+        );
+
+        let response = download_url(&base, "token", "file1").unwrap();
+
+        assert!(response.download_url.contains("X-Amz-Signature=abc"));
+        assert_eq!(response.expires_in, 900);
     }
 
     #[test]

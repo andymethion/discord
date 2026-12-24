@@ -74,6 +74,7 @@ async fn group_membership_welcome_and_commit_delivery_over_http() {
         scylla: None,
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let (alice_token, alice_id) = register(state.clone(), "alice@example.com", "alice").await;

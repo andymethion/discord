@@ -10,7 +10,7 @@ use axum::{
     Json,
 };
 use discord_core::servers::{
-    AttachmentSummary, CompleteAttachmentRequest, PresignAttachmentRequest,
+    AttachmentSummary, CompleteAttachmentRequest, DownloadUrlResponse, PresignAttachmentRequest,
     PresignAttachmentResponse,
 };
 use std::time::Duration;
@@ -307,4 +307,125 @@ pub async fn complete_upload(
     })?;
 
     Ok(Json(summary(&completed)))
+}
+
+async fn can_access_file(state: &AppState, record: &FileRecord, actor_id: Uuid) -> ApiResult<()> {
+    let internal = |db_error: sqlx::Error| {
+        tracing::error!(error = %db_error, "file access check failed");
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "internal server error",
+        )
+    };
+    let allowed = match record.context_kind.as_str() {
+        "channel" => {
+            let server_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+                    .bind(record.context_id)
+                    .fetch_optional(&state.pool)
+                    .await
+                    .map_err(internal)?;
+            match server_id {
+                Some(server_id) => {
+                    get_server_with_role(&state.pool, server_id, actor_id)
+                        .await
+                        .map_err(map_server_error_ref)?
+                        .id
+                        == server_id
+                }
+                None => {
+                    return Err(error(StatusCode::NOT_FOUND, "not_found", "file not found"));
+                }
+            }
+        }
+        "direct" => {
+            let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT user_a_id, user_b_id FROM direct_conversations WHERE id = $1",
+            )
+            .bind(record.context_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(internal)?;
+            row.is_some_and(|(a, b)| a == actor_id || b == actor_id)
+        }
+        "group" => {
+            let member: Option<Uuid> = sqlx::query_scalar(
+                "SELECT user_id FROM group_participants WHERE conversation_id = $1 AND user_id = $2",
+            )
+            .bind(record.context_id)
+            .bind(actor_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(internal)?;
+            member.is_some()
+        }
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(error(StatusCode::FORBIDDEN, "forbidden", "forbidden"))
+    }
+}
+
+fn map_server_error_ref(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) {
+    map_server_error(server_error)
+}
+
+pub async fn download_url(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(file_id): Path<Uuid>,
+) -> ApiResult<Json<DownloadUrlResponse>> {
+    let record = get_file(&state.pool, file_id).await.map_err(|db_error| {
+        tracing::error!(error = %db_error, "load file failed");
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "internal server error",
+        )
+    })?;
+    let Some(record) = record else {
+        return Err(error(StatusCode::NOT_FOUND, "not_found", "file not found"));
+    };
+    can_access_file(&state, &record, user.user_id).await?;
+
+    let Some(s3) = &state.s3 else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "object storage is not configured",
+        ));
+    };
+    let presigned = s3
+        .get_object()
+        .bucket(&record.bucket)
+        .key(&record.object_key)
+        .presigned(
+            PresigningConfig::builder()
+                .expires_in(Duration::from_secs(900))
+                .build()
+                .map_err(|_| {
+                    error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal_error",
+                        "internal server error",
+                    )
+                })?,
+        )
+        .await
+        .map_err(|s3_error| {
+            tracing::error!(error = %s3_error, "presign download failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?;
+
+    Ok(Json(DownloadUrlResponse {
+        download_url: presigned.uri().to_string(),
+        expires_in: 900,
+    }))
 }

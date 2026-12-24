@@ -35,6 +35,21 @@ pub async fn run_scylla_schema(session: &Session) -> Result<(), scylla::errors::
             (),
         )
         .await?;
+    match session
+        .query_unpaged(
+            "ALTER TABLE discord.messages ADD attachment_ids list<uuid>",
+            (),
+        )
+        .await
+    {
+        Ok(_) => {}
+        Err(error)
+            if error.to_string().contains("already exists")
+                || error
+                    .to_string()
+                    .contains("conflicts with an existing column") => {}
+        Err(error) => return Err(error),
+    }
     session
         .query_unpaged(
             "CREATE TABLE IF NOT EXISTS discord.group_messages (conversation_id uuid, created_at_ms bigint, id uuid, sender_id uuid, ciphertext blob, PRIMARY KEY ((conversation_id), created_at_ms, id)) WITH CLUSTERING ORDER BY (created_at_ms DESC, id DESC)",

@@ -52,6 +52,19 @@ pub async fn get_file(pool: &PgPool, file_id: Uuid) -> Result<Option<FileRecord>
     Ok(record)
 }
 
+pub async fn link_file_to_message(
+    pool: &PgPool,
+    file_id: Uuid,
+    message_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE files SET message_id = $2 WHERE id = $1")
+        .bind(file_id)
+        .bind(message_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn complete_file(
     pool: &PgPool,
     file_id: Uuid,
