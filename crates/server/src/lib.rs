@@ -3,6 +3,7 @@ pub mod config;
 pub mod db;
 pub mod messages;
 pub mod messages_api;
+pub mod realtime;
 pub mod servers;
 pub mod servers_api;
 
@@ -16,6 +17,8 @@ pub struct AppState {
     pub pool: PgPool,
     pub config: Config,
     pub scylla: Option<std::sync::Arc<scylla::client::session::Session>>,
+    pub events_tx: tokio::sync::broadcast::Sender<realtime::RealtimeEvent>,
+    pub valkey: Option<redis::aio::MultiplexedConnection>,
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -27,6 +30,7 @@ async fn health() -> Json<HealthResponse> {
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/ws", get(realtime::websocket_handler))
         .route("/auth/register", axum::routing::post(auth::api::register))
         .route("/auth/login", axum::routing::post(auth::api::login))
         .route("/auth/refresh", axum::routing::post(auth::api::refresh))

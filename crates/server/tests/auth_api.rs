@@ -60,6 +60,8 @@ async fn register_login_me_refresh_and_logout_over_http() {
         pool,
         config: Config::from_vars(HashMap::new()).unwrap(),
         scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
     };
 
     let (status, body) = call(
@@ -143,6 +145,8 @@ async fn recovery_vault_round_trips_over_http() {
         pool,
         config: Config::from_vars(HashMap::new()).unwrap(),
         scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
     };
 
     let (status, body) = call(

@@ -69,6 +69,8 @@ async fn servers_channels_members_and_invite_over_http() {
         pool,
         config: Config::from_vars(HashMap::new()).unwrap(),
         scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
     };
 
     let owner_token = register(state.clone(), "olga@example.com", "olga").await;

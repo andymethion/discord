@@ -62,6 +62,8 @@ async fn send_and_list_messages_over_http() {
         pool,
         config: Config::from_vars(HashMap::new()).unwrap(),
         scylla: Some(std::sync::Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
     };
 
     let (status, body) = call(

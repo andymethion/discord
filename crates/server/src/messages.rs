@@ -206,6 +206,18 @@ pub async fn list_messages_in_server(
     list_messages(pool, scylla, channel_id, actor_id, limit, before_ms).await
 }
 
+pub async fn user_can_read_channel(
+    pool: &PgPool,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<bool, MessageError> {
+    match require_channel_member(pool, channel_id, actor_id).await {
+        Ok(_) => Ok(true),
+        Err(MessageError::Forbidden | MessageError::ChannelNotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{normalize_limit, validate_message_body};

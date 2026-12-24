@@ -17,6 +17,8 @@ async fn health_endpoint_returns_ok_status() {
         pool,
         config,
         scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
     });
 
     let response = app

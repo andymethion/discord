@@ -103,7 +103,13 @@ pub async fn send_message(
     )
     .await
     .map_err(map_message_error)?;
-    Ok((StatusCode::CREATED, Json(summary(&message))))
+    let summary = summary(&message);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::message_created(summary.clone()),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(summary)))
 }
 
 pub async fn list_messages(
