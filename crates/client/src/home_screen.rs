@@ -1,9 +1,10 @@
 use crate::auth_api;
 use crate::text_input::TextInput;
+use discord_core::messages::MessageSummary;
 use discord_core::servers::{ChannelSummary, ServerSummary};
 use gpui::{
-    div, rgba, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window,
+    div, rgba, uniform_list, AppContext, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 
 pub struct HomeScreen {
@@ -13,6 +14,7 @@ pub struct HomeScreen {
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
     selected_channel_id: Option<String>,
+    messages: Vec<MessageSummary>,
     show_new_server: bool,
     encrypted: bool,
     name_input: Entity<TextInput>,
@@ -33,6 +35,7 @@ impl HomeScreen {
             selected_server_id: None,
             channels: Vec::new(),
             selected_channel_id: None,
+            messages: Vec::new(),
             show_new_server: false,
             encrypted: true,
             name_input: cx.new(|cx| TextInput::new(cx, "Server name")),
@@ -92,9 +95,43 @@ impl HomeScreen {
     fn select_server(&mut self, server_id: String, cx: &mut Context<Self>) {
         self.selected_server_id = Some(server_id);
         self.selected_channel_id = None;
+        self.messages.clear();
         self.channels.clear();
         self.load_channels();
         cx.notify();
+    }
+
+    fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        self.selected_channel_id = Some(channel_id);
+        self.load_messages();
+        cx.notify();
+    }
+
+    fn load_messages(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.messages.clear();
+            return;
+        };
+        match auth_api::list_messages(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            50,
+            None,
+        ) {
+            Ok(messages) => {
+                self.status = format!("{} message(s)", messages.len());
+                self.messages = messages;
+            }
+            Err(error) => {
+                self.messages.clear();
+                self.status = error;
+            }
+        }
     }
 
     fn create_server(&mut self, cx: &mut Context<Self>) {
@@ -173,6 +210,13 @@ impl HomeScreen {
         }
         cx.notify();
     }
+}
+
+fn format_time_ms(created_at_ms: i64) -> String {
+    let total_seconds = created_at_ms.div_euclid(1000);
+    let hours = (total_seconds / 3600).rem_euclid(24);
+    let minutes = (total_seconds / 60).rem_euclid(60);
+    format!("{hours:02}:{minutes:02}")
 }
 
 fn labelled_field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
@@ -330,9 +374,7 @@ impl Render for HomeScreen {
                         rgba(0xffffff11)
                     })
                     .on_click(cx.listener(move |screen, _, _, cx| {
-                        screen.selected_channel_id = Some(channel_id.clone());
-                        screen.status = "Messages are coming in the next task".to_string();
-                        cx.notify();
+                        screen.select_channel(channel_id.clone(), cx)
                     }))
                     .child(format!("# {}", channel.name)),
             );
@@ -417,8 +459,84 @@ impl Render for HomeScreen {
             .flex_row()
             .child(sidebar)
             .child(channel_column)
-            .child(
-                div()
+            .child(match &selected_channel_name {
+                Some(name) => {
+                    let name = name.clone();
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .px_4()
+                                .py_3()
+                                .border_b_1()
+                                .border_color(rgba(0xffffff22))
+                                .text_xl()
+                                .child(format!("#{name}")),
+                        )
+                        .child(div().flex_1().child(if self.messages.is_empty() {
+                            div()
+                                .px_4()
+                                .py_3()
+                                .text_color(rgba(0xa6adc8))
+                                .child("No messages yet")
+                                .into_any_element()
+                        } else {
+                            uniform_list(
+                                "messages",
+                                self.messages.len(),
+                                cx.processor(|screen, range, _window, _cx| {
+                                    let mut items = Vec::new();
+                                    for ix in range {
+                                        let Some(message): Option<&MessageSummary> =
+                                            screen.messages.get(screen.messages.len() - 1 - ix)
+                                        else {
+                                            continue;
+                                        };
+                                        let author_prefix: String =
+                                            message.author_id.chars().take(8).collect();
+                                        items.push(
+                                            div()
+                                                .px_4()
+                                                .py_1()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(rgba(0xa6adc8))
+                                                        .child(format!(
+                                                            "{} · {}",
+                                                            author_prefix,
+                                                            format_time_ms(message.created_at_ms)
+                                                        )),
+                                                )
+                                                .child(div().child(message.body.clone())),
+                                        );
+                                    }
+                                    items
+                                }),
+                            )
+                            .h_full()
+                            .into_any_element()
+                        }))
+                        .child(
+                            div()
+                                .w_full()
+                                .px_4()
+                                .py_3()
+                                .border_t_1()
+                                .border_color(rgba(0xffffff22))
+                                .text_sm()
+                                .text_color(rgba(0xa6adc8))
+                                .child("Composer is next"),
+                        )
+                }
+                None => div()
                     .flex_1()
                     .h_full()
                     .flex()
@@ -427,22 +545,25 @@ impl Render for HomeScreen {
                     .justify_center()
                     .gap_2()
                     .child(div().text_xl().child("discord"))
-                    .child(
-                        div()
-                            .text_color(rgba(0xa6adc8))
-                            .child(match &selected_channel_name {
-                                Some(name) => {
-                                    format!("#{name} - messages are coming in the next task")
-                                }
-                                None => "Select a channel".to_string(),
-                            }),
-                    )
+                    .child(div().text_color(rgba(0xa6adc8)).child("Select a channel"))
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgba(0xa6adc8))
                             .child(self.status.clone()),
                     ),
-            )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_time_ms;
+
+    #[test]
+    fn formats_utc_clock_time() {
+        assert_eq!(format_time_ms(0), "00:00");
+        assert_eq!(format_time_ms(3_723_000), "01:02");
+        assert_eq!(format_time_ms(86_340_000), "23:59");
     }
 }
