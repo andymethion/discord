@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod servers;
 
 use axum::{routing::get, Json, Router};
 use config::Config;
