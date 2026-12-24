@@ -34,6 +34,13 @@ async fn main() -> anyhow::Result<()> {
     discord_server::realtime::start_valkey_forwarder(valkey_client.clone(), events_tx.clone())
         .await
         .context("start Valkey forwarder")?;
+
+    let s3 = discord_server::db::s3::build_s3_client(&config);
+    if let Some(client) = &s3 {
+        discord_server::db::s3::ensure_bucket(client, &config.s3_bucket)
+            .await
+            .context("ensure attachment bucket exists")?;
+    }
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await
         .context("bind server address")?;
@@ -46,6 +53,7 @@ async fn main() -> anyhow::Result<()> {
             scylla: Some(std::sync::Arc::new(scylla)),
             events_tx,
             valkey: Some(valkey_connection),
+            s3,
         }),
     )
     .await

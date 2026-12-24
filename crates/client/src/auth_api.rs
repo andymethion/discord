@@ -880,6 +880,90 @@ pub fn list_encrypted_channel_messages(
     request_json(base_url, "GET", &path, None, Some(access_token))
 }
 
+pub fn presign_attachment(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    filename: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> Result<discord_core::servers::PresignAttachmentResponse, String> {
+    let request = discord_core::servers::PresignAttachmentRequest {
+        filename: filename.to_string(),
+        content_type: content_type.to_string(),
+        size_bytes,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/attachments/presign"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn complete_attachment(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    file_id: &str,
+    checksum_sha256: Option<&str>,
+) -> Result<discord_core::servers::AttachmentSummary, String> {
+    let request = discord_core::servers::CompleteAttachmentRequest {
+        checksum_sha256: checksum_sha256.map(str::to_string),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/attachments/{file_id}/complete"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+/// Uploads bytes directly to a presigned HTTP URL (local Garage in dev).
+pub fn upload_presigned(url: &str, content_type: &str, bytes: &[u8]) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "only http:// upload URLs are supported for now".to_string())?;
+    let (authority, path) = rest
+        .split_once('/')
+        .ok_or_else(|| "invalid upload url".to_string())?;
+    let mut stream = TcpStream::connect(authority).map_err(|error| error.to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| error.to_string())?;
+    let request = format!(
+        "PUT /{path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|_| stream.write_all(bytes))
+        .map_err(|error| error.to_string())?;
+
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|error| error.to_string())?;
+    let status: u16 = response
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| "malformed upload response".to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("upload failed with status {status}"));
+    }
+    Ok(())
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -970,11 +1054,11 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_channel, create_group, create_server, delete_message, edit_message,
-        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
-        list_messages, list_pending_channel_welcomes, list_server_members, list_user_devices,
-        login, search_users, send_encrypted_channel_message, send_group_message, send_message,
-        store_channel_welcome,
+        complete_attachment, create_channel, create_group, create_server, delete_message,
+        edit_message, list_direct_conversations, list_encrypted_channel_messages,
+        list_group_messages, list_messages, list_pending_channel_welcomes, list_server_members,
+        list_user_devices, login, presign_attachment, search_users, send_encrypted_channel_message,
+        send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1232,6 +1316,42 @@ mod tests {
 
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].channel_id, "chan1");
+    }
+
+    #[test]
+    fn presign_attachment_parses_the_response() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"file_id":"file1","upload_url":"http://127.0.0.1:3900/attachments/uploads/file1/photo.png?X-Amz-Signature=abc","object_key":"uploads/file1/photo.png","expires_in":900}"#,
+        );
+
+        let presigned = presign_attachment(
+            &base,
+            "token",
+            "srv1",
+            "chan1",
+            "photo.png",
+            "image/png",
+            11,
+        )
+        .unwrap();
+
+        assert_eq!(presigned.file_id, "file1");
+        assert!(presigned.upload_url.contains("X-Amz-Signature=abc"));
+    }
+
+    #[test]
+    fn complete_attachment_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"id":"file1","bucket":"attachments","object_key":"uploads/file1/photo.png","content_type":"image/png","size_bytes":11,"context_kind":"channel","context_id":"chan1","message_id":null}"#,
+        );
+
+        let completed =
+            complete_attachment(&base, "token", "srv1", "chan1", "file1", None).unwrap();
+
+        assert_eq!(completed.size_bytes, Some(11));
+        assert_eq!(completed.context_kind, "channel");
     }
 
     #[test]
