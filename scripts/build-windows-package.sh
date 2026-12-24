@@ -13,6 +13,9 @@ fi
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
         echo "== building discord-client $VERSION (native Windows) =="
+        rustc --version || true
+        cargo --version || true
+        which fxc || true
         cargo build --release -p discord-client
         BIN="target/release/discord-client.exe"
         ;;
@@ -39,8 +42,10 @@ cp LICENSE "$STAGE/" 2>/dev/null || true
 OUT="dist/discord-client_${VERSION}_windows-x86_64.zip"
 if command -v zip >/dev/null 2>&1; then
     (cd dist/windows && zip -qr "../discord-client_${VERSION}_windows-x86_64.zip" "discord-client-$VERSION")
-else
+elif command -v python3 >/dev/null 2>&1; then
     python3 -c "import shutil,sys; shutil.make_archive('dist/discord-client_${VERSION}_windows-x86_64','zip','dist/windows','discord-client-$VERSION')"
+else
+    python -c "import shutil,sys; shutil.make_archive('dist/discord-client_${VERSION}_windows-x86_64','zip','dist/windows','discord-client-$VERSION')"
 fi
 echo "Windows package written to $OUT"
 ls -lh "$OUT"
