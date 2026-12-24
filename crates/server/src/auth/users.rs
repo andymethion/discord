@@ -12,6 +12,12 @@ pub enum AuthError {
     },
     #[error("an account with this email or username already exists")]
     DuplicateIdentifier,
+    #[error("invalid email or password")]
+    InvalidCredentials,
+    #[error("invalid or expired session")]
+    InvalidSession,
+    #[error("invalid access token")]
+    InvalidToken,
     #[error("password hashing failed: {0}")]
     Password(#[from] PasswordError),
     #[error("database error: {0}")]

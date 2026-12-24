@@ -34,6 +34,9 @@ pub struct Config {
     pub s3_bucket: String,
     pub s3_access_key_id: Option<String>,
     pub s3_secret_access_key: Option<String>,
+    pub jwt_secret: String,
+    pub access_token_ttl_seconds: u64,
+    pub refresh_token_ttl_seconds: u64,
 }
 
 impl Config {
@@ -104,6 +107,9 @@ impl Config {
                 .get("S3_SECRET_ACCESS_KEY")
                 .filter(|value| !value.is_empty())
                 .cloned(),
+            jwt_secret: string(&vars, "JWT_SECRET", "local-development-secret-change-me"),
+            access_token_ttl_seconds: number(&vars, "ACCESS_TOKEN_TTL_SECONDS", 900)?,
+            refresh_token_ttl_seconds: number(&vars, "REFRESH_TOKEN_TTL_SECONDS", 2_592_000)?,
         })
     }
 }
