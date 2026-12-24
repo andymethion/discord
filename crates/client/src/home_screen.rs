@@ -18,6 +18,8 @@ pub struct HomeScreen {
     name_input: Entity<TextInput>,
     show_join: bool,
     join_code_input: Entity<TextInput>,
+    show_new_channel: bool,
+    new_channel_name: Entity<TextInput>,
     invite_code: Option<String>,
     status: String,
 }
@@ -36,6 +38,8 @@ impl HomeScreen {
             name_input: cx.new(|cx| TextInput::new(cx, "Server name")),
             show_join: false,
             join_code_input: cx.new(|cx| TextInput::new(cx, "Invite code")),
+            show_new_channel: false,
+            new_channel_name: cx.new(|cx| TextInput::new(cx, "Channel name")),
             invite_code: None,
             status: "Loading servers...".to_string(),
         };
@@ -126,6 +130,27 @@ impl HomeScreen {
                 self.join_code_input.update(cx, |input, _| input.clear());
                 self.show_join = false;
                 self.refresh_servers();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn create_channel(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .new_channel_name
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_channel(&self.server_url, &self.access_token, &server_id, &name) {
+            Ok(created) => {
+                self.new_channel_name.update(cx, |input, _| input.clear());
+                self.show_new_channel = false;
+                self.load_channels();
+                self.status = format!("Created #{}", created.name);
             }
             Err(error) => self.status = error,
         }
@@ -330,6 +355,35 @@ impl Render for HomeScreen {
             .child(channel_list);
 
         if self.selected_server_id.is_some() {
+            channel_column = channel_column.child(
+                div()
+                    .id("new-channel-toggle")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0x5865f2))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_new_channel = !screen.show_new_channel;
+                        cx.notify();
+                    }))
+                    .child("New channel"),
+            );
+            if self.show_new_channel {
+                channel_column = channel_column
+                    .child(labelled_field("Name", self.new_channel_name.clone()))
+                    .child(
+                        div()
+                            .id("create-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(cx.listener(|screen, _, _, cx| screen.create_channel(cx)))
+                            .child("Create channel"),
+                    );
+            }
             channel_column = channel_column.child(
                 div()
                     .id("create-invite")

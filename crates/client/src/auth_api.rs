@@ -305,7 +305,7 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_server, login};
+    use super::{create_channel, create_server, login};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -354,6 +354,20 @@ mod tests {
         assert_eq!(created.id, "srv1");
         assert_eq!(created.encryption_mode, "encrypted");
         assert_eq!(created.role, "owner");
+    }
+
+    #[test]
+    fn create_channel_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"chan1","server_id":"srv1","name":"general","kind":"text","position":0}"#,
+        );
+
+        let created = create_channel(&base, "token", "srv1", "general").unwrap();
+
+        assert_eq!(created.id, "chan1");
+        assert_eq!(created.name, "general");
+        assert_eq!(created.position, 0);
     }
 
     #[test]
