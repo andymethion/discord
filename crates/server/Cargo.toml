@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
+argon2 = "0.6.0"
 axum = "0.8"
 discord-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
