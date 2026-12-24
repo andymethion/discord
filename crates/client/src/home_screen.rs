@@ -60,6 +60,10 @@ pub struct HomeScreen {
     encrypted_messages: Vec<discord_core::servers::EncryptedChannelMessageSummary>,
     encrypted_plaintext: std::collections::HashMap<String, String>,
     messages: Vec<MessageSummary>,
+    messages_scroll: gpui::UniformListScrollHandle,
+    encrypted_messages_scroll: gpui::UniformListScrollHandle,
+    direct_messages_scroll: gpui::UniformListScrollHandle,
+    group_messages_scroll: gpui::UniformListScrollHandle,
     attachment_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     attachment_thumbnails: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     unread_counts: std::collections::HashMap<String, i64>,
@@ -159,6 +163,10 @@ impl HomeScreen {
             encrypted_messages: Vec::new(),
             encrypted_plaintext: std::collections::HashMap::new(),
             messages: Vec::new(),
+            messages_scroll: gpui::UniformListScrollHandle::new(),
+            encrypted_messages_scroll: gpui::UniformListScrollHandle::new(),
+            direct_messages_scroll: gpui::UniformListScrollHandle::new(),
+            group_messages_scroll: gpui::UniformListScrollHandle::new(),
             attachment_images: std::collections::HashMap::new(),
             attachment_thumbnails: std::collections::HashMap::new(),
             unread_counts: std::collections::HashMap::new(),
@@ -844,6 +852,12 @@ impl HomeScreen {
             .text_sm()
             .text_color(rgba(0xa6adc8))
             .child(format!("↩ {preview}"))
+    }
+
+    fn scroll_to_newest(&self, handle: &gpui::UniformListScrollHandle, item_count: usize) {
+        if let Some(ix) = newest_scroll_target(item_count) {
+            handle.scroll_to_item(ix, gpui::ScrollStrategy::Bottom);
+        }
     }
 
     fn older_messages_button(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1851,6 +1865,7 @@ impl HomeScreen {
                 self.status = format!("{} message(s)", messages.len());
                 self.messages = messages;
                 self.history_exhausted = false;
+                self.scroll_to_newest(&self.messages_scroll, self.messages.len());
                 self.load_attachment_images();
                 let latest = self
                     .messages
@@ -1938,6 +1953,10 @@ impl HomeScreen {
             .unwrap_or(0);
         self.encrypted_messages = summaries;
         self.history_exhausted = false;
+        self.scroll_to_newest(
+            &self.encrypted_messages_scroll,
+            self.encrypted_messages.len(),
+        );
         {
             let provider =
                 crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
@@ -2021,6 +2040,10 @@ impl HomeScreen {
                 self.replying_to_preview.clear();
                 self.encrypted_plaintext.insert(sent.id.clone(), body);
                 self.encrypted_messages.insert(0, sent);
+                self.scroll_to_newest(
+                    &self.encrypted_messages_scroll,
+                    self.encrypted_messages.len(),
+                );
                 self.composer_input.update(cx, |input, _| input.clear());
                 self.status = "Message sent".to_string();
             }
@@ -2105,6 +2128,7 @@ impl HomeScreen {
                 self.replying_to_id = None;
                 self.replying_to_preview.clear();
                 self.messages.insert(0, sent);
+                self.scroll_to_newest(&self.messages_scroll, self.messages.len());
                 self.composer_input.update(cx, |input, _| input.clear());
                 self.status = "Message sent".to_string();
             }
@@ -2493,6 +2517,7 @@ impl HomeScreen {
             .unwrap_or(0);
         self.direct_messages = summaries;
         self.history_exhausted = false;
+        self.scroll_to_newest(&self.direct_messages_scroll, self.direct_messages.len());
         {
             let provider =
                 crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
@@ -2583,6 +2608,7 @@ impl HomeScreen {
                 self.replying_to_preview.clear();
                 self.direct_plaintext.insert(sent.id.clone(), body);
                 self.direct_messages.insert(0, sent);
+                self.scroll_to_newest(&self.direct_messages_scroll, self.direct_messages.len());
                 self.dm_composer.update(cx, |input, _| input.clear());
                 self.status = "Message sent".to_string();
             }
@@ -2968,6 +2994,7 @@ impl HomeScreen {
             .unwrap_or(0);
         self.group_messages = summaries;
         self.history_exhausted = false;
+        self.scroll_to_newest(&self.group_messages_scroll, self.group_messages.len());
         {
             let provider =
                 crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
@@ -3048,6 +3075,7 @@ impl HomeScreen {
                 self.replying_to_preview.clear();
                 self.group_plaintext.insert(sent.id.clone(), body);
                 self.group_messages.insert(0, sent);
+                self.scroll_to_newest(&self.group_messages_scroll, self.group_messages.len());
                 self.group_composer.update(cx, |input, _| input.clear());
                 self.status = "Message sent".to_string();
             }
@@ -3782,6 +3810,11 @@ fn append_older_page<T>(existing: &mut Vec<T>, page: Vec<T>, id_of: impl Fn(&T) 
     let before = existing.len();
     existing.extend(page.into_iter().filter(|item| !known.contains(id_of(item))));
     existing.len() - before
+}
+
+/// Render index of the newest message (lists render oldest first).
+fn newest_scroll_target(item_count: usize) -> Option<usize> {
+    item_count.checked_sub(1)
 }
 
 fn oldest_created_ms<T>(items: &[T], created_of: impl Fn(&T) -> i64) -> Option<i64> {
@@ -5022,6 +5055,7 @@ impl Render for HomeScreen {
                                 items
                             }),
                         )
+                        .track_scroll(&self.group_messages_scroll)
                         .h_full()
                         .into_any_element()
                     }))
@@ -5194,6 +5228,7 @@ impl Render for HomeScreen {
                                 items
                             }),
                         )
+                        .track_scroll(&self.direct_messages_scroll)
                         .h_full()
                         .into_any_element()
                     }))
@@ -5416,7 +5451,7 @@ impl Render for HomeScreen {
                                                 }
                                                 items
                                             }),
-                                        )
+                                        ).track_scroll(&self.encrypted_messages_scroll)
                                         .h_full()
                                         .into_any_element()
                                     }
@@ -5648,7 +5683,7 @@ impl Render for HomeScreen {
                                             }
                                             items
                                         }),
-                                    )
+                                    ).track_scroll(&self.messages_scroll)
                                     .h_full()
                                     .into_any_element()
                                 }))
@@ -5762,9 +5797,16 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         append_older_page, decode_image, format_time_ms, group_reactions, guess_content_type,
-        is_continuation, oldest_created_ms, token_expiry_ms, token_refresh_due, typing_due,
-        HomeMode, HomeScreen,
+        is_continuation, newest_scroll_target, oldest_created_ms, token_expiry_ms,
+        token_refresh_due, typing_due, HomeMode, HomeScreen,
     };
+
+    #[test]
+    fn newest_scroll_target_rules() {
+        assert_eq!(newest_scroll_target(0), None);
+        assert_eq!(newest_scroll_target(1), Some(0));
+        assert_eq!(newest_scroll_target(50), Some(49));
+    }
 
     #[test]
     fn older_page_merge_rules() {
