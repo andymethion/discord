@@ -139,14 +139,9 @@ pub async fn presign_upload(
     Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
     Json(request): Json<PresignAttachmentRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let mode = channel_server_mode(&state, server_id, channel_id, user.user_id).await?;
-    if mode == "encrypted" {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "validation_failed",
-            "encrypted channels use the encrypted upload flow",
-        ));
-    }
+    // Membership is required in both modes. On encrypted servers the client
+    // encrypts the bytes itself; the uploaded object stays opaque here.
+    let _mode = channel_server_mode(&state, server_id, channel_id, user.user_id).await?;
     if request.size_bytes <= 0 || request.size_bytes > 100 * 1024 * 1024 {
         return Err(error(
             StatusCode::BAD_REQUEST,

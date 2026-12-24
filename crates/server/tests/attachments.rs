@@ -56,14 +56,14 @@ async fn register(state: AppState, email: &str, username: &str) -> String {
     body["access_token"].as_str().unwrap().to_string()
 }
 
-fn put_presigned(url: &str, body: &[u8]) -> u16 {
+fn put_presigned(url: &str, content_type: &str, body: &[u8]) -> u16 {
     let rest = url
         .strip_prefix("http://")
         .expect("presigned url must be http");
     let (authority, path) = rest.split_once('/').unwrap();
     let mut stream = TcpStream::connect(authority).unwrap();
     let request = format!(
-        "PUT /{path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "PUT /{path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(request.as_bytes()).unwrap();
@@ -167,7 +167,7 @@ async fn presigned_upload_to_garage_round_trips() {
         .unwrap()
         .starts_with(&format!("uploads/{file_id}/")));
 
-    let upload_status = put_presigned(&upload_url, b"hello world");
+    let upload_status = put_presigned(&upload_url, "image/png", b"hello world");
     assert_eq!(upload_status, 200);
 
     let (status, body) = call(
@@ -228,7 +228,7 @@ async fn presigned_upload_to_garage_round_trips() {
     let download_url = body["download_url"].as_str().unwrap().to_string();
     assert!(download_url.contains("X-Amz-Signature="));
 
-    // Encrypted servers reject the plain presign flow.
+    // Encrypted servers accept the presign flow for opaque ciphertext uploads.
     let (status, body) = call(
         state.clone(),
         "POST",
@@ -250,15 +250,38 @@ async fn presigned_upload_to_garage_round_trips() {
     assert_eq!(status, StatusCode::CREATED);
     let encrypted_channel_id = body["id"].as_str().unwrap().to_string();
 
-    let (status, _) = call(
+    let (status, body) = call(
         state.clone(),
         "POST",
         &format!(
             "/servers/{encrypted_server_id}/channels/{encrypted_channel_id}/attachments/presign"
         ),
         Some(&owner_token),
-        json!({"filename":"photo.png","content_type":"image/png","size_bytes":11}),
+        json!({"filename":"secret.bin","content_type":"application/octet-stream","size_bytes":21}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::CREATED);
+    let encrypted_file_id = body["file_id"].as_str().unwrap().to_string();
+    let encrypted_upload_url = body["upload_url"].as_str().unwrap().to_string();
+
+    let upload_status = put_presigned(
+        &encrypted_upload_url,
+        "application/octet-stream",
+        b"opaque-ciphertext-bytes",
+    );
+    assert_eq!(upload_status, 200);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!(
+            "/servers/{encrypted_server_id}/channels/{encrypted_channel_id}/attachments/{encrypted_file_id}/complete"
+        ),
+        Some(&owner_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["size_bytes"], 23);
+    assert_eq!(body["content_type"], "application/octet-stream");
 }
