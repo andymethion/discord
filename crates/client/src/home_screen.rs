@@ -49,6 +49,7 @@ pub struct HomeScreen {
     voice_client: Option<crate::voice_client::VoiceClient>,
     voice_camera_on: bool,
     voice_mic_on: bool,
+    voice_camera_published: bool,
     show_server_tools: bool,
     show_emoji_picker: bool,
     history_exhausted: bool,
@@ -157,6 +158,7 @@ impl HomeScreen {
             voice_client: None,
             voice_camera_on: false,
             voice_mic_on: true,
+            voice_camera_published: false,
             show_server_tools: false,
             show_emoji_picker: false,
             history_exhausted: false,
@@ -1661,6 +1663,8 @@ impl HomeScreen {
                 ) {
                     Ok(client) => {
                         client.set_mic_muted(!self.voice_mic_on);
+                        client.set_camera_muted(!self.voice_camera_on);
+                        self.voice_camera_published = self.voice_camera_on;
                         self.voice_client = Some(client);
                         self.joined_voice_channel_id = Some(channel_id.clone());
                         self.refresh_voice_participants();
@@ -1704,6 +1708,7 @@ impl HomeScreen {
                     client.stop();
                 }
                 self.joined_voice_channel_id = None;
+                self.voice_camera_published = false;
                 self.refresh_voice_participants();
                 self.status = "Left voice channel".to_string();
             }
@@ -4141,6 +4146,23 @@ fn decrypt_page(
     plaintext
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CameraToggleAction {
+    Mute,
+    Unmute,
+    NextJoin,
+}
+
+/// Decides what a camera toggle does: real-time when a camera track was
+/// published at join, otherwise the change waits for the next join.
+fn camera_toggle_action(published: bool, turning_on: bool) -> CameraToggleAction {
+    match (published, turning_on) {
+        (false, true) => CameraToggleAction::NextJoin,
+        (_, true) => CameraToggleAction::Unmute,
+        (_, false) => CameraToggleAction::Mute,
+    }
+}
+
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4784,7 +4806,31 @@ impl Render for HomeScreen {
                             .bg(rgba(0xffffff22))
                             .on_click(cx.listener(|screen, _, _, cx| {
                                 screen.voice_camera_on = !screen.voice_camera_on;
-                                screen.status = "Camera applies on next join".to_string();
+                                if screen.voice_client.is_none() {
+                                    screen.status = "Camera applies on next join".to_string();
+                                } else {
+                                    match camera_toggle_action(
+                                        screen.voice_camera_published,
+                                        screen.voice_camera_on,
+                                    ) {
+                                        CameraToggleAction::Mute => {
+                                            if let Some(client) = &screen.voice_client {
+                                                client.set_camera_muted(true);
+                                            }
+                                            screen.status = "Camera muted".to_string();
+                                        }
+                                        CameraToggleAction::Unmute => {
+                                            if let Some(client) = &screen.voice_client {
+                                                client.set_camera_muted(false);
+                                            }
+                                            screen.status = "Camera on".to_string();
+                                        }
+                                        CameraToggleAction::NextJoin => {
+                                            screen.status =
+                                                "Camera applies on next join".to_string();
+                                        }
+                                    }
+                                }
                                 cx.notify();
                             }))
                             .child(if self.voice_camera_on {
@@ -6203,10 +6249,24 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_older_page, decode_image, format_time_ms, group_reactions, guess_content_type,
-        is_continuation, newest_scroll_target, oldest_created_ms, server_unread_totals,
-        sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
+        append_older_page, camera_toggle_action, decode_image, format_time_ms, group_reactions,
+        guess_content_type, is_continuation, newest_scroll_target, oldest_created_ms,
+        server_unread_totals, sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due,
+        CameraToggleAction, HomeMode, HomeScreen,
     };
+
+    #[test]
+    fn camera_toggle_action_rules() {
+        // Track published at join: toggling is real-time.
+        assert_eq!(camera_toggle_action(true, false), CameraToggleAction::Mute);
+        assert_eq!(camera_toggle_action(true, true), CameraToggleAction::Unmute);
+        // No track published: turning on must wait for the next join.
+        assert_eq!(
+            camera_toggle_action(false, true),
+            CameraToggleAction::NextJoin
+        );
+        assert_eq!(camera_toggle_action(false, false), CameraToggleAction::Mute);
+    }
 
     #[test]
     fn server_unread_totals_aggregate_channel_counters() {

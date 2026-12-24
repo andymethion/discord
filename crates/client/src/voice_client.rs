@@ -93,6 +93,7 @@ pub struct VoiceClient {
     handle: Option<std::thread::JoinHandle<()>>,
     frames: VideoFrames,
     mic_muted: Arc<AtomicBool>,
+    camera_muted: Arc<AtomicBool>,
 }
 
 impl VoiceClient {
@@ -110,9 +111,11 @@ impl VoiceClient {
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let mic_muted = Arc::new(AtomicBool::new(false));
+        let camera_muted = Arc::new(AtomicBool::new(false));
         let frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
         let frames_for_thread = frames.clone();
         let mic_muted_for_thread = mic_muted.clone();
+        let camera_muted_for_thread = camera_muted.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread_stop = stop.clone();
         let url = url.to_string();
@@ -143,7 +146,11 @@ impl VoiceClient {
                 .await?;
                 let _ = inner_tx.send(Ok(()));
                 session
-                    .pump_until_stopped(&thread_stop, &mic_muted_for_thread)
+                    .pump_until_stopped(
+                        &thread_stop,
+                        &mic_muted_for_thread,
+                        &camera_muted_for_thread,
+                    )
                     .await;
                 Ok::<(), String>(())
             });
@@ -157,6 +164,7 @@ impl VoiceClient {
                 handle: Some(handle),
                 frames,
                 mic_muted,
+                camera_muted,
             }),
             Ok(Err(error)) => {
                 stop.store(true, Ordering::SeqCst);
@@ -174,6 +182,12 @@ impl VoiceClient {
     /// session thread applies it on its next loop iteration.
     pub fn set_mic_muted(&self, muted: bool) {
         self.mic_muted.store(muted, Ordering::SeqCst);
+    }
+
+    /// Mutes or unmutes the local camera track in real time (no-op when
+    /// no camera track was published at join).
+    pub fn set_camera_muted(&self, muted: bool) {
+        self.camera_muted.store(muted, Ordering::SeqCst);
     }
 
     /// Snapshot of the latest video frame per participant.
@@ -222,8 +236,14 @@ fn mic_mute_to_apply(applied: Option<bool>, desired: bool) -> Option<bool> {
 }
 
 impl RoomSession {
-    async fn pump_until_stopped(&mut self, stop: &AtomicBool, mic_muted: &AtomicBool) {
+    async fn pump_until_stopped(
+        &mut self,
+        stop: &AtomicBool,
+        mic_muted: &AtomicBool,
+        camera_muted: &AtomicBool,
+    ) {
         let mut applied_mute: Option<bool> = None;
+        let mut applied_camera_mute: Option<bool> = None;
         loop {
             if stop.load(Ordering::SeqCst) {
                 return;
@@ -242,6 +262,20 @@ impl RoomSession {
                     }
                 }
                 applied_mute = Some(muted);
+            }
+            if let Some(muted) =
+                mic_mute_to_apply(applied_camera_mute, camera_muted.load(Ordering::SeqCst))
+            {
+                for publication in self.room.local_participant().track_publications().values() {
+                    if publication.source() == TrackSource::Camera {
+                        if muted {
+                            publication.mute();
+                        } else {
+                            publication.unmute();
+                        }
+                    }
+                }
+                applied_camera_mute = Some(muted);
             }
             match tokio::time::timeout(Duration::from_millis(200), self.events.recv()).await {
                 Ok(Some(RoomEvent::TrackSubscribed {
@@ -775,7 +809,10 @@ mod tests {
         let pump_stop = Arc::new(AtomicBool::new(false));
         let pump_flag = pump_stop.clone();
         let pump_task = tokio::spawn(async move {
-            publisher.pump_until_stopped(&pump_flag, &pump_muted).await;
+            let camera_not_muted = AtomicBool::new(false);
+            publisher
+                .pump_until_stopped(&pump_flag, &pump_muted, &camera_not_muted)
+                .await;
         });
 
         assert!(
@@ -791,6 +828,98 @@ mod tests {
         assert!(
             wait_for_mute(&subscriber.room, &mut subscriber.events, false).await,
             "unmute did not propagate to the subscriber"
+        );
+
+        pump_stop.store(true, Ordering::SeqCst);
+        let _ = pump_task.await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running LiveKit server (podman compose up -d livekit)"]
+    async fn camera_mute_propagates_to_other_participants() {
+        fn remote_camera_muted(room: &Room) -> Option<bool> {
+            for participant in room.remote_participants().values() {
+                for publication in participant.track_publications().values() {
+                    if publication.kind() == TrackKind::Video
+                        && publication.source() == TrackSource::Camera
+                    {
+                        return Some(publication.is_muted());
+                    }
+                }
+            }
+            None
+        }
+
+        async fn wait_for_camera_mute(
+            room: &Room,
+            events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+            want: bool,
+        ) -> bool {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while tokio::time::Instant::now() < deadline {
+                if remote_camera_muted(room) == Some(want) {
+                    return true;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+            }
+            false
+        }
+
+        let url =
+            std::env::var("TEST_LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let room_name = format!("test-cam-mute-room-{nanos}");
+
+        let mut publisher = connect_room(
+            &url,
+            &mint_dev_token("publisher", &room_name),
+            false,
+            true,
+            false,
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut subscriber = connect_room(
+            &url,
+            &mint_dev_token("subscriber", &room_name),
+            false,
+            false,
+            false,
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let camera_muted = Arc::new(AtomicBool::new(false));
+        let pump_camera_muted = camera_muted.clone();
+        let mic_not_muted = Arc::new(AtomicBool::new(false));
+        let pump_stop = Arc::new(AtomicBool::new(false));
+        let pump_flag = pump_stop.clone();
+        let pump_task = tokio::spawn(async move {
+            publisher
+                .pump_until_stopped(&pump_flag, &mic_not_muted, &pump_camera_muted)
+                .await;
+        });
+
+        assert!(
+            wait_for_camera_mute(&subscriber.room, &mut subscriber.events, false).await,
+            "subscriber never saw the publisher camera unmuted"
+        );
+        camera_muted.store(true, Ordering::SeqCst);
+        assert!(
+            wait_for_camera_mute(&subscriber.room, &mut subscriber.events, true).await,
+            "camera mute did not propagate to the subscriber"
+        );
+        camera_muted.store(false, Ordering::SeqCst);
+        assert!(
+            wait_for_camera_mute(&subscriber.room, &mut subscriber.events, false).await,
+            "camera unmute did not propagate to the subscriber"
         );
 
         pump_stop.store(true, Ordering::SeqCst);
@@ -867,7 +996,10 @@ mod tests {
         let pump_flag = pump_stop.clone();
         let pump_task = tokio::spawn(async move {
             let not_muted = AtomicBool::new(false);
-            subscriber.pump_until_stopped(&pump_flag, &not_muted).await;
+            let camera_not_muted = AtomicBool::new(false);
+            subscriber
+                .pump_until_stopped(&pump_flag, &not_muted, &camera_not_muted)
+                .await;
         });
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
