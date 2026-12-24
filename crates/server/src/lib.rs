@@ -1,8 +1,10 @@
+pub mod attachments_api;
 pub mod auth;
 pub mod config;
 pub mod conversations;
 pub mod conversations_api;
 pub mod db;
+pub mod files;
 pub mod groups;
 pub mod groups_api;
 pub mod messages;
@@ -23,6 +25,7 @@ pub struct AppState {
     pub scylla: Option<std::sync::Arc<scylla::client::session::Session>>,
     pub events_tx: tokio::sync::broadcast::Sender<realtime::RealtimeEvent>,
     pub valkey: Option<redis::aio::MultiplexedConnection>,
+    pub s3: Option<aws_sdk_s3::Client>,
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -176,6 +179,34 @@ pub fn app(state: AppState) -> Router {
             "/servers/{id}/channels/{channel_id}/encrypted-messages",
             axum::routing::post(servers_api::send_encrypted_channel_message_handler)
                 .get(servers_api::list_encrypted_channel_messages_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/attachments/presign",
+            axum::routing::post(attachments_api::presign_upload),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/attachments/{file_id}/complete",
+            axum::routing::post(attachments_api::complete_upload),
+        )
+        .route(
+            "/conversations/direct/{id}/attachments/presign",
+            axum::routing::post(attachments_api::presign_direct_upload),
+        )
+        .route(
+            "/conversations/direct/{id}/attachments/{file_id}/complete",
+            axum::routing::post(attachments_api::complete_direct_upload),
+        )
+        .route(
+            "/groups/{id}/attachments/presign",
+            axum::routing::post(attachments_api::presign_group_upload),
+        )
+        .route(
+            "/groups/{id}/attachments/{file_id}/complete",
+            axum::routing::post(attachments_api::complete_group_upload),
+        )
+        .route(
+            "/files/{file_id}/download-url",
+            axum::routing::get(attachments_api::download_url),
         )
         .with_state(state)
 }

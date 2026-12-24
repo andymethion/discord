@@ -114,6 +114,7 @@ async fn list_and_revoke_devices_over_http() {
         scylla: None,
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let (status, body) = call(

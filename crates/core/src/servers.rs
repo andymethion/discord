@@ -82,6 +82,8 @@ pub struct ChannelCommitSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendEncryptedChannelMessageRequest {
     pub ciphertext_b64: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +93,47 @@ pub struct EncryptedChannelMessageSummary {
     pub sender_user_id: String,
     pub ciphertext_b64: String,
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresignAttachmentRequest {
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresignAttachmentResponse {
+    pub file_id: String,
+    pub upload_url: String,
+    pub object_key: String,
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CompleteAttachmentRequest {
+    #[serde(default)]
+    pub checksum_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentSummary {
+    pub id: String,
+    pub bucket: String,
+    pub object_key: String,
+    pub content_type: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub context_kind: String,
+    pub context_id: String,
+    pub message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadUrlResponse {
+    pub download_url: String,
+    pub expires_in: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

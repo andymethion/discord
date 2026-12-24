@@ -60,6 +60,7 @@ async fn encrypted_channel_welcome_delivery_and_unencrypted_rejection() {
         scylla: None,
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let owner = register_user(
@@ -213,6 +214,7 @@ async fn owner_can_remove_a_server_member_but_not_the_creator() {
         scylla: None,
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let owner = register_user(
@@ -319,6 +321,7 @@ async fn encrypted_channel_messages_exchange_and_reject_outsiders() {
         scylla: Some(Arc::new(scylla)),
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let owner = register_user(
@@ -463,6 +466,7 @@ async fn new_member_receives_no_encrypted_history_from_before_joining() {
         scylla: Some(Arc::new(scylla)),
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let owner = register_user(

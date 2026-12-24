@@ -71,6 +71,7 @@ async fn servers_channels_members_and_invite_over_http() {
         scylla: None,
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let owner_token = register(state.clone(), "olga@example.com", "olga").await;

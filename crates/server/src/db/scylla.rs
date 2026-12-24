@@ -16,6 +16,30 @@ pub async fn connect_session(hosts: &str) -> anyhow::Result<Session> {
         .context("connect to ScyllaDB")
 }
 
+async fn add_attachment_ids_column(
+    session: &Session,
+    table: &str,
+) -> Result<(), scylla::errors::ExecutionError> {
+    match session
+        .query_unpaged(
+            format!("ALTER TABLE {table} ADD attachment_ids list<uuid>"),
+            (),
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error.to_string().contains("already exists")
+                || error
+                    .to_string()
+                    .contains("conflicts with an existing column") =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn run_scylla_schema(session: &Session) -> Result<(), scylla::errors::ExecutionError> {
     session
         .query_unpaged(
@@ -35,11 +59,14 @@ pub async fn run_scylla_schema(session: &Session) -> Result<(), scylla::errors::
             (),
         )
         .await?;
+    add_attachment_ids_column(session, "discord.messages").await?;
     session
         .query_unpaged(
             "CREATE TABLE IF NOT EXISTS discord.group_messages (conversation_id uuid, created_at_ms bigint, id uuid, sender_id uuid, ciphertext blob, PRIMARY KEY ((conversation_id), created_at_ms, id)) WITH CLUSTERING ORDER BY (created_at_ms DESC, id DESC)",
             (),
         )
         .await?;
+    add_attachment_ids_column(session, "discord.direct_messages").await?;
+    add_attachment_ids_column(session, "discord.group_messages").await?;
     Ok(())
 }

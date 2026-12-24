@@ -169,6 +169,7 @@ pub struct DirectMessageRecord {
     pub sender_user_id: Uuid,
     pub ciphertext: Vec<u8>,
     pub created_at_ms: i64,
+    pub attachment_ids: Vec<Uuid>,
 }
 
 fn now_ms() -> i64 {
@@ -184,6 +185,7 @@ pub async fn send_direct_message(
     conversation_id: Uuid,
     sender_user_id: Uuid,
     ciphertext: &[u8],
+    attachment_ids: &[Uuid],
 ) -> Result<DirectMessageRecord, ConversationError> {
     if ciphertext.is_empty() || ciphertext.len() > 65_536 {
         return Err(ConversationError::Validation {
@@ -196,22 +198,41 @@ pub async fn send_direct_message(
         conversation_pair(pool, conversation_id).await?;
         return Err(ConversationError::Forbidden);
     }
+    if let Err(message) = crate::files::validate_attachments(
+        pool,
+        attachment_ids,
+        sender_user_id,
+        "direct",
+        conversation_id,
+    )
+    .await
+    {
+        return Err(ConversationError::Validation {
+            field: "attachment_ids",
+            message,
+        });
+    }
 
     let id = Uuid::now_v7();
     let created_at_ms = now_ms();
     scylla
         .query_unpaged(
-            "INSERT INTO discord.direct_messages (conversation_id, created_at_ms, id, sender_id, ciphertext) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO discord.direct_messages (conversation_id, created_at_ms, id, sender_id, ciphertext, attachment_ids) VALUES (?, ?, ?, ?, ?, ?)",
             (
                 conversation_id,
                 created_at_ms,
                 id,
                 sender_user_id,
                 ciphertext.to_vec(),
+                attachment_ids.to_vec(),
             ),
         )
         .await
         .map_err(|error| ConversationError::Store(error.to_string()))?;
+
+    for file_id in attachment_ids {
+        crate::files::link_file_to_message(pool, *file_id, id).await?;
+    }
 
     Ok(DirectMessageRecord {
         id,
@@ -219,6 +240,7 @@ pub async fn send_direct_message(
         sender_user_id,
         ciphertext: ciphertext.to_vec(),
         created_at_ms,
+        attachment_ids: attachment_ids.to_vec(),
     })
 }
 
@@ -240,7 +262,7 @@ pub async fn list_direct_messages(
         Some(before_ms) => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.direct_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids FROM discord.direct_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (conversation_id, before_ms, limit),
                 )
                 .await
@@ -248,7 +270,7 @@ pub async fn list_direct_messages(
         None => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.direct_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids FROM discord.direct_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (conversation_id, limit),
                 )
                 .await
@@ -260,12 +282,12 @@ pub async fn list_direct_messages(
         .into_rows_result()
         .map_err(|error| ConversationError::Store(error.to_string()))?;
     let rows = rows_result
-        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64)>()
+        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64, Option<Vec<Uuid>>)>()
         .map_err(|error| ConversationError::Store(error.to_string()))?;
 
     let mut messages = Vec::new();
     for row in rows {
-        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms) =
+        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms, attachment_ids) =
             row.map_err(|error| ConversationError::Store(error.to_string()))?;
         messages.push(DirectMessageRecord {
             id,
@@ -273,6 +295,7 @@ pub async fn list_direct_messages(
             sender_user_id,
             ciphertext,
             created_at_ms,
+            attachment_ids: attachment_ids.unwrap_or_default(),
         });
     }
     Ok(messages)

@@ -71,6 +71,11 @@ fn summary(message: &MessageRecord) -> MessageSummary {
         body: message.body.clone(),
         created_at_ms: message.created_at_ms,
         edited_at_ms: message.edited_at_ms,
+        attachment_ids: message
+            .attachment_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect(),
     }
 }
 
@@ -148,6 +153,19 @@ pub async fn send_message(
     Json(request): Json<CreateMessageRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let scylla = require_scylla(&state)?;
+    let mut attachment_ids = Vec::with_capacity(request.attachment_ids.len());
+    for raw_id in &request.attachment_ids {
+        match Uuid::parse_str(raw_id) {
+            Ok(parsed) => attachment_ids.push(parsed),
+            Err(_) => {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "validation_failed",
+                    "attachment_ids must be UUIDs",
+                ));
+            }
+        }
+    }
     let message = send_message_in_server(
         &state.pool,
         scylla,
@@ -155,6 +173,7 @@ pub async fn send_message(
         channel_id,
         user.user_id,
         &request.body,
+        &attachment_ids,
     )
     .await
     .map_err(map_message_error)?;

@@ -58,6 +58,7 @@ async fn publish_and_fetch_next_key_package_marks_it_used() {
         scylla: None,
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let (status, body) = call(

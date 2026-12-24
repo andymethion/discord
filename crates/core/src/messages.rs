@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateMessageRequest {
     pub body: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13,4 +15,6 @@ pub struct MessageSummary {
     pub body: String,
     pub created_at_ms: i64,
     pub edited_at_ms: Option<i64>,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }

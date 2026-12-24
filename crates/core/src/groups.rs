@@ -30,6 +30,8 @@ pub struct StoreGroupWelcomeRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendGroupMessageRequest {
     pub ciphertext_b64: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +41,8 @@ pub struct GroupMessageSummary {
     pub sender_user_id: String,
     pub ciphertext_b64: String,
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

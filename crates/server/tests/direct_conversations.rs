@@ -74,6 +74,7 @@ async fn direct_conversation_welcome_round_trip() {
         scylla: None,
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let (alice_token, alice_id) = register(state.clone(), "amy@example.com", "amy").await;

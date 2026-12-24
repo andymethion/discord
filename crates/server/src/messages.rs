@@ -33,6 +33,7 @@ pub struct MessageRecord {
     pub created_at_ms: i64,
     pub edited_at_ms: Option<i64>,
     pub deleted_at_ms: Option<i64>,
+    pub attachment_ids: Vec<Uuid>,
 }
 
 pub fn validate_message_body(body: &str) -> Result<String, MessageError> {
@@ -53,10 +54,43 @@ pub async fn send_message(
     author_id: Uuid,
     body: &str,
 ) -> Result<MessageRecord, MessageError> {
+    send_message_with_attachments(pool, scylla, channel_id, author_id, body, &[]).await
+}
+
+pub async fn send_message_with_attachments(
+    pool: &PgPool,
+    scylla: &Session,
+    channel_id: Uuid,
+    author_id: Uuid,
+    body: &str,
+    attachment_ids: &[Uuid],
+) -> Result<MessageRecord, MessageError> {
     let body = validate_message_body(body)?;
 
     require_channel_member(pool, channel_id, author_id).await?;
-    insert_message_record(scylla, channel_id, author_id, body).await
+
+    for file_id in attachment_ids {
+        let file = crate::files::get_file(pool, *file_id).await?;
+        let valid = file.as_ref().is_some_and(|file| {
+            file.uploader_id == author_id
+                && file.context_kind == "channel"
+                && file.context_id == channel_id
+        });
+        if !valid {
+            return Err(MessageError::Validation {
+                field: "attachment_ids",
+                message: "each attachment must be a file uploaded to this channel by the author"
+                    .to_string(),
+            });
+        }
+    }
+
+    let record =
+        insert_message_record(scylla, channel_id, author_id, body, attachment_ids.to_vec()).await?;
+    for file_id in attachment_ids {
+        crate::files::link_file_to_message(pool, *file_id, record.id).await?;
+    }
+    Ok(record)
 }
 
 pub async fn send_message_in_server(
@@ -66,13 +100,13 @@ pub async fn send_message_in_server(
     channel_id: Uuid,
     author_id: Uuid,
     body: &str,
+    attachment_ids: &[Uuid],
 ) -> Result<MessageRecord, MessageError> {
-    let body = validate_message_body(body)?;
     let owner_server_id = require_channel_member(pool, channel_id, author_id).await?;
     if owner_server_id != server_id {
         return Err(MessageError::ChannelNotFound);
     }
-    insert_message_record(scylla, channel_id, author_id, body).await
+    send_message_with_attachments(pool, scylla, channel_id, author_id, body, attachment_ids).await
 }
 
 async fn insert_message_record(
@@ -80,6 +114,7 @@ async fn insert_message_record(
     channel_id: Uuid,
     author_id: Uuid,
     body: String,
+    attachment_ids: Vec<Uuid>,
 ) -> Result<MessageRecord, MessageError> {
     let created_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -92,8 +127,15 @@ async fn insert_message_record(
 
     scylla
         .query_unpaged(
-            "INSERT INTO discord.messages (channel_id, created_at_ms, id, author_id, body) VALUES (?, ?, ?, ?, ?)",
-            (channel_id, created_at_ms, id, author_id, body.clone()),
+            "INSERT INTO discord.messages (channel_id, created_at_ms, id, author_id, body, attachment_ids) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                channel_id,
+                created_at_ms,
+                id,
+                author_id,
+                body.clone(),
+                attachment_ids.clone(),
+            ),
         )
         .await
         .map_err(|error| MessageError::Store(error.to_string()))?;
@@ -106,6 +148,7 @@ async fn insert_message_record(
         created_at_ms,
         edited_at_ms: None,
         deleted_at_ms: None,
+        attachment_ids,
     })
 }
 
@@ -158,7 +201,7 @@ pub async fn list_messages(
         Some(before_ms) => {
             scylla
                 .query_unpaged(
-                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms FROM discord.messages WHERE channel_id = ? AND created_at_ms < ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
+                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids FROM discord.messages WHERE channel_id = ? AND created_at_ms < ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
                     (channel_id, before_ms, limit),
                 )
                 .await
@@ -166,7 +209,7 @@ pub async fn list_messages(
         None => {
             scylla
                 .query_unpaged(
-                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms FROM discord.messages WHERE channel_id = ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
+                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids FROM discord.messages WHERE channel_id = ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
                     (channel_id, limit),
                 )
                 .await
@@ -178,13 +221,30 @@ pub async fn list_messages(
         .into_rows_result()
         .map_err(|error| MessageError::Store(error.to_string()))?;
     let rows = rows_result
-        .rows::<(Uuid, Uuid, Uuid, String, i64, Option<i64>, Option<i64>)>()
+        .rows::<(
+            Uuid,
+            Uuid,
+            Uuid,
+            String,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            Option<Vec<Uuid>>,
+        )>()
         .map_err(|error| MessageError::Store(error.to_string()))?;
 
     let mut messages = Vec::new();
     for row in rows {
-        let (id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms) =
-            row.map_err(|error| MessageError::Store(error.to_string()))?;
+        let (
+            id,
+            channel_id,
+            author_id,
+            body,
+            created_at_ms,
+            edited_at_ms,
+            deleted_at_ms,
+            attachment_ids,
+        ) = row.map_err(|error| MessageError::Store(error.to_string()))?;
         messages.push(MessageRecord {
             id,
             channel_id,
@@ -193,6 +253,7 @@ pub async fn list_messages(
             created_at_ms,
             edited_at_ms,
             deleted_at_ms,
+            attachment_ids: attachment_ids.unwrap_or_default(),
         });
     }
     Ok(messages)
@@ -265,7 +326,7 @@ async fn edit_message_record(
 ) -> Result<MessageRecord, MessageError> {
     let rows_result = scylla
         .query_unpaged(
-            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
+            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
             (channel_id, message_id),
         )
         .await
@@ -273,14 +334,31 @@ async fn edit_message_record(
         .into_rows_result()
         .map_err(|error| MessageError::Store(error.to_string()))?;
     let existing = rows_result
-        .rows::<(Uuid, Uuid, Uuid, String, i64, Option<i64>, Option<i64>)>()
+        .rows::<(
+            Uuid,
+            Uuid,
+            Uuid,
+            String,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            Option<Vec<Uuid>>,
+        )>()
         .map_err(|error| MessageError::Store(error.to_string()))?
         .next()
         .transpose()
         .map_err(|error| MessageError::Store(error.to_string()))?;
 
-    let Some((id, channel_id, author_id, _old_body, created_at_ms, _edited, deleted_at_ms)) =
-        existing
+    let Some((
+        id,
+        channel_id,
+        author_id,
+        _old_body,
+        created_at_ms,
+        _edited,
+        deleted_at_ms,
+        attachment_ids,
+    )) = existing
     else {
         return Err(MessageError::MessageNotFound);
     };
@@ -315,6 +393,7 @@ async fn edit_message_record(
         created_at_ms,
         edited_at_ms: Some(edited_at_ms),
         deleted_at_ms: None,
+        attachment_ids: attachment_ids.unwrap_or_default(),
     })
 }
 
@@ -352,7 +431,7 @@ async fn delete_message_record(
 ) -> Result<MessageRecord, MessageError> {
     let rows_result = scylla
         .query_unpaged(
-            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
+            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
             (channel_id, message_id),
         )
         .await
@@ -360,14 +439,31 @@ async fn delete_message_record(
         .into_rows_result()
         .map_err(|error| MessageError::Store(error.to_string()))?;
     let existing = rows_result
-        .rows::<(Uuid, Uuid, Uuid, String, i64, Option<i64>, Option<i64>)>()
+        .rows::<(
+            Uuid,
+            Uuid,
+            Uuid,
+            String,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            Option<Vec<Uuid>>,
+        )>()
         .map_err(|error| MessageError::Store(error.to_string()))?
         .next()
         .transpose()
         .map_err(|error| MessageError::Store(error.to_string()))?;
 
-    let Some((id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms)) =
-        existing
+    let Some((
+        id,
+        channel_id,
+        author_id,
+        body,
+        created_at_ms,
+        edited_at_ms,
+        deleted_at_ms,
+        attachment_ids,
+    )) = existing
     else {
         return Err(MessageError::MessageNotFound);
     };
@@ -402,6 +498,7 @@ async fn delete_message_record(
         created_at_ms,
         edited_at_ms,
         deleted_at_ms: Some(deleted_at_ms),
+        attachment_ids: attachment_ids.unwrap_or_default(),
     })
 }
 

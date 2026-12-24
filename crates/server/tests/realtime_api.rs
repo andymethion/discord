@@ -80,6 +80,7 @@ async fn websocket_receives_published_message_and_typing_events() {
         scylla: Some(Arc::new(scylla)),
         events_tx,
         valkey: Some(valkey_connection),
+        s3: None,
     };
 
     let (status, body) = call(

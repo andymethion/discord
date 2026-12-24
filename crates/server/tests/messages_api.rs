@@ -64,6 +64,7 @@ async fn send_and_list_messages_over_http() {
         scylla: Some(std::sync::Arc::new(scylla)),
         events_tx: tokio::sync::broadcast::channel(64).0,
         valkey: None,
+        s3: None,
     };
 
     let (status, body) = call(

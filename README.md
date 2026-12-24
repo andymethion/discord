@@ -21,6 +21,18 @@ podman compose up -d
 
 Host ports used on your machine: Postgres `5432`, Valkey `6379`, ScyllaDB `9042`, Garage `3900` (S3) and `3903` (admin). The Compose file reads service settings from `.env` when present.
 
+On first use of a fresh Garage volume, provision the single node, the attachments bucket, and a dedicated access key, then put the key id and secret in `.env` (`S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`):
+
+```sh
+podman compose up -d garage
+NODE_ID=$(podman exec discord_garage_1 /garage -c /etc/garage.toml node id | head -1)
+podman exec discord_garage_1 /garage -c /etc/garage.toml layout assign -z dc1 -c 1G "$NODE_ID"
+podman exec discord_garage_1 /garage -c /etc/garage.toml layout apply --version 1
+podman exec discord_garage_1 /garage -c /etc/garage.toml bucket create attachments
+podman exec discord_garage_1 /garage -c /etc/garage.toml key create discord-local
+podman exec discord_garage_1 /garage -c /etc/garage.toml bucket allow attachments --key <key-id> --read --write
+```
+
 In one terminal, start the server and check its health endpoint:
 
 ```sh
