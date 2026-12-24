@@ -2,6 +2,9 @@
 
 An open-source, self-hosted alternative to Discord designed for communities that value privacy, performance, and full data ownership.
 
+For a complete from-scratch installation (services, Garage provisioning,
+server, client, backup/restore), follow the [installation guide](docs/INSTALL.md).
+
 ## Local development
 
 Prerequisites: Rust, Podman, and a Compose provider (`podman compose` or `podman-compose`). On Linux, the GPUI client also needs its system libraries; on Fedora:
