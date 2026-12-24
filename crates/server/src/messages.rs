@@ -115,6 +115,16 @@ pub async fn send_message_with_attachments(
     for file_id in attachment_ids {
         crate::files::link_file_to_message(pool, *file_id, record.id).await?;
     }
+    crate::search_index::index_message(
+        pool,
+        record.id,
+        channel_id,
+        server_id,
+        author_id,
+        &record.body,
+        record.created_at_ms,
+    )
+    .await?;
     Ok(record)
 }
 
@@ -382,7 +392,7 @@ pub async fn edit_message(
 ) -> Result<MessageRecord, MessageError> {
     let body = validate_message_body(new_body)?;
     require_channel_member(pool, channel_id, actor_id).await?;
-    edit_message_record(scylla, channel_id, message_id, actor_id, body).await
+    edit_message_record(pool, scylla, channel_id, message_id, actor_id, body).await
 }
 
 pub async fn edit_message_in_server(
@@ -399,10 +409,11 @@ pub async fn edit_message_in_server(
     if owner_server_id != server_id {
         return Err(MessageError::ChannelNotFound);
     }
-    edit_message_record(scylla, channel_id, message_id, actor_id, body).await
+    edit_message_record(pool, scylla, channel_id, message_id, actor_id, body).await
 }
 
 async fn edit_message_record(
+    pool: &PgPool,
     scylla: &Session,
     channel_id: Uuid,
     message_id: Uuid,
@@ -472,6 +483,8 @@ async fn edit_message_record(
         .await
         .map_err(|error| MessageError::Store(error.to_string()))?;
 
+    crate::search_index::update_indexed_message(pool, id, &body).await?;
+
     Ok(MessageRecord {
         id,
         channel_id,
@@ -493,7 +506,7 @@ pub async fn delete_message(
     actor_id: Uuid,
 ) -> Result<MessageRecord, MessageError> {
     require_channel_member(pool, channel_id, actor_id).await?;
-    delete_message_record(scylla, channel_id, message_id, actor_id).await
+    delete_message_record(pool, scylla, channel_id, message_id, actor_id).await
 }
 
 pub async fn delete_message_in_server(
@@ -508,10 +521,11 @@ pub async fn delete_message_in_server(
     if owner_server_id != server_id {
         return Err(MessageError::ChannelNotFound);
     }
-    delete_message_record(scylla, channel_id, message_id, actor_id).await
+    delete_message_record(pool, scylla, channel_id, message_id, actor_id).await
 }
 
 async fn delete_message_record(
+    pool: &PgPool,
     scylla: &Session,
     channel_id: Uuid,
     message_id: Uuid,
@@ -579,6 +593,8 @@ async fn delete_message_record(
         )
         .await
         .map_err(|error| MessageError::Store(error.to_string()))?;
+
+    crate::search_index::remove_indexed_message(pool, id).await?;
 
     Ok(MessageRecord {
         id,

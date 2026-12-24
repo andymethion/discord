@@ -8,5 +8,6 @@ pub mod messages;
 pub mod reactions;
 pub mod read_positions;
 pub mod realtime;
+pub mod search;
 pub mod servers;
 pub mod validation;

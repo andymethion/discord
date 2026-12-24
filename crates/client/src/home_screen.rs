@@ -38,6 +38,8 @@ pub struct HomeScreen {
     forum_channel: bool,
     forum_tag_input: Entity<TextInput>,
     forum_topics: Vec<discord_core::servers::ForumTopicSummary>,
+    server_search_input: Entity<TextInput>,
+    message_search_results: Vec<discord_core::search::SearchHitSummary>,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
@@ -122,6 +124,8 @@ impl HomeScreen {
             forum_channel: false,
             forum_tag_input: cx.new(|cx| TextInput::new(cx, "Tag name")),
             forum_topics: Vec::new(),
+            server_search_input: cx.new(|cx| TextInput::new(cx, "Search messages")),
+            message_search_results: Vec::new(),
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
@@ -961,6 +965,126 @@ impl HomeScreen {
                 self.forum_topics = topics;
             }
         }
+    }
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .server_search_input
+            .read_with(cx, |input, _| input.content().to_string());
+        if query.trim().is_empty() {
+            self.message_search_results.clear();
+            cx.notify();
+            return;
+        }
+        let local_hits = |entries: &std::collections::HashMap<String, String>,
+                          channel_id: &str,
+                          author: &str| {
+            crate::local_search::search_texts(
+                &entries
+                    .iter()
+                    .map(|(id, text)| (id.clone(), text.clone()))
+                    .collect::<Vec<_>>(),
+                &query,
+            )
+            .into_iter()
+            .map(|message_id| discord_core::search::SearchHitSummary {
+                body: entries.get(&message_id).cloned().unwrap_or_default(),
+                message_id,
+                channel_id: channel_id.to_string(),
+                author_id: author.to_string(),
+                created_at_ms: 0,
+            })
+            .collect::<Vec<_>>()
+        };
+        self.message_search_results = match self.mode {
+            HomeMode::Direct => local_hits(
+                &self.direct_plaintext,
+                self.selected_conversation_id.as_deref().unwrap_or_default(),
+                "",
+            ),
+            HomeMode::Groups => local_hits(
+                &self.group_plaintext,
+                self.selected_group_id.as_deref().unwrap_or_default(),
+                "",
+            ),
+            HomeMode::Servers => {
+                if self.selected_server_encrypted() {
+                    local_hits(
+                        &self.encrypted_plaintext,
+                        self.selected_channel_id.as_deref().unwrap_or_default(),
+                        "",
+                    )
+                } else if let Some(server_id) = self.selected_server_id.clone() {
+                    match auth_api::search_server(
+                        &self.server_url,
+                        &self.access_token,
+                        &server_id,
+                        query.trim(),
+                        50,
+                    ) {
+                        Ok(hits) => hits,
+                        Err(error) => {
+                            self.status = error;
+                            Vec::new()
+                        }
+                    }
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        self.status = format!("{} search result(s)", self.message_search_results.len());
+        cx.notify();
+    }
+
+    fn search_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().child(self.server_search_input.clone()))
+            .child(
+                div()
+                    .id("run-search")
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0x5865f2))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
+                    .child("Search"),
+            )
+    }
+
+    fn search_results_list(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut list = div().flex().flex_col().gap_1().px_4();
+        for hit in &self.message_search_results {
+            let channel_id = hit.channel_id.clone();
+            let body = hit.body.clone();
+            list = list.child(
+                div()
+                    .id(format!("search-hit-{}", hit.message_id))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff11))
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        if screen.mode == HomeMode::Servers
+                            && screen.selected_channel_id.as_deref() != Some(channel_id.as_str())
+                        {
+                            screen.select_channel(channel_id.clone(), cx);
+                        }
+                        screen.status = body.clone();
+                        cx.notify();
+                    }))
+                    .child(hit.body.clone()),
+            );
+        }
+        list
     }
 
     fn create_forum_tag(&mut self, cx: &mut Context<Self>) {
@@ -3231,6 +3355,22 @@ impl Render for HomeScreen {
                         .child("New thread in selected channel"),
                 );
             channel_column = channel_column
+                .child(labelled_field(
+                    "Search messages",
+                    self.server_search_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("run-server-search")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0x5865f2))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
+                        .child("Search"),
+                )
+                .child(self.search_results_list(cx))
                 .child(labelled_field("Tag name", self.forum_tag_input.clone()))
                 .child(
                     div()
@@ -3699,6 +3839,8 @@ impl Render for HomeScreen {
                         .h_full()
                         .into_any_element()
                     }))
+                    .child(self.search_row(cx))
+                    .child(self.search_results_list(cx))
                     .child(
                         div()
                             .w_full()
@@ -3831,6 +3973,8 @@ impl Render for HomeScreen {
                         .h_full()
                         .into_any_element()
                     }))
+                    .child(self.search_row(cx))
+                    .child(self.search_results_list(cx))
                     .child(
                         div()
                             .w_full()
