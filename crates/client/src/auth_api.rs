@@ -478,6 +478,53 @@ pub fn list_direct_conversations(
     )
 }
 
+pub fn fetch_next_key_package(
+    base_url: &str,
+    access_token: &str,
+    device_id: &str,
+) -> Result<discord_core::auth::KeyPackageResponse, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/devices/{device_id}/key-packages/next"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn store_commit(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    commit_bytes: &[u8],
+) -> Result<discord_core::conversations::CommitSummary, String> {
+    let request = discord_core::conversations::StoreCommitRequest {
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/commits"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_commits(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+) -> Result<Vec<discord_core::conversations::CommitSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/conversations/direct/{conversation_id}/commits"),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,

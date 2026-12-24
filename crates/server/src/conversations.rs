@@ -278,6 +278,61 @@ pub async fn list_direct_messages(
     Ok(messages)
 }
 
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct CommitRecord {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub commit_bytes: Vec<u8>,
+}
+
+pub async fn store_commit(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    sender_user_id: Uuid,
+    commit_bytes: &[u8],
+) -> Result<CommitRecord, ConversationError> {
+    let (user_a_id, user_b_id) = conversation_pair(pool, conversation_id).await?;
+    if sender_user_id != user_a_id && sender_user_id != user_b_id {
+        return Err(ConversationError::Forbidden);
+    }
+    if commit_bytes.is_empty() {
+        return Err(ConversationError::Validation {
+            field: "commit_b64",
+            message: "must not be empty".to_string(),
+        });
+    }
+
+    let record = sqlx::query_as::<_, CommitRecord>(
+        "INSERT INTO direct_commits (conversation_id, sender_user_id, commit_bytes) VALUES ($1, $2, $3) RETURNING id, conversation_id, sender_user_id, commit_bytes",
+    )
+    .bind(conversation_id)
+    .bind(sender_user_id)
+    .bind(commit_bytes)
+    .fetch_one(pool)
+    .await?;
+    Ok(record)
+}
+
+pub async fn list_commits(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    actor_user_id: Uuid,
+) -> Result<Vec<CommitRecord>, ConversationError> {
+    let (user_a_id, user_b_id) = conversation_pair(pool, conversation_id).await?;
+    if actor_user_id != user_a_id && actor_user_id != user_b_id {
+        return Err(ConversationError::Forbidden);
+    }
+
+    let rows = sqlx::query_as::<_, CommitRecord>(
+        "SELECT id, conversation_id, sender_user_id, commit_bytes FROM direct_commits WHERE conversation_id = $1 ORDER BY created_at, id",
+    )
+    .bind(conversation_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 pub async fn mark_welcome_consumed(
     pool: &PgPool,
     welcome_id: Uuid,

@@ -50,6 +50,19 @@ pub struct DirectConversationListItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoreCommitRequest {
+    pub commit_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommitSummary {
+    pub id: String,
+    pub conversation_id: String,
+    pub sender_user_id: String,
+    pub commit_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingWelcomeSummary {
     pub id: String,
     pub conversation_id: String,

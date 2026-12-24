@@ -21,6 +21,7 @@ pub struct HomeScreen {
     server_url: String,
     access_token: String,
     current_user_id: String,
+    current_device_id: String,
     servers: Vec<ServerSummary>,
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
@@ -64,11 +65,13 @@ impl HomeScreen {
         server_url: String,
         access_token: String,
         current_user_id: String,
+        current_device_id: String,
     ) -> Self {
         let mut screen = Self {
             server_url,
             access_token,
             current_user_id,
+            current_device_id,
             servers: Vec::new(),
             selected_server_id: None,
             channels: Vec::new(),
@@ -781,6 +784,19 @@ impl HomeScreen {
             if let Ok(provider) =
                 crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
             {
+                if let Ok(commits) =
+                    auth_api::list_commits(&self.server_url, &self.access_token, &conversation_id)
+                {
+                    for commit in &commits {
+                        if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                            let _ = crate::mls_session::apply_commit(
+                                &provider,
+                                &group_id,
+                                &commit_bytes,
+                            );
+                        }
+                    }
+                }
                 for summary in &summaries {
                     let text = STANDARD
                         .decode(&summary.ciphertext_b64)
@@ -863,6 +879,116 @@ impl HomeScreen {
             }
             Err(error) => self.status = error,
         }
+        cx.notify();
+    }
+
+    fn add_another_device(&mut self, cx: &mut Context<Self>) {
+        let (Some(conversation_id), Some(group_id)) = (
+            self.selected_conversation_id.clone(),
+            self.direct_group_id.clone(),
+        ) else {
+            self.status = "select a direct conversation first".to_string();
+            cx.notify();
+            return;
+        };
+
+        let devices = match auth_api::list_devices(&self.server_url, &self.access_token) {
+            Ok(devices) => devices,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let Some(other_device) = devices
+            .iter()
+            .find(|device| device.id != self.current_device_id && !device.revoked)
+        else {
+            self.status = "no other device is registered for this account".to_string();
+            cx.notify();
+            return;
+        };
+
+        let key_package = match auth_api::fetch_next_key_package(
+            &self.server_url,
+            &self.access_token,
+            &other_device.id,
+        ) {
+            Ok(response) => match STANDARD.decode(&response.key_package_b64) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.status = format!("invalid key package from server: {error}");
+                    cx.notify();
+                    return;
+                }
+            },
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        let Some(keys) = self.device_keys_or_status() else {
+            cx.notify();
+            return;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let (_credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let (welcome_bytes, commit_bytes) = match crate::mls_session::add_device_to_group(
+            &provider,
+            &group_id,
+            &signer,
+            &key_package,
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        if let Err(error) = auth_api::store_welcome(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+            &self.current_user_id,
+            &welcome_bytes,
+            &commit_bytes,
+        ) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        if let Err(error) = auth_api::store_commit(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+            &commit_bytes,
+        ) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+
+        self.status = "Second device invited - join it from the other device".to_string();
         cx.notify();
     }
 
@@ -1311,6 +1437,20 @@ impl Render for HomeScreen {
                         "Join pending conversation ({})",
                         self.pending_welcome_count
                     )),
+            );
+        }
+
+        if self.selected_conversation_id.is_some() {
+            direct_left = direct_left.child(
+                div()
+                    .id("add-another-device")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.add_another_device(cx)))
+                    .child("Add another device"),
             );
         }
 

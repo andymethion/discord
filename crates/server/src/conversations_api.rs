@@ -261,6 +261,54 @@ pub async fn list_direct_conversations_handler(
     ))
 }
 
+pub async fn store_commit_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<discord_core::conversations::StoreCommitRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let commit_bytes = decode_b64(&request.commit_b64, "commit_b64")?;
+    let record = crate::conversations::store_commit(
+        &state.pool,
+        conversation_id,
+        user.user_id,
+        &commit_bytes,
+    )
+    .await
+    .map_err(map_conversation_error)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(discord_core::conversations::CommitSummary {
+            id: record.id.to_string(),
+            conversation_id: record.conversation_id.to_string(),
+            sender_user_id: record.sender_user_id.to_string(),
+            commit_b64: STANDARD.encode(&record.commit_bytes),
+        }),
+    ))
+}
+
+pub async fn list_commits_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::conversations::CommitSummary>>> {
+    let commits = crate::conversations::list_commits(&state.pool, conversation_id, user.user_id)
+        .await
+        .map_err(map_conversation_error)?;
+    Ok(Json(
+        commits
+            .into_iter()
+            .map(|commit| discord_core::conversations::CommitSummary {
+                id: commit.id.to_string(),
+                conversation_id: commit.conversation_id.to_string(),
+                sender_user_id: commit.sender_user_id.to_string(),
+                commit_b64: STANDARD.encode(&commit.commit_bytes),
+            })
+            .collect(),
+    ))
+}
+
 pub async fn mark_welcome_consumed_handler(
     State(state): State<AppState>,
     user: AuthUser,

@@ -201,5 +201,28 @@ async fn direct_conversation_welcome_round_trip() {
     );
     assert_eq!(conversations[0]["peer_username"], "ben");
 
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/commits"),
+        Some(&alice_token),
+        json!({"commit_b64":"Y29tbWl0LWJ5dGVz"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["commit_b64"], "Y29tbWl0LWJ5dGVz");
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/conversations/direct/{conversation_id}/commits"),
+        Some(&bob_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    assert_eq!(body[0]["commit_b64"], "Y29tbWl0LWJ5dGVz");
+
     let _ = alice_id;
 }
