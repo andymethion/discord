@@ -18,7 +18,7 @@ fn main() {
     application().run(|cx: &mut App| {
         let base_url = server_url();
         let initial_status = check_server(&base_url);
-        let bounds = Bounds::centered(None, size(px(500.0), px(600.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

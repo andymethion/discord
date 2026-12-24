@@ -27,6 +27,7 @@ pub struct AuthScreen {
     recovery_phrase: Option<String>,
     devices: Vec<discord_core::auth::DeviceSummary>,
     show_devices: bool,
+    home: Option<Entity<crate::home_screen::HomeScreen>>,
     user: Option<UserSummary>,
     session: Option<StoredSession>,
     store: Box<dyn SessionStore>,
@@ -48,6 +49,7 @@ impl AuthScreen {
             recovery_phrase: None,
             devices: Vec::new(),
             show_devices: false,
+            home: None,
             user: None,
             session: None,
             store: default_store(),
@@ -308,6 +310,7 @@ impl AuthScreen {
         self.recovery_phrase = None;
         self.devices.clear();
         self.show_devices = false;
+        self.home = None;
         self.status = "Signed out".to_string();
         cx.notify();
     }
@@ -461,6 +464,19 @@ impl Render for AuthScreen {
                     signed_in = signed_in.child(row);
                 }
             }
+
+            if self.home.is_none() {
+                if let Some(session) = self.session.clone() {
+                    let server_url = self.server_url.clone();
+                    self.home = Some(cx.new(|cx| {
+                        crate::home_screen::HomeScreen::new(cx, server_url, session.access_token)
+                    }));
+                }
+            }
+            if let Some(home) = self.home.clone() {
+                signed_in = signed_in.child(home);
+            }
+
             if self.device_keys_missing {
                 return signed_in
                     .child(
