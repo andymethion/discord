@@ -437,3 +437,130 @@ async fn encrypted_channel_messages_exchange_and_reject_outsiders() {
 
     let _ = outsider.id;
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn new_member_receives_no_encrypted_history_from_before_joining() {
+    use discord_server::db::scylla::{connect_session, run_scylla_schema};
+    use std::sync::Arc;
+
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&scylla).await.unwrap();
+
+    let state = AppState {
+        pool: pool.clone(),
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+    };
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "tara@example.com".to_string(),
+            username: "tara".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let member = register_user(
+        &pool,
+        NewUser {
+            email: "umar@example.com".to_string(),
+            username: "umar".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let login = |email: &'static str| {
+        let state = state.clone();
+        async move {
+            let (status, body) = call(
+                state,
+                "POST",
+                "/auth/login",
+                None,
+                json!({"email": email, "password":"super-secret-password"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            body["access_token"].as_str().unwrap().to_string()
+        }
+    };
+    let owner_token = login("tara@example.com").await;
+    let member_token = login("umar@example.com").await;
+
+    let server = create_server(
+        &pool,
+        owner.id,
+        "Tara's community",
+        EncryptionMode::Encrypted,
+    )
+    .await
+    .unwrap();
+    let channel = create_channel(&pool, server.id, owner.id, "general")
+        .await
+        .unwrap();
+    let uri = format!(
+        "/servers/{}/channels/{}/encrypted-messages",
+        server.id, channel.id
+    );
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &uri,
+        Some(&owner_token),
+        json!({"ciphertext_b64":"YmVmb3JlLWpvaW4="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    // The member only joins the server after the first message was sent.
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(server.id)
+        .bind(member.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &uri,
+        Some(&owner_token),
+        json!({"ciphertext_b64":"YWZ0ZXItam9pbg=="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // The new member sees only the message sent after they joined.
+    let (status, body) = call(state.clone(), "GET", &uri, Some(&member_token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = body.as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["ciphertext_b64"], "YWZ0ZXItam9pbg==");
+
+    // The owner still sees the full history.
+    let (status, body) = call(state.clone(), "GET", &uri, Some(&owner_token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 2);
+}

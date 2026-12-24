@@ -626,20 +626,30 @@ pub async fn list_encrypted_channel_messages(
     require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
     let limit = limit.clamp(1, 100) as i32;
 
+    // Members of an encrypted server never receive ciphertexts from before
+    // they joined: the joined_at column bounds the visible history.
+    let joined_at_ms: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch from joined_at) * 1000)::bigint FROM server_members WHERE server_id = $1 AND user_id = $2",
+    )
+    .bind(server_id)
+    .bind(actor_user_id)
+    .fetch_one(pool)
+    .await?;
+
     let result = match before_ms {
         Some(before_ms) => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
-                    (channel_id, before_ms, limit),
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, joined_at_ms, before_ms, limit),
                 )
                 .await
         }
         None => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
-                    (channel_id, limit),
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, joined_at_ms, limit),
                 )
                 .await
         }
