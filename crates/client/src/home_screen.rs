@@ -557,6 +557,12 @@ impl HomeScreen {
         self.refresh_unread_counters();
     }
 
+    fn notify_for_event(&self, context_kind: &str, author_id: Option<&str>, preview: &str) {
+        if crate::client_notifications::should_notify(author_id, &self.current_user_id) {
+            crate::client_notifications::show_notification(context_kind, preview);
+        }
+    }
+
     fn apply_realtime_event(&mut self, event: discord_core::realtime::RealtimeEvent) {
         match event.event_type.as_str() {
             "direct_message.created" => {
@@ -564,6 +570,12 @@ impl HomeScreen {
                     self.load_direct_messages();
                 } else {
                     self.refresh_unread_counters();
+                    let author = event.author_id.clone();
+                    self.notify_for_event(
+                        "direct",
+                        author.as_deref(),
+                        "You received an encrypted message",
+                    );
                 }
                 return;
             }
@@ -574,6 +586,12 @@ impl HomeScreen {
                     self.load_encrypted_channel_messages();
                 } else {
                     self.refresh_unread_counters();
+                    let author = event.author_id.clone();
+                    self.notify_for_event(
+                        "group",
+                        author.as_deref(),
+                        "You received an encrypted message",
+                    );
                 }
                 return;
             }
@@ -584,6 +602,12 @@ impl HomeScreen {
                     self.load_group_messages();
                 } else {
                     self.refresh_unread_counters();
+                    let author = event.author_id.clone();
+                    self.notify_for_event(
+                        "group",
+                        author.as_deref(),
+                        "You received an encrypted message",
+                    );
                 }
                 return;
             }
@@ -604,6 +628,13 @@ impl HomeScreen {
         if self.selected_channel_id.as_deref() != Some(event.channel_id.as_str()) {
             if event.event_type == "message.created" {
                 self.refresh_unread_counters();
+                let author = event.author_id.clone();
+                let preview = event
+                    .message
+                    .as_ref()
+                    .map(|message| message.body.clone())
+                    .unwrap_or_default();
+                self.notify_for_event("channel", author.as_deref(), &preview);
             }
             return;
         }
