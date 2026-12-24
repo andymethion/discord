@@ -1,4 +1,5 @@
 pub mod config;
+pub mod db;
 
 use axum::{routing::get, Json, Router};
 use discord_core::health::HealthResponse;
