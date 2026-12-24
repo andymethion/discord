@@ -9,6 +9,7 @@ pub mod groups;
 pub mod groups_api;
 pub mod messages;
 pub mod messages_api;
+pub mod read_positions;
 pub mod realtime;
 pub mod servers;
 pub mod servers_api;
