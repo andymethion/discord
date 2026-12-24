@@ -1456,6 +1456,7 @@ dependencies = [
  "discord-core",
  "dotenvy",
  "ed25519-dalek",
+ "futures-util",
  "getrandom 0.4.4",
  "gpui",
  "gpui_platform",
@@ -1463,6 +1464,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
  "x25519-dalek",
 ]
 

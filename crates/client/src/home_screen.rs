@@ -24,6 +24,8 @@ pub struct HomeScreen {
     new_channel_name: Entity<TextInput>,
     composer_input: Entity<TextInput>,
     invite_code: Option<String>,
+    realtime_key: Option<String>,
+    realtime_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     status: String,
 }
 
@@ -46,6 +48,8 @@ impl HomeScreen {
             new_channel_name: cx.new(|cx| TextInput::new(cx, "Channel name")),
             composer_input: cx.new(|cx| TextInput::new(cx, "Message")),
             invite_code: None,
+            realtime_key: None,
+            realtime_stop: None,
             status: "Loading servers...".to_string(),
         };
         screen.refresh_servers();
@@ -98,6 +102,7 @@ impl HomeScreen {
         self.selected_server_id = Some(server_id);
         self.selected_channel_id = None;
         self.messages.clear();
+        self.stop_realtime();
         self.channels.clear();
         self.load_channels();
         cx.notify();
@@ -106,7 +111,91 @@ impl HomeScreen {
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
         self.selected_channel_id = Some(channel_id);
         self.load_messages();
+        self.start_realtime_listener(cx);
         cx.notify();
+    }
+
+    pub fn stop_realtime(&mut self) {
+        if let Some(stop) = &self.realtime_stop {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.realtime_stop = None;
+        self.realtime_key = None;
+    }
+
+    fn start_realtime_listener(&mut self, cx: &mut Context<Self>) {
+        let Some(channel_id) = self.selected_channel_id.clone() else {
+            return;
+        };
+        if self.realtime_key.as_deref() == Some(channel_id.as_str()) {
+            return;
+        }
+        self.stop_realtime();
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (receiver, _handle) = crate::realtime_client::spawn_listener(
+            self.server_url.clone(),
+            self.access_token.clone(),
+            vec![channel_id.clone()],
+            stop.clone(),
+        );
+        self.realtime_stop = Some(stop);
+        self.realtime_key = Some(channel_id);
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let mut events = Vec::new();
+                while let Ok(event) = receiver.try_recv() {
+                    events.push(event);
+                }
+                if events.is_empty() {
+                    continue;
+                }
+                let updated = this.update(cx, |screen, cx| {
+                    for event in events {
+                        screen.apply_realtime_event(event);
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_realtime_event(&mut self, event: discord_core::realtime::RealtimeEvent) {
+        if self.selected_channel_id.as_deref() != Some(event.channel_id.as_str()) {
+            return;
+        }
+        match event.event_type.as_str() {
+            "message.created" => {
+                if let Some(message) = event.message {
+                    if self
+                        .messages
+                        .iter()
+                        .all(|existing| existing.id != message.id)
+                    {
+                        self.messages.insert(0, message);
+                    }
+                }
+            }
+            "typing.start" => {
+                let author: String = event
+                    .author_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(8)
+                    .collect();
+                self.status = format!("{author} is typing...");
+            }
+            _ => {}
+        }
     }
 
     fn load_messages(&mut self) {

@@ -310,6 +310,9 @@ impl AuthScreen {
         self.recovery_phrase = None;
         self.devices.clear();
         self.show_devices = false;
+        if let Some(home) = self.home.clone() {
+            home.update(cx, |home_screen, _| home_screen.stop_realtime());
+        }
         self.home = None;
         self.status = "Signed out".to_string();
         cx.notify();

@@ -9,44 +9,14 @@ use axum::{
     },
     response::Response,
 };
-use discord_core::messages::MessageSummary;
 use futures_util::{SinkExt, StreamExt};
 use redis::AsyncCommands;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashSet;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RealtimeEvent {
-    #[serde(rename = "type")]
-    pub event_type: String,
-    pub channel_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<MessageSummary>,
-}
-
-impl RealtimeEvent {
-    pub fn message_created(message: MessageSummary) -> Self {
-        Self {
-            event_type: "message.created".to_string(),
-            channel_id: message.channel_id.clone(),
-            author_id: Some(message.author_id.clone()),
-            message: Some(message),
-        }
-    }
-
-    pub fn typing_start(channel_id: &str, author_id: &str) -> Self {
-        Self {
-            event_type: "typing.start".to_string(),
-            channel_id: channel_id.to_string(),
-            author_id: Some(author_id.to_string()),
-            message: None,
-        }
-    }
-}
+pub use discord_core::realtime::RealtimeEvent;
 
 pub async fn publish_event(state: &AppState, event: RealtimeEvent) {
     if let Some(connection) = &state.valkey {
