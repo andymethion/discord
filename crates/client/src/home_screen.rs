@@ -1,11 +1,21 @@
 use crate::auth_api;
 use crate::text_input::TextInput;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use discord_core::auth::{DeviceSummary, UserSummary};
+use discord_core::conversations::{DirectConversationListItem, DirectMessageSummary};
 use discord_core::messages::MessageSummary;
 use discord_core::servers::{ChannelSummary, ServerSummary};
 use gpui::{
     div, rgba, uniform_list, AppContext, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HomeMode {
+    #[default]
+    Servers,
+    Direct,
+}
 
 pub struct HomeScreen {
     server_url: String,
@@ -27,6 +37,18 @@ pub struct HomeScreen {
     editing_message_id: Option<String>,
     edit_input: Entity<TextInput>,
     invite_code: Option<String>,
+    mode: HomeMode,
+    direct_conversations: Vec<DirectConversationListItem>,
+    selected_conversation_id: Option<String>,
+    selected_peer: Option<UserSummary>,
+    peer_devices: Vec<DeviceSummary>,
+    search_input: Entity<TextInput>,
+    search_results: Vec<UserSummary>,
+    direct_messages: Vec<DirectMessageSummary>,
+    direct_plaintext: std::collections::HashMap<String, String>,
+    direct_group_id: Option<String>,
+    dm_composer: Entity<TextInput>,
+    pending_welcome_count: usize,
     realtime_key: Option<String>,
     realtime_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     realtime_outbound: Option<tokio::sync::mpsc::Sender<String>>,
@@ -63,6 +85,18 @@ impl HomeScreen {
             editing_message_id: None,
             edit_input: cx.new(|cx| TextInput::new(cx, "Edit message")),
             invite_code: None,
+            mode: HomeMode::default(),
+            direct_conversations: Vec::new(),
+            selected_conversation_id: None,
+            selected_peer: None,
+            peer_devices: Vec::new(),
+            search_input: cx.new(|cx| TextInput::new(cx, "Username")),
+            search_results: Vec::new(),
+            direct_messages: Vec::new(),
+            direct_plaintext: std::collections::HashMap::new(),
+            direct_group_id: None,
+            dm_composer: cx.new(|cx| TextInput::new(cx, "Encrypted message")),
+            pending_welcome_count: 0,
             realtime_key: None,
             realtime_stop: None,
             realtime_outbound: None,
@@ -72,6 +106,8 @@ impl HomeScreen {
             status: "Loading servers...".to_string(),
         };
         screen.refresh_servers();
+        screen.refresh_direct_conversations();
+        screen.refresh_pending_count();
         screen
     }
 
@@ -144,10 +180,23 @@ impl HomeScreen {
     }
 
     fn start_realtime_listener(&mut self, cx: &mut Context<Self>) {
-        let Some(channel_id) = self.selected_channel_id.clone() else {
-            return;
+        let (target_id, key) = match self.mode {
+            HomeMode::Servers => match self.selected_channel_id.clone() {
+                Some(channel_id) => {
+                    let key = format!("channel:{channel_id}");
+                    (channel_id, key)
+                }
+                None => return,
+            },
+            HomeMode::Direct => match self.selected_conversation_id.clone() {
+                Some(conversation_id) => {
+                    let key = format!("direct:{conversation_id}");
+                    (conversation_id, key)
+                }
+                None => return,
+            },
         };
-        if self.realtime_key.as_deref() == Some(channel_id.as_str()) {
+        if self.realtime_key.as_deref() == Some(key.as_str()) {
             return;
         }
         self.stop_realtime();
@@ -156,12 +205,12 @@ impl HomeScreen {
         let (receiver, outbound, _handle) = crate::realtime_client::spawn_listener(
             self.server_url.clone(),
             self.access_token.clone(),
-            vec![channel_id.clone()],
+            vec![target_id],
             stop.clone(),
         );
         self.realtime_stop = Some(stop);
         self.realtime_outbound = Some(outbound);
-        self.realtime_key = Some(channel_id);
+        self.realtime_key = Some(key);
 
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -191,15 +240,20 @@ impl HomeScreen {
     }
 
     fn maybe_send_typing(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(channel_id) = self.selected_channel_id.clone() else {
-            return false;
+        let (channel_id, composer) = match self.mode {
+            HomeMode::Servers => match self.selected_channel_id.clone() {
+                Some(channel_id) => (channel_id, self.composer_input.clone()),
+                None => return false,
+            },
+            HomeMode::Direct => match self.selected_conversation_id.clone() {
+                Some(conversation_id) => (conversation_id, self.dm_composer.clone()),
+                None => return false,
+            },
         };
         let Some(outbound) = &self.realtime_outbound else {
             return false;
         };
-        let content = self
-            .composer_input
-            .read_with(cx, |input, _| input.content().to_string());
+        let content = composer.read_with(cx, |input, _| input.content().to_string());
         if content.trim().is_empty() || content == self.last_composer_snapshot {
             self.last_composer_snapshot = content;
             return false;
@@ -223,6 +277,12 @@ impl HomeScreen {
 
     fn apply_realtime_event(&mut self, event: discord_core::realtime::RealtimeEvent) {
         match event.event_type.as_str() {
+            "direct_message.created" => {
+                if self.selected_conversation_id.as_deref() == Some(event.channel_id.as_str()) {
+                    self.load_direct_messages();
+                }
+                return;
+            }
             "presence.online" => {
                 if let Some(author) = &event.author_id {
                     self.online_users.insert(author.clone());
@@ -448,6 +508,361 @@ impl HomeScreen {
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         self.editing_message_id = None;
         self.edit_input.update(cx, |input, _| input.clear());
+        cx.notify();
+    }
+
+    fn enter_direct_mode(&mut self, cx: &mut Context<Self>) {
+        self.mode = HomeMode::Direct;
+        self.stop_realtime();
+        self.refresh_direct_conversations();
+        self.refresh_pending_count();
+        cx.notify();
+    }
+
+    fn enter_servers_mode(&mut self, cx: &mut Context<Self>) {
+        self.mode = HomeMode::Servers;
+        self.stop_realtime();
+        if self.selected_channel_id.is_some() {
+            self.start_realtime_listener(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_direct_conversations(&mut self) {
+        match auth_api::list_direct_conversations(&self.server_url, &self.access_token) {
+            Ok(conversations) => self.direct_conversations = conversations,
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn refresh_pending_count(&mut self) {
+        if let Ok(pending) = auth_api::list_pending_welcomes(&self.server_url, &self.access_token) {
+            self.pending_welcome_count = pending.len();
+        }
+    }
+
+    fn search_users(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .search_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::search_users(&self.server_url, &self.access_token, &query) {
+            Ok(results) => {
+                self.status = format!("{} user(s) found", results.len());
+                self.search_results = results;
+                self.selected_peer = None;
+                self.peer_devices.clear();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn select_peer(&mut self, peer: UserSummary, cx: &mut Context<Self>) {
+        self.selected_peer = Some(peer.clone());
+        match auth_api::list_user_devices(&self.server_url, &self.access_token, &peer.id) {
+            Ok(devices) => self.peer_devices = devices,
+            Err(error) => {
+                self.peer_devices.clear();
+                self.status = error;
+            }
+        }
+        cx.notify();
+    }
+
+    fn device_keys_or_status(&mut self) -> Option<crate::device_keys::DeviceKeyPair> {
+        match crate::device_keys::DeviceKeyPair::load_from_keyring() {
+            Ok(Some(keys)) => Some(keys),
+            Ok(None) => {
+                self.status = "device keys are not available on this device".to_string();
+                None
+            }
+            Err(error) => {
+                self.status = format!("device keys unavailable: {error}");
+                None
+            }
+        }
+    }
+
+    fn start_conversation_with_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+        let Some(peer) = self.selected_peer.clone() else {
+            return;
+        };
+        let response = match auth_api::create_direct_conversation(
+            &self.server_url,
+            &self.access_token,
+            &peer.id,
+            &device_id,
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        let conversation_id = response.conversation_id.clone();
+        if let Some(key_package_b64) = &response.key_package_b64 {
+            let Some(keys) = self.device_keys_or_status() else {
+                cx.notify();
+                return;
+            };
+            let provider =
+                match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+                {
+                    Ok(provider) => provider,
+                    Err(error) => {
+                        self.status = format!("MLS storage unavailable: {error}");
+                        cx.notify();
+                        return;
+                    }
+                };
+            let (credential, signer) = match crate::mls_keys::credential_and_signer(
+                &provider,
+                &self.current_user_id,
+                &keys,
+            ) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+            let peer_key_package = match STANDARD.decode(key_package_b64) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.status = format!("invalid key package from server: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+            let (group_id, welcome_bytes, commit_bytes) = match crate::mls_session::establish_direct(
+                &provider,
+                &credential,
+                &signer,
+                &peer_key_package,
+            ) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+            if let Err(error) = auth_api::store_welcome(
+                &self.server_url,
+                &self.access_token,
+                &conversation_id,
+                &peer.id,
+                &welcome_bytes,
+                &commit_bytes,
+            ) {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+            let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+            map.insert(conversation_id.clone(), group_id.clone());
+            let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+            self.direct_group_id = Some(group_id);
+        } else {
+            self.direct_group_id =
+                crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
+                    .get(&conversation_id)
+                    .cloned();
+        }
+
+        self.selected_conversation_id = Some(conversation_id);
+        self.refresh_direct_conversations();
+        self.load_direct_messages();
+        self.start_realtime_listener(cx);
+        self.status = "Direct conversation started".to_string();
+        cx.notify();
+    }
+
+    fn join_pending_welcome(&mut self, cx: &mut Context<Self>) {
+        let pending = match auth_api::list_pending_welcomes(&self.server_url, &self.access_token) {
+            Ok(pending) => pending,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let Some(welcome) = pending.into_iter().next() else {
+            self.pending_welcome_count = 0;
+            self.status = "No pending conversation to join".to_string();
+            cx.notify();
+            return;
+        };
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let welcome_bytes = match STANDARD.decode(&welcome.welcome_b64) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("invalid welcome from server: {error}");
+                cx.notify();
+                return;
+            }
+        };
+        let group_id = match crate::mls_session::join_direct(&provider, &welcome_bytes) {
+            Ok(group_id) => group_id,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        if let Err(error) =
+            auth_api::mark_welcome_consumed(&self.server_url, &self.access_token, &welcome.id)
+        {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+
+        let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+        map.insert(welcome.conversation_id.clone(), group_id.clone());
+        let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+        self.direct_group_id = Some(group_id);
+        self.selected_conversation_id = Some(welcome.conversation_id);
+        self.refresh_direct_conversations();
+        self.refresh_pending_count();
+        self.load_direct_messages();
+        self.start_realtime_listener(cx);
+        self.status = "Joined direct conversation".to_string();
+        cx.notify();
+    }
+
+    fn select_conversation(&mut self, item: DirectConversationListItem, cx: &mut Context<Self>) {
+        self.selected_conversation_id = Some(item.conversation_id.clone());
+        self.direct_group_id =
+            crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
+                .get(&item.conversation_id)
+                .cloned();
+        self.load_direct_messages();
+        self.start_realtime_listener(cx);
+        cx.notify();
+    }
+
+    fn load_direct_messages(&mut self) {
+        let Some(conversation_id) = self.selected_conversation_id.clone() else {
+            self.direct_messages.clear();
+            self.direct_plaintext.clear();
+            return;
+        };
+        let summaries = match auth_api::list_direct_messages(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+            50,
+            None,
+        ) {
+            Ok(summaries) => summaries,
+            Err(error) => {
+                self.direct_messages.clear();
+                self.direct_plaintext.clear();
+                self.status = error;
+                return;
+            }
+        };
+
+        let mut plaintext = std::collections::HashMap::new();
+        if let Some(group_id) = self.direct_group_id.clone() {
+            if let Ok(provider) =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+            {
+                for summary in &summaries {
+                    let text = STANDARD
+                        .decode(&summary.ciphertext_b64)
+                        .ok()
+                        .and_then(|bytes| {
+                            crate::mls_session::decrypt_direct(&provider, &group_id, &bytes).ok()
+                        })
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_else(|| "[undecryptable message]".to_string());
+                    plaintext.insert(summary.id.clone(), text);
+                }
+            }
+        }
+        self.status = format!("{} encrypted message(s)", summaries.len());
+        self.direct_messages = summaries;
+        self.direct_plaintext = plaintext;
+    }
+
+    fn send_direct_message(&mut self, cx: &mut Context<Self>) {
+        let (Some(conversation_id), Some(group_id)) = (
+            self.selected_conversation_id.clone(),
+            self.direct_group_id.clone(),
+        ) else {
+            self.status = "select a direct conversation first".to_string();
+            cx.notify();
+            return;
+        };
+        let body = self
+            .dm_composer
+            .read_with(cx, |input, _| input.content().to_string());
+        if body.trim().is_empty() {
+            return;
+        }
+        let Some(keys) = self.device_keys_or_status() else {
+            cx.notify();
+            return;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let (_credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &group_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match auth_api::send_direct_message(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+            &ciphertext,
+        ) {
+            Ok(sent) => {
+                self.direct_plaintext.insert(sent.id.clone(), body);
+                self.direct_messages.insert(0, sent);
+                self.dm_composer.update(cx, |input, _| input.clear());
+                self.status = "Message sent".to_string();
+            }
+            Err(error) => self.status = error,
+        }
         cx.notify();
     }
 
@@ -729,6 +1144,297 @@ impl Render for HomeScreen {
             }
         }
 
+        let mode_column = div()
+            .w_40()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .border_r_1()
+            .border_color(rgba(0xffffff22))
+            .child(
+                div()
+                    .id("mode-servers")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if self.mode == HomeMode::Servers {
+                        rgba(0x5865f2)
+                    } else {
+                        rgba(0xffffff11)
+                    })
+                    .on_click(cx.listener(|screen, _, _, cx| screen.enter_servers_mode(cx)))
+                    .child("Servers"),
+            )
+            .child(
+                div()
+                    .id("mode-direct")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if self.mode == HomeMode::Direct {
+                        rgba(0x5865f2)
+                    } else {
+                        rgba(0xffffff11)
+                    })
+                    .on_click(cx.listener(|screen, _, _, cx| screen.enter_direct_mode(cx)))
+                    .child(if self.pending_welcome_count > 0 {
+                        format!("Direct messages ({})", self.pending_welcome_count)
+                    } else {
+                        "Direct messages".to_string()
+                    }),
+            );
+
+        let mut direct_results = div().flex().flex_col().gap_1();
+        for user in &self.search_results {
+            let peer = user.clone();
+            direct_results = direct_results.child(
+                div()
+                    .id(format!("peer-{}", user.id))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff11))
+                    .on_click(
+                        cx.listener(move |screen, _, _, cx| screen.select_peer(peer.clone(), cx)),
+                    )
+                    .child(format!("{} (@{})", user.display_name, user.username)),
+            );
+        }
+
+        let mut direct_devices = div().flex().flex_col().gap_1();
+        if let Some(peer) = &self.selected_peer {
+            direct_devices = direct_devices.child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(0xa6adc8))
+                    .child(format!("Devices for @{}", peer.username)),
+            );
+            for device in &self.peer_devices {
+                let device_id = device.id.clone();
+                direct_devices = direct_devices.child(
+                    div()
+                        .id(format!("start-conversation-{}", device.id))
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0x5865f2))
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.start_conversation_with_device(device_id.clone(), cx)
+                        }))
+                        .child(format!("{} - start conversation", device.name)),
+                );
+            }
+        }
+
+        let mut conversation_list = div().flex().flex_col().gap_1();
+        for item in &self.direct_conversations {
+            let selected =
+                self.selected_conversation_id.as_deref() == Some(item.conversation_id.as_str());
+            let clicked = item.clone();
+            conversation_list = conversation_list.child(
+                div()
+                    .id(format!("conversation-{}", item.conversation_id))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if selected {
+                        rgba(0x5865f2)
+                    } else {
+                        rgba(0xffffff11)
+                    })
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.select_conversation(clicked.clone(), cx)
+                    }))
+                    .child(item.peer_display_name.clone()),
+            );
+        }
+
+        let selected_direct_peer_name = self
+            .selected_conversation_id
+            .as_ref()
+            .and_then(|id| {
+                self.direct_conversations
+                    .iter()
+                    .find(|item| &item.conversation_id == id)
+            })
+            .map(|item| item.peer_display_name.clone())
+            .or_else(|| {
+                self.selected_peer
+                    .as_ref()
+                    .map(|peer| peer.display_name.clone())
+            });
+
+        let mut direct_left = div()
+            .w_72()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .border_r_1()
+            .border_color(rgba(0xffffff22))
+            .child(div().text_xl().child("Direct messages"))
+            .child(labelled_field("Username", self.search_input.clone()))
+            .child(
+                div()
+                    .id("search-users")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0x5865f2))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.search_users(cx)))
+                    .child("Search"),
+            )
+            .child(direct_results)
+            .child(direct_devices);
+
+        if self.pending_welcome_count > 0 {
+            direct_left = direct_left.child(
+                div()
+                    .id("join-pending-welcome")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffcc66))
+                    .text_color(rgba(0x1e1e2e))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.join_pending_welcome(cx)))
+                    .child(format!(
+                        "Join pending conversation ({})",
+                        self.pending_welcome_count
+                    )),
+            );
+        }
+
+        let direct_layout = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .h_full()
+            .child(
+                direct_left
+                    .child(div().text_lg().child("Conversations"))
+                    .child(conversation_list),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .px_4()
+                            .py_3()
+                            .border_b_1()
+                            .border_color(rgba(0xffffff22))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xl().child(match &selected_direct_peer_name {
+                                Some(name) => name.clone(),
+                                None => "Select a conversation".to_string(),
+                            })),
+                    )
+                    .child(div().flex_1().child(if self.direct_messages.is_empty() {
+                        div()
+                            .px_4()
+                            .py_3()
+                            .text_color(rgba(0xa6adc8))
+                            .child("No encrypted messages yet")
+                            .into_any_element()
+                    } else {
+                        uniform_list(
+                            "direct-messages",
+                            self.direct_messages.len(),
+                            cx.processor(|screen, range, _window, _cx| {
+                                let mut items = Vec::new();
+                                for ix in range {
+                                    let Some(message): Option<&DirectMessageSummary> = screen
+                                        .direct_messages
+                                        .get(screen.direct_messages.len() - 1 - ix)
+                                    else {
+                                        continue;
+                                    };
+                                    let author = if message.sender_user_id == screen.current_user_id
+                                    {
+                                        "You".to_string()
+                                    } else {
+                                        screen
+                                            .selected_peer
+                                            .as_ref()
+                                            .map(|peer| peer.display_name.clone())
+                                            .unwrap_or_else(|| {
+                                                message.sender_user_id.chars().take(8).collect()
+                                            })
+                                    };
+                                    let body = screen
+                                        .direct_plaintext
+                                        .get(&message.id)
+                                        .cloned()
+                                        .unwrap_or_else(|| "[encrypted message]".to_string());
+                                    items.push(
+                                        div()
+                                            .px_4()
+                                            .py_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div().text_sm().text_color(rgba(0xa6adc8)).child(
+                                                    format!(
+                                                        "{} · {}",
+                                                        author,
+                                                        format_time_ms(message.created_at_ms)
+                                                    ),
+                                                ),
+                                            )
+                                            .child(div().child(body)),
+                                    );
+                                }
+                                items
+                            }),
+                        )
+                        .h_full()
+                        .into_any_element()
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .px_4()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(rgba(0xffffff22))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child(self.dm_composer.clone()))
+                            .child(
+                                div()
+                                    .id("send-direct-message")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgba(0x5865f2))
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.send_direct_message(cx)
+                                    }))
+                                    .child("Send"),
+                            ),
+                    ),
+            );
+
         let selected_channel_name = self
             .selected_channel_id
             .as_ref()
@@ -739,122 +1445,134 @@ impl Render for HomeScreen {
             .size_full()
             .flex()
             .flex_row()
-            .child(sidebar)
-            .child(channel_column)
-            .child(match &selected_channel_name {
-                Some(name) => {
-                    let name = name.clone();
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .child(
+            .child(mode_column)
+            .child(match self.mode {
+                HomeMode::Direct => direct_layout,
+                HomeMode::Servers => div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .child(sidebar)
+                    .child(channel_column)
+                    .child(match &selected_channel_name {
+                        Some(name) => {
+                            let name = name.clone();
                             div()
-                                .w_full()
-                                .px_4()
-                                .py_3()
-                                .border_b_1()
-                                .border_color(rgba(0xffffff22))
+                                .flex_1()
+                                .h_full()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
-                                .child(div().text_xl().child(format!("#{name}")))
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .w_full()
+                                        .px_4()
+                                        .py_3()
+                                        .border_b_1()
+                                        .border_color(rgba(0xffffff22))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().text_xl().child(format!("#{name}")))
+                                        .child(
+                                            div().text_sm().text_color(rgba(0xa6adc8)).child(
+                                                format!("{} online", self.online_users.len()),
+                                            ),
+                                        ),
+                                )
+                                .child(div().flex_1().child(if self.messages.is_empty() {
+                                    div()
+                                        .px_4()
+                                        .py_3()
                                         .text_color(rgba(0xa6adc8))
-                                        .child(format!("{} online", self.online_users.len())),
-                                ),
-                        )
-                        .child(div().flex_1().child(if self.messages.is_empty() {
-                            div()
-                                .px_4()
-                                .py_3()
-                                .text_color(rgba(0xa6adc8))
-                                .child("No messages yet")
-                                .into_any_element()
-                        } else {
-                            uniform_list(
-                                "messages",
-                                self.messages.len(),
-                                cx.processor(|screen, range, _window, cx| {
-                                    let mut items = Vec::new();
-                                    for ix in range {
-                                        let Some(message): Option<&MessageSummary> =
-                                            screen.messages.get(screen.messages.len() - 1 - ix)
-                                        else {
-                                            continue;
-                                        };
-                                        let author_prefix: String =
-                                            message.author_id.chars().take(8).collect();
-                                        let mut item = div()
-                                            .px_4()
-                                            .py_1()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(
-                                                div().text_sm().text_color(rgba(0xa6adc8)).child(
-                                                    format!(
-                                                        "{} · {}",
-                                                        author_prefix,
-                                                        format_time_ms(message.created_at_ms)
-                                                    ),
-                                                ),
-                                            )
-                                            .child(div().child(message.body.clone()));
-
-                                        if screen.editing_message_id.as_deref()
-                                            == Some(message.id.as_str())
-                                        {
-                                            item = item.child(
-                                                div()
+                                        .child("No messages yet")
+                                        .into_any_element()
+                                } else {
+                                    uniform_list(
+                                        "messages",
+                                        self.messages.len(),
+                                        cx.processor(|screen, range, _window, cx| {
+                                            let mut items = Vec::new();
+                                            for ix in range {
+                                                let Some(message): Option<&MessageSummary> = screen
+                                                    .messages
+                                                    .get(screen.messages.len() - 1 - ix)
+                                                else {
+                                                    continue;
+                                                };
+                                                let author_prefix: String =
+                                                    message.author_id.chars().take(8).collect();
+                                                let mut item = div()
+                                                    .px_4()
+                                                    .py_1()
                                                     .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_2()
+                                                    .flex_col()
+                                                    .gap_1()
                                                     .child(
                                                         div()
-                                                            .flex_1()
-                                                            .child(screen.edit_input.clone()),
+                                                            .text_sm()
+                                                            .text_color(rgba(0xa6adc8))
+                                                            .child(format!(
+                                                                "{} · {}",
+                                                                author_prefix,
+                                                                format_time_ms(
+                                                                    message.created_at_ms
+                                                                )
+                                                            )),
                                                     )
-                                                    .child(
+                                                    .child(div().child(message.body.clone()));
+
+                                                if screen.editing_message_id.as_deref()
+                                                    == Some(message.id.as_str())
+                                                {
+                                                    item = item.child(
                                                         div()
-                                                            .id("save-edit")
-                                                            .px_3()
-                                                            .py_1()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(0x5865f2))
-                                                            .on_click(cx.listener(
-                                                                |screen, _, _, cx| {
-                                                                    screen.save_edit(cx)
-                                                                },
-                                                            ))
-                                                            .child("Save"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id("cancel-edit")
-                                                            .px_3()
-                                                            .py_1()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(0xffffff22))
-                                                            .on_click(cx.listener(
-                                                                |screen, _, _, cx| {
-                                                                    screen.cancel_edit(cx)
-                                                                },
-                                                            ))
-                                                            .child("Cancel"),
-                                                    ),
-                                            );
-                                        } else if message.author_id == screen.current_user_id {
-                                            let message_id = message.id.clone();
-                                            let body = message.body.clone();
-                                            let delete_id = message.id.clone();
-                                            item = item.child(
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div().flex_1().child(
+                                                                    screen.edit_input.clone(),
+                                                                ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("save-edit")
+                                                                    .px_3()
+                                                                    .py_1()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0x5865f2))
+                                                                    .on_click(cx.listener(
+                                                                        |screen, _, _, cx| {
+                                                                            screen.save_edit(cx)
+                                                                        },
+                                                                    ))
+                                                                    .child("Save"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("cancel-edit")
+                                                                    .px_3()
+                                                                    .py_1()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0xffffff22))
+                                                                    .on_click(cx.listener(
+                                                                        |screen, _, _, cx| {
+                                                                            screen.cancel_edit(cx)
+                                                                        },
+                                                                    ))
+                                                                    .child("Cancel"),
+                                                            ),
+                                                    );
+                                                } else if message.author_id
+                                                    == screen.current_user_id
+                                                {
+                                                    let message_id = message.id.clone();
+                                                    let body = message.body.clone();
+                                                    let delete_id = message.id.clone();
+                                                    item = item.child(
                                                 div()
                                                     .flex()
                                                     .flex_row()
@@ -897,58 +1615,59 @@ impl Render for HomeScreen {
                                                             .child("Delete"),
                                                     ),
                                             );
-                                        }
-                                        items.push(item);
-                                    }
-                                    items
-                                }),
-                            )
-                            .h_full()
-                            .into_any_element()
-                        }))
-                        .child(
-                            div()
-                                .w_full()
-                                .px_4()
-                                .py_3()
-                                .border_t_1()
-                                .border_color(rgba(0xffffff22))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1().child(self.composer_input.clone()))
+                                                }
+                                                items.push(item);
+                                            }
+                                            items
+                                        }),
+                                    )
+                                    .h_full()
+                                    .into_any_element()
+                                }))
                                 .child(
                                     div()
-                                        .id("send-message")
+                                        .w_full()
                                         .px_4()
-                                        .py_2()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .bg(rgba(0x5865f2))
-                                        .on_click(cx.listener(|screen, _, _, cx| {
-                                            screen.send_current_message(cx)
-                                        }))
-                                        .child("Send"),
-                                ),
-                        )
-                }
-                None => div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .child(div().text_xl().child("discord"))
-                    .child(div().text_color(rgba(0xa6adc8)).child("Select a channel"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgba(0xa6adc8))
-                            .child(self.status.clone()),
-                    ),
+                                        .py_3()
+                                        .border_t_1()
+                                        .border_color(rgba(0xffffff22))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().flex_1().child(self.composer_input.clone()))
+                                        .child(
+                                            div()
+                                                .id("send-message")
+                                                .px_4()
+                                                .py_2()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgba(0x5865f2))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.send_current_message(cx)
+                                                }))
+                                                .child("Send"),
+                                        ),
+                                )
+                        }
+                        None => div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(div().text_xl().child("discord"))
+                            .child(div().text_color(rgba(0xa6adc8)).child("Select a channel"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgba(0xa6adc8))
+                                    .child(self.status.clone()),
+                            ),
+                    }),
             })
     }
 }

@@ -157,5 +157,49 @@ async fn direct_conversation_welcome_round_trip() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().unwrap().len(), 0);
 
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/users/search?q=ben",
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found = body.as_array().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["username"], "ben");
+    let ben_id = found[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(ben_id, bob_id);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/users/{bob_id}/devices"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    assert_eq!(body[0]["id"], bob_device_id.as_str());
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/conversations/direct",
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let conversations = body.as_array().unwrap();
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(
+        conversations[0]["conversation_id"],
+        conversation_id.as_str()
+    );
+    assert_eq!(conversations[0]["peer_username"], "ben");
+
     let _ = alice_id;
 }

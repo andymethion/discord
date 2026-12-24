@@ -42,6 +42,14 @@ pub struct DirectMessageSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectConversationListItem {
+    pub conversation_id: String,
+    pub peer_user_id: String,
+    pub peer_username: String,
+    pub peer_display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingWelcomeSummary {
     pub id: String,
     pub conversation_id: String,

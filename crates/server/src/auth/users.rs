@@ -112,6 +112,38 @@ pub async fn get_recovery_vault(pool: &PgPool, user_id: Uuid) -> Result<Option<S
     Ok(ciphertext.flatten())
 }
 
+pub async fn search_users(
+    pool: &PgPool,
+    query: &str,
+) -> Result<Vec<discord_core::auth::UserSummary>, AuthError> {
+    let pattern = format!("%{}%", query.trim().to_lowercase());
+
+    #[derive(sqlx::FromRow)]
+    struct UserRow {
+        id: Uuid,
+        email: String,
+        username: String,
+        display_name: String,
+    }
+
+    let rows = sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, username, display_name FROM users WHERE lower(username) LIKE $1 OR lower(display_name) LIKE $1 ORDER BY username LIMIT 20",
+    )
+    .bind(pattern)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| discord_core::auth::UserSummary {
+            id: row.id.to_string(),
+            email: row.email,
+            username: row.username,
+            display_name: row.display_name,
+        })
+        .collect())
+}
+
 fn map_insert_error(error: sqlx::Error) -> AuthError {
     if let Some(database_error) = error.as_database_error() {
         if database_error.code().as_deref() == Some("23505") {

@@ -239,6 +239,28 @@ pub async fn list_direct_messages_handler(
     Ok(Json(messages.iter().map(direct_summary).collect()))
 }
 
+pub async fn list_direct_conversations_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<discord_core::conversations::DirectConversationListItem>>> {
+    let conversations = crate::conversations::list_direct_conversations(&state.pool, user.user_id)
+        .await
+        .map_err(map_conversation_error)?;
+    Ok(Json(
+        conversations
+            .into_iter()
+            .map(
+                |conversation| discord_core::conversations::DirectConversationListItem {
+                    conversation_id: conversation.conversation_id.to_string(),
+                    peer_user_id: conversation.peer_user_id.to_string(),
+                    peer_username: conversation.peer_username,
+                    peer_display_name: conversation.peer_display_name,
+                },
+            )
+            .collect(),
+    ))
+}
+
 pub async fn mark_welcome_consumed_handler(
     State(state): State<AppState>,
     user: AuthUser,

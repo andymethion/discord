@@ -1,4 +1,31 @@
 use crate::mls_keys::{MlsProvider, CIPHERSUITE};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub fn group_map_path() -> PathBuf {
+    dirs::data_dir()
+        .expect("user data directory")
+        .join("discord")
+        .join("direct_groups.json")
+}
+
+pub fn load_group_map(path: &Path) -> HashMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| serde_json::from_str(&contents).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_group_map(path: &Path, map: &HashMap<String, String>) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(
+        path,
+        serde_json::to_string(map).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())
+}
 use openmls::prelude::{tls_codec::*, *};
 use openmls_basic_credential::SignatureKeyPair;
 
@@ -123,7 +150,10 @@ pub fn decrypt_direct(
 
 #[cfg(test)]
 mod tests {
-    use super::{decrypt_direct, encrypt_direct, establish_direct, join_direct};
+    use super::{
+        decrypt_direct, encrypt_direct, establish_direct, join_direct, load_group_map,
+        save_group_map,
+    };
     use crate::device_keys::generate_device_keys;
     use crate::mls_keys::{credential_and_signer, generate_key_package, MlsProvider};
     use std::path::PathBuf;
@@ -168,6 +198,22 @@ mod tests {
     }
 
     #[test]
+    fn group_map_round_trips_through_a_file() {
+        let path = std::env::temp_dir().join(format!(
+            "discord-group-map-test-{}.json",
+            std::process::id()
+        ));
+        let mut map = std::collections::HashMap::new();
+        map.insert("conv1".to_string(), "group1".to_string());
+
+        save_group_map(&path, &map).unwrap();
+        let loaded = load_group_map(&path);
+
+        assert_eq!(loaded.get("conv1").map(String::as_str), Some("group1"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn parties_exchange_encrypted_messages_both_ways() {
         let alice_path = temp_db_path("alice-msg");
         let bob_path = temp_db_path("bob-msg");
@@ -183,9 +229,13 @@ mod tests {
             generate_key_package(&bob_provider, "user-bob", &bob_keys).unwrap();
         let (alice_credential, alice_signer) =
             credential_and_signer(&alice_provider, "user-alice", &alice_keys).unwrap();
-        let (group_id, welcome_bytes, _commit) =
-            establish_direct(&alice_provider, &alice_credential, &alice_signer, &bob_key_package)
-                .unwrap();
+        let (group_id, welcome_bytes, _commit) = establish_direct(
+            &alice_provider,
+            &alice_credential,
+            &alice_signer,
+            &bob_key_package,
+        )
+        .unwrap();
         join_direct(&bob_provider, &welcome_bytes).unwrap();
 
         let ciphertext =

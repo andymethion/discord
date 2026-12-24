@@ -90,6 +90,27 @@ pub async fn user_is_direct_participant(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct DirectConversationListRecord {
+    pub conversation_id: Uuid,
+    pub peer_user_id: Uuid,
+    pub peer_username: String,
+    pub peer_display_name: String,
+}
+
+pub async fn list_direct_conversations(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<DirectConversationListRecord>, ConversationError> {
+    let rows = sqlx::query_as::<_, DirectConversationListRecord>(
+        "SELECT c.id AS conversation_id, peer.id AS peer_user_id, peer.username AS peer_username, peer.display_name AS peer_display_name FROM direct_conversations c JOIN users peer ON peer.id = CASE WHEN c.user_a_id = $1 THEN c.user_b_id ELSE c.user_a_id END WHERE c.user_a_id = $1 OR c.user_b_id = $1 ORDER BY c.created_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 pub async fn store_welcome(
     pool: &PgPool,
     conversation_id: Uuid,

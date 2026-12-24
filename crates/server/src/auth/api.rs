@@ -489,6 +489,50 @@ pub async fn fetch_next_key_package(
     }))
 }
 
+pub async fn search_users_handler(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Vec<UserSummary>>> {
+    let query = params.get("q").map(String::as_str).unwrap_or_default();
+    let users = super::users::search_users(&state.pool, query)
+        .await
+        .map_err(map_auth_error)?;
+    Ok(Json(users))
+}
+
+pub async fn list_user_devices_handler(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    axum::extract::Path(user_id): axum::extract::Path<Uuid>,
+) -> ApiResult<Json<Vec<DeviceSummary>>> {
+    let devices = super::devices::list_devices(&state.pool, user_id)
+        .await
+        .map_err(|db_error| {
+            tracing::error!(error = %db_error, "list user devices failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?;
+
+    Ok(Json(
+        devices
+            .into_iter()
+            .filter(|device| !device.revoked)
+            .map(|device| DeviceSummary {
+                id: device.id.to_string(),
+                user_id: device.user_id.to_string(),
+                name: device.name,
+                signing_public_key: device.signing_public_key,
+                encryption_public_key: device.encryption_public_key,
+                revoked: device.revoked,
+            })
+            .collect(),
+    ))
+}
+
 pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<UserSummary>> {
     summary_response(&state, user.user_id).await
 }

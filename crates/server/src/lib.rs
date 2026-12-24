@@ -38,6 +38,11 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/refresh", axum::routing::post(auth::api::refresh))
         .route("/auth/logout", axum::routing::post(auth::api::logout))
         .route("/auth/me", get(auth::api::me))
+        .route("/users/search", get(auth::api::search_users_handler))
+        .route(
+            "/users/{id}/devices",
+            get(auth::api::list_user_devices_handler),
+        )
         .route(
             "/auth/recovery-vault",
             axum::routing::put(auth::api::set_recovery_vault).get(auth::api::get_recovery_vault),
@@ -86,7 +91,8 @@ pub fn app(state: AppState) -> Router {
         )
         .route(
             "/conversations/direct",
-            axum::routing::post(conversations_api::create_direct_conversation),
+            axum::routing::post(conversations_api::create_direct_conversation)
+                .get(conversations_api::list_direct_conversations_handler),
         )
         .route(
             "/conversations/direct/pending-welcomes",

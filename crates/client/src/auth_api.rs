@@ -427,6 +427,57 @@ pub fn list_direct_messages(
     request_json(base_url, "GET", &path, None, Some(access_token))
 }
 
+pub fn search_users(
+    base_url: &str,
+    access_token: &str,
+    query: &str,
+) -> Result<Vec<UserSummary>, String> {
+    let encoded = query
+        .chars()
+        .map(|ch| match ch {
+            ' ' => "%20".to_string(),
+            '&' => "%26".to_string(),
+            '=' => "%3D".to_string(),
+            '#' => "%23".to_string(),
+            other => other.to_string(),
+        })
+        .collect::<String>();
+    request_json(
+        base_url,
+        "GET",
+        &format!("/users/search?q={encoded}"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn list_user_devices(
+    base_url: &str,
+    access_token: &str,
+    user_id: &str,
+) -> Result<Vec<DeviceSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/users/{user_id}/devices"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn list_direct_conversations(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<discord_core::conversations::DirectConversationListItem>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/conversations/direct",
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -517,8 +568,8 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_channel, create_server, delete_message, edit_message, list_messages, login,
-        send_message,
+        create_channel, create_server, delete_message, edit_message, list_direct_conversations,
+        list_messages, list_user_devices, login, search_users, send_message,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -629,6 +680,44 @@ mod tests {
         let base = spawn_one_shot_server("204 No Content", "");
 
         delete_message(&base, "token", "srv1", "chan1", "msg1").unwrap();
+    }
+
+    #[test]
+    fn search_users_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"user2","email":"ben@example.com","username":"ben","display_name":"Ben"}]"#,
+        );
+
+        let results = search_users(&base, "token", "ben").unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].username, "ben");
+    }
+
+    #[test]
+    fn list_user_devices_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"dev1","user_id":"user2","name":"Desktop","signing_public_key":"s","encryption_public_key":"e","revoked":false}]"#,
+        );
+
+        let devices = list_user_devices(&base, "token", "user2").unwrap();
+
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "Desktop");
+    }
+
+    #[test]
+    fn list_direct_conversations_parses_items() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"conversation_id":"conv1","peer_user_id":"user2","peer_username":"ben","peer_display_name":"Ben"}]"#,
+        );
+
+        let conversations = list_direct_conversations(&base, "token").unwrap();
+
+        assert_eq!(conversations[0].peer_username, "ben");
     }
 
     #[test]
