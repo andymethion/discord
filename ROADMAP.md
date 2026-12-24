@@ -31,16 +31,14 @@ Encryption rules:
    2l. Device list and revocation in settings
 
 3. Servers, channels, and members
-   3a. Server schema in Postgres, with its fixed encryption mode
-   3b. Channel schema in Postgres
-   3c. Member and simple-role schema in Postgres
-   3d. Server creation service, encrypted by default
-   3e. Text channel creation service
-   3f. Joining a server by invitation
-   3g. Servers, channels, and members API
-   3h. Server creation screen in the client, with the mode choice
-   3i. Server and channel lists in the client
-   3j. Channel creation screen in the client
+   3a. Server, channel, and member schema in Postgres, with the server's fixed encryption mode
+   3b. Server creation service, encrypted by default
+   3c. Text channel creation service
+   3d. Joining a server by invitation
+   3e. Servers, channels, and members API
+   3f. Server creation screen in the client, with the mode choice
+   3g. Server and channel lists in the client
+   3h. Channel creation screen in the client
 
 4. Messages in unencrypted channels, in real time
    4a. Message schema in ScyllaDB, grouped by channel
