@@ -189,6 +189,22 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(attachments_api::complete_upload),
         )
         .route(
+            "/conversations/direct/{id}/attachments/presign",
+            axum::routing::post(attachments_api::presign_direct_upload),
+        )
+        .route(
+            "/conversations/direct/{id}/attachments/{file_id}/complete",
+            axum::routing::post(attachments_api::complete_direct_upload),
+        )
+        .route(
+            "/groups/{id}/attachments/presign",
+            axum::routing::post(attachments_api::presign_group_upload),
+        )
+        .route(
+            "/groups/{id}/attachments/{file_id}/complete",
+            axum::routing::post(attachments_api::complete_group_upload),
+        )
+        .route(
             "/files/{file_id}/download-url",
             axum::routing::get(attachments_api::download_url),
         )

@@ -285,6 +285,11 @@ fn group_message_summary(
         sender_user_id: record.sender_user_id.to_string(),
         ciphertext_b64: STANDARD.encode(&record.ciphertext),
         created_at_ms: record.created_at_ms,
+        attachment_ids: record
+            .attachment_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect(),
     }
 }
 
@@ -302,10 +307,18 @@ pub async fn send_group_message(
         ));
     };
     let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
-    let record =
-        crate::groups::send_group_message(&state.pool, scylla, group_id, user.user_id, &ciphertext)
-            .await
-            .map_err(map_group_error)?;
+    let attachment_ids = crate::files::parse_attachment_ids(&request.attachment_ids)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, "validation_failed", message))?;
+    let record = crate::groups::send_group_message(
+        &state.pool,
+        scylla,
+        group_id,
+        user.user_id,
+        &ciphertext,
+        &attachment_ids,
+    )
+    .await
+    .map_err(map_group_error)?;
     let summary = group_message_summary(&record);
     crate::realtime::publish_event(
         &state,

@@ -56,6 +56,22 @@ async fn register(state: AppState, email: &str, username: &str) -> String {
     body["access_token"].as_str().unwrap().to_string()
 }
 
+async fn register_with_id(state: AppState, email: &str, username: &str) -> (String, String) {
+    let (status, body) = call(
+        state,
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email": email, "username": username, "password": "super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    (
+        body["access_token"].as_str().unwrap().to_string(),
+        body["user"]["id"].as_str().unwrap().to_string(),
+    )
+}
+
 fn put_presigned(url: &str, content_type: &str, body: &[u8]) -> u16 {
     let rest = url
         .strip_prefix("http://")
@@ -284,4 +300,195 @@ async fn presigned_upload_to_garage_round_trips() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["size_bytes"], 23);
     assert_eq!(body["content_type"], "application/octet-stream");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL, Garage and ScyllaDB"]
+async fn direct_and_group_conversations_carry_attachments() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let access_key_id =
+        std::env::var("TEST_S3_ACCESS_KEY_ID").expect("TEST_S3_ACCESS_KEY_ID must be set");
+    let secret_access_key =
+        std::env::var("TEST_S3_SECRET_ACCESS_KEY").expect("TEST_S3_SECRET_ACCESS_KEY must be set");
+    let mut config = Config::from_vars(HashMap::new()).unwrap();
+    config.s3_access_key_id = Some(access_key_id);
+    config.s3_secret_access_key = Some(secret_access_key);
+    let s3 = discord_server::db::s3::build_s3_client(&config).expect("s3 client");
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = discord_server::db::scylla::connect_session(&scylla_hosts)
+        .await
+        .unwrap();
+    discord_server::db::scylla::run_scylla_schema(&scylla)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config,
+        scylla: Some(std::sync::Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: Some(s3),
+    };
+
+    let (alice_token, _alice_id) =
+        register_with_id(state.clone(), "xena@example.com", "xena").await;
+    let (bob_token, bob_id) = register_with_id(state.clone(), "yuri@example.com", "yuri").await;
+    let (carol_token, _) = register_with_id(state.clone(), "zack@example.com", "zack").await;
+
+    // Bob needs a device before a direct conversation can be created.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/devices",
+        Some(&bob_token),
+        json!({"name":"Desktop","signing_public_key":"signing","encryption_public_key":"encryption"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let bob_device_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/conversations/direct",
+        Some(&alice_token),
+        json!({"peer_user_id": bob_id, "peer_device_id": bob_device_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let conversation_id = body["conversation_id"].as_str().unwrap().to_string();
+
+    let direct_presign_uri = format!("/conversations/direct/{conversation_id}/attachments/presign");
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &direct_presign_uri,
+        Some(&carol_token),
+        json!({"filename":"secret.bin","content_type":"application/octet-stream","size_bytes":10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &direct_presign_uri,
+        Some(&alice_token),
+        json!({"filename":"secret.bin","content_type":"application/octet-stream","size_bytes":10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let direct_file_id = body["file_id"].as_str().unwrap().to_string();
+    let direct_upload_url = body["upload_url"].as_str().unwrap().to_string();
+    assert_eq!(
+        put_presigned(
+            &direct_upload_url,
+            "application/octet-stream",
+            b"0123456789"
+        ),
+        200
+    );
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/attachments/{direct_file_id}/complete"),
+        Some(&alice_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["context_kind"], "direct");
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/messages"),
+        Some(&alice_token),
+        json!({"ciphertext_b64":"Y2lwaGVyLXRleHQ=","attachment_ids":[direct_file_id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["attachment_ids"][0], direct_file_id.as_str());
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/conversations/direct/{conversation_id}/messages"),
+        Some(&bob_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["attachment_ids"][0], direct_file_id.as_str());
+
+    // Group conversation attachments follow the same flow.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/groups",
+        Some(&alice_token),
+        json!({"name":"Crew","member_ids":[bob_id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let group_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/groups/{group_id}/attachments/presign"),
+        Some(&carol_token),
+        json!({"filename":"secret.bin","content_type":"application/octet-stream","size_bytes":10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/groups/{group_id}/attachments/presign"),
+        Some(&alice_token),
+        json!({"filename":"secret.bin","content_type":"application/octet-stream","size_bytes":10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let group_file_id = body["file_id"].as_str().unwrap().to_string();
+    let group_upload_url = body["upload_url"].as_str().unwrap().to_string();
+    assert_eq!(
+        put_presigned(&group_upload_url, "application/octet-stream", b"0123456789"),
+        200
+    );
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/groups/{group_id}/attachments/{group_file_id}/complete"),
+        Some(&alice_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["context_kind"], "group");
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/groups/{group_id}/messages"),
+        Some(&alice_token),
+        json!({"ciphertext_b64":"Y2lwaGVyLXRleHQ=","attachment_ids":[group_file_id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["attachment_ids"][0], group_file_id.as_str());
 }

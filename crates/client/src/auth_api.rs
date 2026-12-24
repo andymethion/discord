@@ -418,8 +418,19 @@ pub fn send_direct_message(
     conversation_id: &str,
     ciphertext: &[u8],
 ) -> Result<DirectMessageSummary, String> {
+    send_direct_message_with_attachments(base_url, access_token, conversation_id, ciphertext, &[])
+}
+
+pub fn send_direct_message_with_attachments(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    ciphertext: &[u8],
+    attachment_ids: &[String],
+) -> Result<DirectMessageSummary, String> {
     let request = SendDirectMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
+        attachment_ids: attachment_ids.to_vec(),
     };
     let body = to_json(&request)?;
     request_json(
@@ -707,8 +718,19 @@ pub fn send_group_message(
     group_id: &str,
     ciphertext: &[u8],
 ) -> Result<discord_core::groups::GroupMessageSummary, String> {
+    send_group_message_with_attachments(base_url, access_token, group_id, ciphertext, &[])
+}
+
+pub fn send_group_message_with_attachments(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    ciphertext: &[u8],
+    attachment_ids: &[String],
+) -> Result<discord_core::groups::GroupMessageSummary, String> {
     let request = discord_core::groups::SendGroupMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
+        attachment_ids: attachment_ids.to_vec(),
     };
     let body = to_json(&request)?;
     request_json(
@@ -864,8 +886,27 @@ pub fn send_encrypted_channel_message(
     channel_id: &str,
     ciphertext: &[u8],
 ) -> Result<discord_core::servers::EncryptedChannelMessageSummary, String> {
+    send_encrypted_channel_message_with_attachments(
+        base_url,
+        access_token,
+        server_id,
+        channel_id,
+        ciphertext,
+        &[],
+    )
+}
+
+pub fn send_encrypted_channel_message_with_attachments(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    ciphertext: &[u8],
+    attachment_ids: &[String],
+) -> Result<discord_core::servers::EncryptedChannelMessageSummary, String> {
     let request = discord_core::servers::SendEncryptedChannelMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
+        attachment_ids: attachment_ids.to_vec(),
     };
     let body = to_json(&request)?;
     request_json(
@@ -933,6 +974,92 @@ pub fn complete_attachment(
         base_url,
         "POST",
         &format!("/servers/{server_id}/channels/{channel_id}/attachments/{file_id}/complete"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn presign_direct_attachment(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    filename: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> Result<discord_core::servers::PresignAttachmentResponse, String> {
+    let request = discord_core::servers::PresignAttachmentRequest {
+        filename: filename.to_string(),
+        content_type: content_type.to_string(),
+        size_bytes,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/attachments/presign"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn complete_direct_attachment(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    file_id: &str,
+    checksum_sha256: Option<&str>,
+) -> Result<discord_core::servers::AttachmentSummary, String> {
+    let request = discord_core::servers::CompleteAttachmentRequest {
+        checksum_sha256: checksum_sha256.map(str::to_string),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/attachments/{file_id}/complete"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn presign_group_attachment(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    filename: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> Result<discord_core::servers::PresignAttachmentResponse, String> {
+    let request = discord_core::servers::PresignAttachmentRequest {
+        filename: filename.to_string(),
+        content_type: content_type.to_string(),
+        size_bytes,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/attachments/presign"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn complete_group_attachment(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    file_id: &str,
+    checksum_sha256: Option<&str>,
+) -> Result<discord_core::servers::AttachmentSummary, String> {
+    let request = discord_core::servers::CompleteAttachmentRequest {
+        checksum_sha256: checksum_sha256.map(str::to_string),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/attachments/{file_id}/complete"),
         Some(&body),
         Some(access_token),
     )
@@ -1156,8 +1283,8 @@ mod tests {
         complete_attachment, create_channel, create_group, create_server, delete_message,
         download_url, edit_message, list_direct_conversations, list_encrypted_channel_messages,
         list_group_messages, list_messages, list_pending_channel_welcomes, list_server_members,
-        list_user_devices, login, presign_attachment, search_users, send_encrypted_channel_message,
-        send_group_message, send_message, store_channel_welcome,
+        list_user_devices, login, presign_attachment, presign_direct_attachment, search_users,
+        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1437,6 +1564,27 @@ mod tests {
 
         assert_eq!(presigned.file_id, "file1");
         assert!(presigned.upload_url.contains("X-Amz-Signature=abc"));
+    }
+
+    #[test]
+    fn presign_direct_attachment_parses_the_response() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"file_id":"file1","upload_url":"http://127.0.0.1:3900/x?X-Amz-Signature=abc","object_key":"uploads/file1/secret.bin","expires_in":900}"#,
+        );
+
+        let presigned = presign_direct_attachment(
+            &base,
+            "token",
+            "conv1",
+            "secret.bin",
+            "application/octet-stream",
+            42,
+        )
+        .unwrap();
+
+        assert_eq!(presigned.file_id, "file1");
+        assert_eq!(presigned.object_key, "uploads/file1/secret.bin");
     }
 
     #[test]

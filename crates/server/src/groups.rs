@@ -340,6 +340,7 @@ pub struct GroupMessageRecord {
     pub sender_user_id: Uuid,
     pub ciphertext: Vec<u8>,
     pub created_at_ms: i64,
+    pub attachment_ids: Vec<Uuid>,
 }
 
 fn now_ms() -> i64 {
@@ -355,6 +356,7 @@ pub async fn send_group_message(
     group_id: Uuid,
     sender_user_id: Uuid,
     ciphertext: &[u8],
+    attachment_ids: &[Uuid],
 ) -> Result<GroupMessageRecord, GroupError> {
     require_participant(pool, group_id, sender_user_id).await?;
     if ciphertext.is_empty() || ciphertext.len() > 65_536 {
@@ -363,16 +365,36 @@ pub async fn send_group_message(
             message: "must be 1-65536 bytes".to_string(),
         });
     }
+    if let Err(message) =
+        crate::files::validate_attachments(pool, attachment_ids, sender_user_id, "group", group_id)
+            .await
+    {
+        return Err(GroupError::Validation {
+            field: "attachment_ids",
+            message,
+        });
+    }
 
     let id = Uuid::now_v7();
     let created_at_ms = now_ms();
     scylla
         .query_unpaged(
-            "INSERT INTO discord.group_messages (conversation_id, created_at_ms, id, sender_id, ciphertext) VALUES (?, ?, ?, ?, ?)",
-            (group_id, created_at_ms, id, sender_user_id, ciphertext.to_vec()),
+            "INSERT INTO discord.group_messages (conversation_id, created_at_ms, id, sender_id, ciphertext, attachment_ids) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                group_id,
+                created_at_ms,
+                id,
+                sender_user_id,
+                ciphertext.to_vec(),
+                attachment_ids.to_vec(),
+            ),
         )
         .await
         .map_err(|error| GroupError::Store(error.to_string()))?;
+
+    for file_id in attachment_ids {
+        crate::files::link_file_to_message(pool, *file_id, id).await?;
+    }
 
     Ok(GroupMessageRecord {
         id,
@@ -380,6 +402,7 @@ pub async fn send_group_message(
         sender_user_id,
         ciphertext: ciphertext.to_vec(),
         created_at_ms,
+        attachment_ids: attachment_ids.to_vec(),
     })
 }
 
@@ -398,7 +421,7 @@ pub async fn list_group_messages(
         Some(before_ms) => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (group_id, before_ms, limit),
                 )
                 .await
@@ -406,7 +429,7 @@ pub async fn list_group_messages(
         None => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids FROM discord.group_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (group_id, limit),
                 )
                 .await
@@ -418,12 +441,12 @@ pub async fn list_group_messages(
         .into_rows_result()
         .map_err(|error| GroupError::Store(error.to_string()))?;
     let rows = rows_result
-        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64)>()
+        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64, Option<Vec<Uuid>>)>()
         .map_err(|error| GroupError::Store(error.to_string()))?;
 
     let mut messages = Vec::new();
     for row in rows {
-        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms) =
+        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms, attachment_ids) =
             row.map_err(|error| GroupError::Store(error.to_string()))?;
         messages.push(GroupMessageRecord {
             id,
@@ -431,6 +454,7 @@ pub async fn list_group_messages(
             sender_user_id,
             ciphertext,
             created_at_ms,
+            attachment_ids: attachment_ids.unwrap_or_default(),
         });
     }
     Ok(messages)

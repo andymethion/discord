@@ -83,3 +83,42 @@ pub async fn complete_file(
     .await?;
     Ok(record)
 }
+
+/// Checks that every id references a file uploaded by `uploader_id` into the
+/// given context. Returns an error message when any file is invalid.
+pub async fn validate_attachments(
+    pool: &PgPool,
+    attachment_ids: &[Uuid],
+    uploader_id: Uuid,
+    context_kind: &str,
+    context_id: Uuid,
+) -> Result<(), String> {
+    for file_id in attachment_ids {
+        let file = get_file(pool, *file_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let valid = file.as_ref().is_some_and(|file| {
+            file.uploader_id == uploader_id
+                && file.context_kind == context_kind
+                && file.context_id == context_id
+        });
+        if !valid {
+            return Err(
+                "each attachment must be a file uploaded to this conversation by the sender"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_attachment_ids(raw_ids: &[String]) -> Result<Vec<Uuid>, String> {
+    let mut parsed = Vec::with_capacity(raw_ids.len());
+    for raw in raw_ids {
+        match Uuid::parse_str(raw) {
+            Ok(id) => parsed.push(id),
+            Err(_) => return Err("attachment_ids must be UUIDs".to_string()),
+        }
+    }
+    Ok(parsed)
+}

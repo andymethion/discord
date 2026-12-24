@@ -82,6 +82,8 @@ pub struct ChannelCommitSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendEncryptedChannelMessageRequest {
     pub ciphertext_b64: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +93,8 @@ pub struct EncryptedChannelMessageSummary {
     pub sender_user_id: String,
     pub ciphertext_b64: String,
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

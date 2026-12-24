@@ -142,6 +142,108 @@ pub async fn presign_upload(
     // Membership is required in both modes. On encrypted servers the client
     // encrypts the bytes itself; the uploaded object stays opaque here.
     let _mode = channel_server_mode(&state, server_id, channel_id, user.user_id).await?;
+    presign_for_context(&state, user.user_id, "channel", channel_id, &request).await
+}
+
+pub async fn presign_direct_upload(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<PresignAttachmentRequest>,
+) -> ApiResult<impl IntoResponse> {
+    require_direct_participant(&state, conversation_id, user.user_id).await?;
+    presign_for_context(&state, user.user_id, "direct", conversation_id, &request).await
+}
+
+pub async fn presign_group_upload(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(group_id): Path<Uuid>,
+    Json(request): Json<PresignAttachmentRequest>,
+) -> ApiResult<impl IntoResponse> {
+    require_group_participant(&state, group_id, user.user_id).await?;
+    presign_for_context(&state, user.user_id, "group", group_id, &request).await
+}
+
+async fn require_direct_participant(
+    state: &AppState,
+    conversation_id: Uuid,
+    actor_id: Uuid,
+) -> ApiResult<()> {
+    let pair: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT user_a_id, user_b_id FROM direct_conversations WHERE id = $1")
+            .bind(conversation_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|db_error| {
+                tracing::error!(error = %db_error, "direct participant check failed");
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "internal server error",
+                )
+            })?;
+    match pair {
+        None => Err(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "conversation not found",
+        )),
+        Some((a, b)) if a == actor_id || b == actor_id => Ok(()),
+        Some(_) => Err(error(StatusCode::FORBIDDEN, "forbidden", "forbidden")),
+    }
+}
+
+async fn require_group_participant(
+    state: &AppState,
+    group_id: Uuid,
+    actor_id: Uuid,
+) -> ApiResult<()> {
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM group_conversations WHERE id = $1")
+            .bind(group_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|db_error| {
+                tracing::error!(error = %db_error, "group lookup failed");
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "internal server error",
+                )
+            })?;
+    if exists.is_none() {
+        return Err(error(StatusCode::NOT_FOUND, "not_found", "group not found"));
+    }
+    let member: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM group_participants WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(group_id)
+    .bind(actor_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|db_error| {
+        tracing::error!(error = %db_error, "group participant check failed");
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "internal server error",
+        )
+    })?;
+    if member.is_some() {
+        Ok(())
+    } else {
+        Err(error(StatusCode::FORBIDDEN, "forbidden", "forbidden"))
+    }
+}
+
+async fn presign_for_context(
+    state: &AppState,
+    user_id: Uuid,
+    context_kind: &str,
+    context_id: Uuid,
+    request: &PresignAttachmentRequest,
+) -> ApiResult<(StatusCode, Json<PresignAttachmentResponse>)> {
     if request.size_bytes <= 0 || request.size_bytes > 100 * 1024 * 1024 {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -169,13 +271,13 @@ pub async fn presign_upload(
     let record = create_pending_file(
         &state.pool,
         file_id,
-        user.user_id,
+        user_id,
         &state.config.s3_bucket,
         &object_key,
         request.content_type.trim(),
         request.size_bytes,
-        "channel",
-        channel_id,
+        context_kind,
+        context_id,
     )
     .await
     .map_err(|db_error| {
@@ -232,7 +334,53 @@ pub async fn complete_upload(
     Json(request): Json<CompleteAttachmentRequest>,
 ) -> ApiResult<Json<AttachmentSummary>> {
     channel_server_mode(&state, server_id, channel_id, user.user_id).await?;
+    complete_for_context(
+        &state,
+        user.user_id,
+        file_id,
+        "channel",
+        channel_id,
+        &request,
+    )
+    .await
+}
 
+pub async fn complete_direct_upload(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((conversation_id, file_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<CompleteAttachmentRequest>,
+) -> ApiResult<Json<AttachmentSummary>> {
+    require_direct_participant(&state, conversation_id, user.user_id).await?;
+    complete_for_context(
+        &state,
+        user.user_id,
+        file_id,
+        "direct",
+        conversation_id,
+        &request,
+    )
+    .await
+}
+
+pub async fn complete_group_upload(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((group_id, file_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<CompleteAttachmentRequest>,
+) -> ApiResult<Json<AttachmentSummary>> {
+    require_group_participant(&state, group_id, user.user_id).await?;
+    complete_for_context(&state, user.user_id, file_id, "group", group_id, &request).await
+}
+
+async fn complete_for_context(
+    state: &AppState,
+    user_id: Uuid,
+    file_id: Uuid,
+    context_kind: &str,
+    context_id: Uuid,
+    request: &CompleteAttachmentRequest,
+) -> ApiResult<Json<AttachmentSummary>> {
     if let Some(checksum) = &request.checksum_sha256 {
         let valid = checksum.len() == 64 && checksum.chars().all(|ch| ch.is_ascii_hexdigit());
         if !valid {
@@ -255,9 +403,9 @@ pub async fn complete_upload(
     let Some(record) = record else {
         return Err(error(StatusCode::NOT_FOUND, "not_found", "file not found"));
     };
-    if record.uploader_id != user.user_id
-        || record.context_kind != "channel"
-        || record.context_id != channel_id
+    if record.uploader_id != user_id
+        || record.context_kind != context_kind
+        || record.context_id != context_id
     {
         return Err(error(StatusCode::NOT_FOUND, "not_found", "file not found"));
     }
