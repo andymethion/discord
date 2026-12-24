@@ -414,7 +414,7 @@ impl HomeScreen {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_color(rgba(0xffffff))
+                                .text_color(rgba(0xffffffff))
                                 .child(avatar_initials(&label)),
                         )
                         .child(
@@ -1012,7 +1012,7 @@ impl HomeScreen {
         let Some(text) = self.quoted_text(context_kind, target_id) else {
             return div()
                 .text_sm()
-                .text_color(rgba(0xa6adc8))
+                .text_color(rgba(0xa6adc8ff))
                 .child("[quoted message unavailable]");
         };
         let preview: String = if text.chars().count() > 80 {
@@ -1024,10 +1024,10 @@ impl HomeScreen {
         };
         div()
             .border_l_2()
-            .border_color(rgba(0x5865f2))
+            .border_color(rgba(0x5865f2ff))
             .px_2()
             .text_sm()
-            .text_color(rgba(0xa6adc8))
+            .text_color(rgba(0xa6adc8ff))
             .child(format!("↩ {preview}"))
     }
 
@@ -1439,7 +1439,7 @@ impl HomeScreen {
                 .py_0p5()
                 .rounded_md()
                 .cursor_pointer()
-                .text_color(rgba(0xa6adc8))
+                .text_color(rgba(0xa6adc8ff))
                 .on_click(cx.listener(move |screen, _, _, cx| {
                     screen.toggle_reaction(
                         kind.clone(),
@@ -1460,7 +1460,7 @@ impl HomeScreen {
                 .py_0p5()
                 .rounded_md()
                 .cursor_pointer()
-                .text_color(rgba(0xa6adc8))
+                .text_color(rgba(0xa6adc8ff))
                 .on_click(cx.listener(move |screen, _, _, cx| {
                     screen.replying_to_id = Some(reply_message.clone());
                     screen.replying_to_preview = reply_preview.clone();
@@ -1925,7 +1925,7 @@ impl HomeScreen {
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0x5865f2))
+                    .bg(rgba(0x5865f2ff))
                     .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
                     .child("Search"),
             )
@@ -3935,7 +3935,7 @@ pub fn author_color(author_id: &str) -> u32 {
     let hash: u32 = author_id.bytes().fold(0u32, |acc, byte| {
         acc.wrapping_mul(31).wrapping_add(byte as u32)
     });
-    PALETTE[(hash % PALETTE.len() as u32) as usize]
+    (PALETTE[(hash % PALETTE.len() as u32) as usize] << 8) | 0xff
 }
 
 fn avatar_initials(label: &str) -> String {
@@ -3961,7 +3961,7 @@ fn avatar_circle(author_id: &str, label: &str) -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_color(rgba(0xffffff))
+        .text_color(rgba(0xffffffff))
         .child(div().text_sm().child(avatar_initials(label)))
 }
 
@@ -4205,7 +4205,7 @@ impl Render for HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0x5865f2))
+                    .bg(rgba(0x5865f2ff))
                     .on_click(cx.listener(|screen, _, _, cx| {
                         screen.show_new_server = !screen.show_new_server;
                         cx.notify();
@@ -4255,7 +4255,7 @@ impl Render for HomeScreen {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0x5865f2))
+                        .bg(rgba(0x5865f2ff))
                         .on_click(cx.listener(|screen, _, _, cx| screen.create_server(cx)))
                         .child("Create server"),
                 );
@@ -4271,7 +4271,7 @@ impl Render for HomeScreen {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0x5865f2))
+                        .bg(rgba(0x5865f2ff))
                         .on_click(cx.listener(|screen, _, _, cx| screen.join_server(cx)))
                         .child("Join server"),
                 );
@@ -4291,7 +4291,7 @@ impl Render for HomeScreen {
                     .px_3()
                     .pt_2()
                     .text_sm()
-                    .text_color(rgba(0xa6adc8))
+                    .text_color(rgba(0xa6adc8ff))
                     .child(category.name.to_uppercase()),
             );
             for channel in self
@@ -4326,7 +4326,7 @@ impl Render for HomeScreen {
                         gpui::FontWeight::NORMAL
                     })
                     .bg(if selected {
-                        rgba(0x5865f2)
+                        rgba(0x5865f2ff)
                     } else {
                         rgba(0xffffff11)
                     })
@@ -4377,7 +4377,7 @@ impl Render for HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0x5865f2))
+                    .bg(rgba(0x5865f2ff))
                     .on_click(cx.listener(|screen, _, _, cx| {
                         screen.show_new_channel = !screen.show_new_channel;
                         cx.notify();
@@ -4430,7 +4430,7 @@ impl Render for HomeScreen {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(rgba(0x5865f2))
+                            .bg(rgba(0x5865f2ff))
                             .on_click(cx.listener(|screen, _, _, cx| screen.create_channel(cx)))
                             .child("Create channel"),
                     );
@@ -4459,7 +4459,7 @@ impl Render for HomeScreen {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(rgba(0x5865f2))
+                            .bg(rgba(0x5865f2ff))
                             .on_click(cx.listener(|screen, _, _, cx| screen.create_category(cx)))
                             .child("Create category"),
                     );
@@ -4563,7 +4563,7 @@ impl Render for HomeScreen {
                     );
                 for role in &self.roles {
                     channel_column = channel_column.child(
-                        div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
+                        div().text_sm().text_color(rgba(0xa6adc8ff)).child(format!(
                             "@{} · {} · {}",
                             role.name,
                             role.id.chars().take(8).collect::<String>(),
@@ -4693,7 +4693,7 @@ impl Render for HomeScreen {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0x5865f2))
+                        .bg(rgba(0x5865f2ff))
                         .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
                         .child("Search"),
                 )
@@ -4731,7 +4731,7 @@ impl Render for HomeScreen {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(rgba(0x5865f2))
+                            .bg(rgba(0x5865f2ff))
                             .on_click(cx.listener(|screen, _, _, cx| {
                                 if screen.joined_voice_channel_id.is_some() {
                                     screen.leave_voice(cx)
@@ -4802,7 +4802,7 @@ impl Render for HomeScreen {
                                 "Screen: Off"
                             }),
                     )
-                    .child(div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
+                    .child(div().text_sm().text_color(rgba(0xa6adc8ff)).child(format!(
                                 "In voice: {}",
                                 self.voice_participants
                                     .iter()
@@ -4826,7 +4826,7 @@ impl Render for HomeScreen {
                 channel_column = channel_column.child(
                     div()
                         .text_sm()
-                        .text_color(rgba(0xffcc66))
+                        .text_color(rgba(0xffcc66ff))
                         .child(code.clone()),
                 );
             }
@@ -4862,7 +4862,7 @@ impl Render for HomeScreen {
                 } else {
                     rgba(crate::theme::BG_RAISED)
                 })
-                .text_color(rgba(0xffffff))
+                .text_color(rgba(0xffffffff))
         };
         let rail_badge = |count: usize| {
             div()
@@ -4880,7 +4880,7 @@ impl Render for HomeScreen {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgba(0xffffff))
+                        .text_color(rgba(0xffffffff))
                         .child(count.to_string()),
                 )
         };
@@ -4951,7 +4951,7 @@ impl Render for HomeScreen {
                     })
                     .rounded_full()
                     .bg(if selected {
-                        rgba(0xffffff)
+                        rgba(0xffffffff)
                     } else {
                         rgba(0x00000000)
                     }),
@@ -4997,7 +4997,7 @@ impl Render for HomeScreen {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_color(rgba(0xffffff))
+                                .text_color(rgba(0xffffffff))
                                 .child("Y"),
                         )
                         .child(
@@ -5043,7 +5043,7 @@ impl Render for HomeScreen {
             direct_devices = direct_devices.child(
                 div()
                     .text_sm()
-                    .text_color(rgba(0xa6adc8))
+                    .text_color(rgba(0xa6adc8ff))
                     .child(format!("Devices for @{}", peer.username)),
             );
             for device in &self.peer_devices {
@@ -5055,7 +5055,7 @@ impl Render for HomeScreen {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0x5865f2))
+                        .bg(rgba(0x5865f2ff))
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.start_conversation_with_device(device_id.clone(), cx)
                         }))
@@ -5077,7 +5077,7 @@ impl Render for HomeScreen {
                     .rounded_md()
                     .cursor_pointer()
                     .bg(if selected {
-                        rgba(0x5865f2)
+                        rgba(0x5865f2ff)
                     } else {
                         rgba(0xffffff11)
                     })
@@ -5122,7 +5122,7 @@ impl Render for HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0x5865f2))
+                    .bg(rgba(0x5865f2ff))
                     .on_click(cx.listener(|screen, _, _, cx| screen.search_users(cx)))
                     .child("Search"),
             )
@@ -5137,8 +5137,8 @@ impl Render for HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0xffcc66))
-                    .text_color(rgba(0x1e1e2e))
+                    .bg(rgba(0xffcc66ff))
+                    .text_color(rgba(0x1e1e2eff))
                     .on_click(cx.listener(|screen, _, _, cx| screen.join_pending_welcome(cx)))
                     .child(format!(
                         "Join pending conversation ({})",
@@ -5174,7 +5174,7 @@ impl Render for HomeScreen {
                         .rounded_md()
                         .cursor_pointer()
                         .bg(if selected {
-                            rgba(0x5865f2)
+                            rgba(0x5865f2ff)
                         } else {
                             rgba(0xffffff11)
                         })
@@ -5188,7 +5188,7 @@ impl Render for HomeScreen {
             group_list = group_list.child(
                 div()
                     .text_sm()
-                    .text_color(rgba(0xa6adc8))
+                    .text_color(rgba(0xa6adc8ff))
                     .child("No groups yet"),
             );
         }
@@ -5210,7 +5210,7 @@ impl Render for HomeScreen {
                         .py_0p5()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0xff5555))
+                        .bg(rgba(0xff5555ff))
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.remove_member_from_selected_group(remove_id.clone(), cx)
                         }))
@@ -5269,7 +5269,7 @@ impl Render for HomeScreen {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0x5865f2))
+                        .bg(rgba(0x5865f2ff))
                         .on_click(cx.listener(|screen, _, _, cx| screen.create_group_from_form(cx)))
                         .child("Create group"),
                 );
@@ -5283,8 +5283,8 @@ impl Render for HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0xffcc66))
-                    .text_color(rgba(0x1e1e2e))
+                    .bg(rgba(0xffcc66ff))
+                    .text_color(rgba(0x1e1e2eff))
                     .on_click(cx.listener(|screen, _, _, cx| screen.join_pending_group(cx)))
                     .child(format!("Join pending group ({})", self.pending_group_count)),
             );
@@ -5357,7 +5357,7 @@ impl Render for HomeScreen {
                         div()
                             .px_4()
                             .py_3()
-                            .text_color(rgba(0xa6adc8))
+                            .text_color(rgba(0xa6adc8ff))
                             .child("No encrypted messages yet")
                             .into_any_element()
                     } else {
@@ -5471,7 +5471,7 @@ impl Render for HomeScreen {
                                     .py_2()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .bg(rgba(0x5865f2))
+                                    .bg(rgba(0x5865f2ff))
                                     .on_click(cx.listener(|screen, _, _, cx| {
                                         screen.send_current_group_message(cx)
                                     }))
@@ -5526,7 +5526,7 @@ impl Render for HomeScreen {
                         div()
                             .px_4()
                             .py_3()
-                            .text_color(rgba(0xa6adc8))
+                            .text_color(rgba(0xa6adc8ff))
                             .child("No encrypted messages yet")
                             .into_any_element()
                     } else {
@@ -5644,7 +5644,7 @@ impl Render for HomeScreen {
                                     .py_2()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .bg(rgba(0x5865f2))
+                                    .bg(rgba(0x5865f2ff))
                                     .on_click(cx.listener(|screen, _, _, cx| {
                                         screen.send_direct_message(cx)
                                     }))
@@ -5702,7 +5702,7 @@ impl Render for HomeScreen {
                                         .child(if self.selected_server_encrypted() {
                                             div()
                                                 .text_sm()
-                                                .text_color(rgba(0x57f287))
+                                                .text_color(rgba(0x57f287ff))
                                                 .child("End-to-end encrypted")
                                                 .into_any_element()
                                         } else {
@@ -5729,7 +5729,7 @@ impl Render for HomeScreen {
                                                             .child(
                                                                 div()
                                                                     .text_sm()
-                                                                    .text_color(rgba(0xa6adc8))
+                                                                    .text_color(rgba(0xa6adc8ff))
                                                                     .child(identity),
                                                             ),
                                                     );
@@ -5738,7 +5738,7 @@ impl Render for HomeScreen {
                                             row.into_any_element()
                                         })
                                         .child(
-                                            div().text_sm().text_color(rgba(0xa6adc8)).child(
+                                            div().text_sm().text_color(rgba(0xa6adc8ff)).child(
                                                 format!("{} online", self.online_users.len()),
                                             ),
                                         ),
@@ -5759,7 +5759,7 @@ impl Render for HomeScreen {
                                         div()
                                             .px_4()
                                             .py_3()
-                                            .text_color(rgba(0xa6adc8))
+                                            .text_color(rgba(0xa6adc8ff))
                                             .child("No encrypted messages yet")
                                             .into_any_element()
                                     } else {
@@ -5855,7 +5855,7 @@ impl Render for HomeScreen {
                                     div()
                                         .px_4()
                                         .py_3()
-                                        .text_color(rgba(0xa6adc8))
+                                        .text_color(rgba(0xa6adc8ff))
                                         .child("No messages yet")
                                         .into_any_element()
                                 } else {
@@ -5953,7 +5953,7 @@ impl Render for HomeScreen {
                                                             item = item.child(
                                                                 div()
                                                                     .text_sm()
-                                                                    .text_color(rgba(0xa6adc8))
+                                                                    .text_color(rgba(0xa6adc8ff))
                                                                     .child("[image attachment]"),
                                                             );
                                                         }
@@ -5992,7 +5992,7 @@ impl Render for HomeScreen {
                                                                     .py_1()
                                                                     .rounded_md()
                                                                     .cursor_pointer()
-                                                                    .bg(rgba(0x5865f2))
+                                                                    .bg(rgba(0x5865f2ff))
                                                                     .on_click(cx.listener(
                                                                         |screen, _, _, cx| {
                                                                             screen.save_edit(cx)
@@ -6160,7 +6160,7 @@ impl Render for HomeScreen {
                                                 .py_2()
                                                 .rounded_md()
                                                 .cursor_pointer()
-                                                .bg(rgba(0x5865f2))
+                                                .bg(rgba(0x5865f2ff))
                                                 .on_click(cx.listener(|screen, _, _, cx| {
                                                     screen.send_current_message(cx)
                                                 }))
@@ -6177,11 +6177,11 @@ impl Render for HomeScreen {
                             .justify_center()
                             .gap_2()
                             .child(div().text_xl().child("discord"))
-                            .child(div().text_color(rgba(0xa6adc8)).child("Select a channel"))
+                            .child(div().text_color(rgba(0xa6adc8ff)).child("Select a channel"))
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgba(0xa6adc8))
+                                    .text_color(rgba(0xa6adc8ff))
                                     .child(self.status.clone()),
                             ),
                     })

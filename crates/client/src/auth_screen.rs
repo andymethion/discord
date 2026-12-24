@@ -506,7 +506,7 @@ impl Render for AuthScreen {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgba(0xa6adc8))
+                        .text_color(rgba(0xa6adc8ff))
                         .child(self.status.clone()),
                 )
                 .child(
@@ -516,7 +516,7 @@ impl Render for AuthScreen {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0x5865f2))
+                        .bg(rgba(0x5865f2ff))
                         .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
                         .child("Sign out"),
                 )
@@ -554,8 +554,13 @@ impl Render for AuthScreen {
                         .items_center()
                         .gap_2()
                         .child(div().child(device.name.clone()))
-                        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(key_prefix))
-                        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(state));
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgba(0xa6adc8ff))
+                                .child(key_prefix),
+                        )
+                        .child(div().text_sm().text_color(rgba(0xa6adc8ff)).child(state));
                     if !device.revoked {
                         let revoke_id = device.id.clone();
                         row = row.child(
@@ -565,7 +570,7 @@ impl Render for AuthScreen {
                                 .py_1()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .bg(rgba(0xff5555))
+                                .bg(rgba(0xff5555ff))
                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                     screen.revoke_device_by_id(revoke_id.clone(), cx)
                                 }))
@@ -618,7 +623,7 @@ impl Render for AuthScreen {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(rgba(0x5865f2))
+                            .bg(rgba(0x5865f2ff))
                             .on_click(
                                 cx.listener(|screen, _, _, cx| screen.restore_device_keys(cx)),
                             )
@@ -641,7 +646,7 @@ impl Render for AuthScreen {
 
             return match &self.recovery_phrase {
                 Some(phrase) => signed_in
-                    .child(div().w_80().text_sm().text_color(rgba(0xffcc66)).child(
+                    .child(div().w_80().text_sm().text_color(rgba(0xffcc66ff)).child(
                         "Write this phrase down now. Anyone with it can restore your device keys:",
                     ))
                     .child(div().w_80().child(phrase.clone()))
@@ -689,7 +694,7 @@ impl Render for AuthScreen {
                             .rounded_md()
                             .cursor_pointer()
                             .bg(if self.mode == AuthMode::SignIn {
-                                rgba(0x5865f2)
+                                rgba(0x5865f2ff)
                             } else {
                                 rgba(0xffffff22)
                             })
@@ -709,7 +714,7 @@ impl Render for AuthScreen {
                             .rounded_md()
                             .cursor_pointer()
                             .bg(if self.mode == AuthMode::SignUp {
-                                rgba(0x5865f2)
+                                rgba(0x5865f2ff)
                             } else {
                                 rgba(0xffffff22)
                             })
