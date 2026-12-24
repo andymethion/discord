@@ -28,6 +28,20 @@ pub struct StoreGroupWelcomeRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendGroupMessageRequest {
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupMessageSummary {
+    pub id: String,
+    pub conversation_id: String,
+    pub sender_user_id: String,
+    pub ciphertext_b64: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GroupWelcomeSummary {
     pub id: String,
     pub conversation_id: String,

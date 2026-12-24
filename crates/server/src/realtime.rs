@@ -89,6 +89,13 @@ pub async fn websocket_handler(
                         )
                         .await
                         .unwrap_or(false)
+                            || crate::groups::user_is_group_participant(
+                                &state.pool,
+                                channel_id,
+                                user.user_id,
+                            )
+                            .await
+                            .unwrap_or(false)
                         {
                             subscribed.insert(channel_id.to_string());
                         }

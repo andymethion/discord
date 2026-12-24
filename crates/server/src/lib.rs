@@ -146,5 +146,10 @@ pub fn app(state: AppState) -> Router {
             "/groups/{id}/commits",
             axum::routing::post(groups_api::store_commit).get(groups_api::list_commits),
         )
+        .route(
+            "/groups/{id}/messages",
+            axum::routing::post(groups_api::send_group_message)
+                .get(groups_api::list_group_messages),
+        )
         .with_state(state)
 }

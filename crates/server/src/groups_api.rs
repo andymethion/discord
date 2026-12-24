@@ -46,6 +46,14 @@ fn map_group_error(group_error: GroupError) -> (StatusCode, Json<ErrorBody>) {
         }
         GroupError::NotFound => error(StatusCode::NOT_FOUND, "not_found", "group not found"),
         GroupError::Forbidden => error(StatusCode::FORBIDDEN, "forbidden", "forbidden"),
+        GroupError::Store(store_error) => {
+            tracing::error!(error = %store_error, "group message store request failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        }
         GroupError::Database(db_error) => {
             tracing::error!(error = %db_error, "group request failed");
             error(
@@ -266,6 +274,77 @@ pub async fn store_commit(
             commit_b64: STANDARD.encode(&record.commit_bytes),
         }),
     ))
+}
+
+fn group_message_summary(
+    record: &crate::groups::GroupMessageRecord,
+) -> discord_core::groups::GroupMessageSummary {
+    discord_core::groups::GroupMessageSummary {
+        id: record.id.to_string(),
+        conversation_id: record.conversation_id.to_string(),
+        sender_user_id: record.sender_user_id.to_string(),
+        ciphertext_b64: STANDARD.encode(&record.ciphertext),
+        created_at_ms: record.created_at_ms,
+    }
+}
+
+pub async fn send_group_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(group_id): Path<Uuid>,
+    Json(request): Json<discord_core::groups::SendGroupMessageRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
+    let record =
+        crate::groups::send_group_message(&state.pool, scylla, group_id, user.user_id, &ciphertext)
+            .await
+            .map_err(map_group_error)?;
+    let summary = group_message_summary(&record);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::group_message_created(summary.clone()),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(summary)))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct GroupHistoryQuery {
+    pub limit: Option<u32>,
+    pub before: Option<i64>,
+}
+
+pub async fn list_group_messages(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(group_id): Path<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<GroupHistoryQuery>,
+) -> ApiResult<Json<Vec<discord_core::groups::GroupMessageSummary>>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let messages = crate::groups::list_group_messages(
+        &state.pool,
+        scylla,
+        group_id,
+        user.user_id,
+        query.limit.unwrap_or(50),
+        query.before,
+    )
+    .await
+    .map_err(map_group_error)?;
+    Ok(Json(messages.iter().map(group_message_summary).collect()))
 }
 
 pub async fn list_commits(

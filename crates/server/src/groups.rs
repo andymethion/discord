@@ -18,6 +18,8 @@ pub enum GroupError {
     NotFound,
     #[error("forbidden")]
     Forbidden,
+    #[error("message store error: {0}")]
+    Store(String),
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -317,6 +319,121 @@ pub async fn list_group_commits(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+pub async fn user_is_group_participant(
+    pool: &PgPool,
+    group_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, GroupError> {
+    match require_participant(pool, group_id, user_id).await {
+        Ok(_) => Ok(true),
+        Err(GroupError::Forbidden | GroupError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupMessageRecord {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub ciphertext: Vec<u8>,
+    pub created_at_ms: i64,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub async fn send_group_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    sender_user_id: Uuid,
+    ciphertext: &[u8],
+) -> Result<GroupMessageRecord, GroupError> {
+    require_participant(pool, group_id, sender_user_id).await?;
+    if ciphertext.is_empty() || ciphertext.len() > 65_536 {
+        return Err(GroupError::Validation {
+            field: "ciphertext",
+            message: "must be 1-65536 bytes".to_string(),
+        });
+    }
+
+    let id = Uuid::now_v7();
+    let created_at_ms = now_ms();
+    scylla
+        .query_unpaged(
+            "INSERT INTO discord.group_messages (conversation_id, created_at_ms, id, sender_id, ciphertext) VALUES (?, ?, ?, ?, ?)",
+            (group_id, created_at_ms, id, sender_user_id, ciphertext.to_vec()),
+        )
+        .await
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+
+    Ok(GroupMessageRecord {
+        id,
+        conversation_id: group_id,
+        sender_user_id,
+        ciphertext: ciphertext.to_vec(),
+        created_at_ms,
+    })
+}
+
+pub async fn list_group_messages(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    actor_user_id: Uuid,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<GroupMessageRecord>, GroupError> {
+    require_participant(pool, group_id, actor_user_id).await?;
+    let limit = limit.clamp(1, 100) as i32;
+
+    let result = match before_ms {
+        Some(before_ms) => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (group_id, before_ms, limit),
+                )
+                .await
+        }
+        None => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (group_id, limit),
+                )
+                .await
+        }
+    }
+    .map_err(|error| GroupError::Store(error.to_string()))?;
+
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64)>()
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+
+    let mut messages = Vec::new();
+    for row in rows {
+        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms) =
+            row.map_err(|error| GroupError::Store(error.to_string()))?;
+        messages.push(GroupMessageRecord {
+            id,
+            conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+        });
+    }
+    Ok(messages)
 }
 
 #[cfg(test)]

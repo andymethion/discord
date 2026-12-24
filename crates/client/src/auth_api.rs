@@ -687,6 +687,39 @@ pub fn list_group_commits(
     )
 }
 
+pub fn send_group_message(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    ciphertext: &[u8],
+) -> Result<discord_core::groups::GroupMessageSummary, String> {
+    let request = discord_core::groups::SendGroupMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/messages"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_group_messages(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<discord_core::groups::GroupMessageSummary>, String> {
+    let mut path = format!("/groups/{group_id}/messages?limit={limit}");
+    if let Some(before_ms) = before_ms {
+        path.push_str(&format!("&before={before_ms}"));
+    }
+    request_json(base_url, "GET", &path, None, Some(access_token))
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -778,8 +811,8 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         create_channel, create_group, create_server, delete_message, edit_message,
-        list_direct_conversations, list_messages, list_user_devices, login, search_users,
-        send_message,
+        list_direct_conversations, list_group_messages, list_messages, list_user_devices, login,
+        search_users, send_group_message, send_message,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -941,6 +974,33 @@ mod tests {
         let conversations = list_direct_conversations(&base, "token").unwrap();
 
         assert_eq!(conversations[0].peer_username, "ben");
+    }
+
+    #[test]
+    fn send_group_message_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"gmsg1","conversation_id":"grp1","sender_user_id":"user1","ciphertext_b64":"Y2lwaGVy","created_at_ms":123}"#,
+        );
+
+        let sent = send_group_message(&base, "token", "grp1", b"cipher").unwrap();
+
+        assert_eq!(sent.id, "gmsg1");
+        assert_eq!(sent.ciphertext_b64, "Y2lwaGVy");
+        assert_eq!(sent.created_at_ms, 123);
+    }
+
+    #[test]
+    fn list_group_messages_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"gmsg1","conversation_id":"grp1","sender_user_id":"user1","ciphertext_b64":"Y2lwaGVy","created_at_ms":123}]"#,
+        );
+
+        let messages = list_group_messages(&base, "token", "grp1", 50, None).unwrap();
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].conversation_id, "grp1");
     }
 
     #[test]
