@@ -508,7 +508,17 @@ impl Render for AuthScreen {
             .text_color(rgba(crate::theme::TEXT));
 
         if let Some(user) = &self.user {
-            let mut signed_in = root
+            // Top-aligned (not centered) so the home screen below the
+            // account header gets the remaining window height.
+            let mut signed_in = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .pt_4()
+                .bg(rgba(crate::theme::BG_APP))
+                .text_color(rgba(crate::theme::TEXT))
                 .child(div().text_xl().child("discord"))
                 .child(div().child(format!("Signed in as {}", user.display_name)))
                 .child(
@@ -611,7 +621,7 @@ impl Render for AuthScreen {
                 }
             }
             if let Some(home) = self.home.clone() {
-                signed_in = signed_in.child(home);
+                signed_in = signed_in.child(div().flex_1().w_full().min_h_0().child(home));
             }
 
             if self.device_keys_missing {
