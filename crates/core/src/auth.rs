@@ -34,6 +34,23 @@ pub struct UserSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegisterDeviceRequest {
+    pub name: String,
+    pub signing_public_key: String,
+    pub encryption_public_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceSummary {
+    pub id: String,
+    pub user_id: String,
+    pub name: String,
+    pub signing_public_key: String,
+    pub encryption_public_key: String,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthResponse {
     pub access_token: String,
     pub refresh_token: String,

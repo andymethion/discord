@@ -1,5 +1,6 @@
 use discord_core::auth::{
-    AuthResponse, LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest, UserSummary,
+    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RefreshRequest,
+    RegisterDeviceRequest, RegisterRequest, UserSummary,
 };
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -47,6 +48,21 @@ pub fn me(base_url: &str, access_token: &str) -> Result<UserSummary, String> {
 
 fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
+}
+
+pub fn register_device(
+    base_url: &str,
+    access_token: &str,
+    request: &RegisterDeviceRequest,
+) -> Result<DeviceSummary, String> {
+    let body = to_json(request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/devices",
+        Some(&body),
+        Some(access_token),
+    )
 }
 
 fn request_json<T>(

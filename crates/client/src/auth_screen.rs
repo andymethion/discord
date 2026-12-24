@@ -1,8 +1,9 @@
 use crate::auth_api;
 use crate::auth_form::{validate_sign_in, validate_sign_up};
+use crate::device_keys::{generate_device_keys, DeviceKeyPair};
 use crate::session_store::{default_store, SessionStore, StoredSession};
 use crate::text_input::TextInput;
-use discord_core::auth::{RegisterRequest, UserSummary};
+use discord_core::auth::{RegisterDeviceRequest, RegisterRequest, UserSummary};
 use gpui::{
     div, rgba, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window,
@@ -57,7 +58,9 @@ impl AuthScreen {
         if let Ok(user) = auth_api::me(&self.server_url, &stored.access_token) {
             self.status = format!("Signed in as {}", user.display_name);
             self.user = Some(user);
+            let access_token = stored.access_token.clone();
             self.session = Some(stored);
+            self.ensure_device_registered(&access_token);
             return;
         }
 
@@ -71,12 +74,43 @@ impl AuthScreen {
                 let _ = self.store.save(&restored);
                 self.status = format!("Signed in as {}", pair.user.display_name);
                 self.user = Some(pair.user);
+                let access_token = restored.access_token.clone();
                 self.session = Some(restored);
+                self.ensure_device_registered(&access_token);
             }
             Err(_) => {
                 let _ = self.store.clear();
                 self.status = fallback_status;
             }
+        }
+    }
+
+    fn ensure_device_registered(&mut self, access_token: &str) {
+        let keys = match DeviceKeyPair::load_from_keyring() {
+            Ok(Some(_keys)) => return,
+            Ok(None) => {
+                let keys = generate_device_keys();
+                if let Err(error) = keys.save_to_keyring() {
+                    self.status = format!("device key storage failed: {error}");
+                    return;
+                }
+                keys
+            }
+            Err(error) => {
+                self.status = format!("device keys unavailable: {error}");
+                return;
+            }
+        };
+
+        let request = RegisterDeviceRequest {
+            name: format!("{} desktop", std::env::consts::OS),
+            signing_public_key: keys.signing_public_key().to_string(),
+            encryption_public_key: keys.encryption_public_key().to_string(),
+        };
+        if let Err(error) =
+            crate::auth_api::register_device(&self.server_url, access_token, &request)
+        {
+            self.status = format!("{} (device registration failed: {error})", self.status);
         }
     }
 
@@ -140,9 +174,11 @@ impl AuthScreen {
                     user: response.user.clone(),
                 };
                 let _ = self.store.save(&stored);
+                let access_token = stored.access_token.clone();
                 self.session = Some(stored);
                 self.status = format!("Signed in as {}", response.user.display_name);
                 self.user = Some(response.user);
+                self.ensure_device_registered(&access_token);
             }
             Err(error) => {
                 self.status = error;

@@ -11,7 +11,8 @@ use axum::{
     Json,
 };
 use discord_core::auth::{
-    AuthResponse, LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest, UserSummary,
+    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RefreshRequest,
+    RegisterDeviceRequest, RegisterRequest, UserSummary,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -228,6 +229,63 @@ pub async fn logout(
         .await
         .map_err(map_auth_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn register_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<RegisterDeviceRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let name = request.name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "device name must be 1-64 characters",
+        ));
+    }
+    let device = super::devices::create_device(
+        &state.pool,
+        user.user_id,
+        name,
+        &request.signing_public_key,
+        &request.encryption_public_key,
+    )
+    .await
+    .map_err(|db_error| {
+        tracing::error!(error = %db_error, "register device failed");
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "internal server error",
+        )
+    })?;
+
+    sqlx::query("UPDATE sessions SET device_id = $1 WHERE id = $2")
+        .bind(device.id)
+        .bind(user.session_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|db_error| {
+            tracing::error!(error = %db_error, "link session to device failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(DeviceSummary {
+            id: device.id.to_string(),
+            user_id: device.user_id.to_string(),
+            name: device.name,
+            signing_public_key: device.signing_public_key,
+            encryption_public_key: device.encryption_public_key,
+            revoked: device.revoked,
+        }),
+    ))
 }
 
 pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<UserSummary>> {
