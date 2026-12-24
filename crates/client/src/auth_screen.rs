@@ -61,6 +61,14 @@ impl AuthScreen {
         screen
     }
 
+    /// Test support: enter the signed-in state without a keychain or
+    /// network round-trip so captures can render that branch.
+    #[cfg(test)]
+    pub(crate) fn seed_signed_in_for_test(&mut self, user: UserSummary, session: StoredSession) {
+        self.user = Some(user);
+        self.session = Some(session);
+    }
+
     fn restore_session(&mut self, fallback_status: String) {
         let stored = match self.store.load() {
             Ok(Some(stored)) => stored,

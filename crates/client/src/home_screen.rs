@@ -6408,11 +6408,28 @@ mod tests {
         let auth_window = cx
             .open_window(size(px(1100.0), px(700.0)), |_, cx| {
                 cx.new(|cx| {
-                    crate::auth_screen::AuthScreen::new(
+                    let mut screen = crate::auth_screen::AuthScreen::new(
                         cx,
                         "http://127.0.0.1:8080".to_string(),
                         "Server: ok".to_string(),
-                    )
+                    );
+                    let user = discord_core::auth::UserSummary {
+                        id: "user-owner".to_string(),
+                        email: "moi@example.com".to_string(),
+                        username: "moi".to_string(),
+                        display_name: "Moi".to_string(),
+                    };
+                    screen.seed_signed_in_for_test(
+                        user.clone(),
+                        crate::session_store::StoredSession {
+                            access_token: "token".to_string(),
+                            refresh_token: "refresh".to_string(),
+                            expires_at_ms: None,
+                            device_id: Some("device-1".to_string()),
+                            user,
+                        },
+                    );
+                    screen
                 })
             })
             .expect("open auth window");
