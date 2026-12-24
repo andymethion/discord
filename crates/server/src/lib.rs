@@ -1,5 +1,7 @@
 pub mod auth;
 pub mod config;
+pub mod conversations;
+pub mod conversations_api;
 pub mod db;
 pub mod messages;
 pub mod messages_api;
@@ -36,6 +38,11 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/refresh", axum::routing::post(auth::api::refresh))
         .route("/auth/logout", axum::routing::post(auth::api::logout))
         .route("/auth/me", get(auth::api::me))
+        .route("/users/search", get(auth::api::search_users_handler))
+        .route(
+            "/users/{id}/devices",
+            get(auth::api::list_user_devices_handler),
+        )
         .route(
             "/auth/recovery-vault",
             axum::routing::put(auth::api::set_recovery_vault).get(auth::api::get_recovery_vault),
@@ -47,6 +54,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/devices/{id}/revoke",
             axum::routing::post(auth::api::revoke_device),
+        )
+        .route(
+            "/devices/{id}/key-packages",
+            axum::routing::post(auth::api::publish_key_package),
+        )
+        .route(
+            "/devices/{id}/key-packages/next",
+            get(auth::api::fetch_next_key_package),
         )
         .route(
             "/servers",
@@ -73,6 +88,33 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/servers/{server_id}/channels/{channel_id}/messages/{message_id}",
             axum::routing::put(messages_api::edit_message).delete(messages_api::delete_message),
+        )
+        .route(
+            "/conversations/direct",
+            axum::routing::post(conversations_api::create_direct_conversation)
+                .get(conversations_api::list_direct_conversations_handler),
+        )
+        .route(
+            "/conversations/direct/pending-welcomes",
+            get(conversations_api::list_pending_welcomes_handler),
+        )
+        .route(
+            "/conversations/direct/{id}/welcome",
+            axum::routing::post(conversations_api::store_welcome_handler),
+        )
+        .route(
+            "/conversations/direct/welcomes/{id}/consumed",
+            axum::routing::post(conversations_api::mark_welcome_consumed_handler),
+        )
+        .route(
+            "/conversations/direct/{id}/commits",
+            axum::routing::post(conversations_api::store_commit_handler)
+                .get(conversations_api::list_commits_handler),
+        )
+        .route(
+            "/conversations/direct/{id}/messages",
+            axum::routing::post(conversations_api::send_direct_message_handler)
+                .get(conversations_api::list_direct_messages_handler),
         )
         .with_state(state)
 }

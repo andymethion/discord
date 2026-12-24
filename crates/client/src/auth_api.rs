@@ -1,6 +1,12 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{
-    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RecoveryVaultResponse,
-    RefreshRequest, RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, UserSummary,
+    AuthResponse, DeviceSummary, KeyPackageResponse, LoginRequest, LogoutRequest,
+    PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest, RegisterDeviceRequest,
+    RegisterRequest, SetRecoveryVaultRequest, UserSummary,
+};
+use discord_core::conversations::{
+    CreateDirectConversationRequest, DirectConversationResponse, DirectMessageSummary,
+    PendingWelcomeSummary, SendDirectMessageRequest, StoreWelcomeRequest, StoreWelcomeResponse,
 };
 use discord_core::messages::{CreateMessageRequest, MessageSummary};
 use discord_core::servers::{
@@ -293,6 +299,232 @@ pub fn delete_message(
     Ok(())
 }
 
+pub fn publish_key_package(
+    base_url: &str,
+    access_token: &str,
+    device_id: &str,
+    key_package: &[u8],
+    hash_ref: &[u8],
+) -> Result<KeyPackageResponse, String> {
+    let request = PublishKeyPackageRequest {
+        key_package_b64: STANDARD.encode(key_package),
+        hash_ref_b64: STANDARD.encode(hash_ref),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/devices/{device_id}/key-packages"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn create_direct_conversation(
+    base_url: &str,
+    access_token: &str,
+    peer_user_id: &str,
+    peer_device_id: &str,
+) -> Result<DirectConversationResponse, String> {
+    let request = CreateDirectConversationRequest {
+        peer_user_id: peer_user_id.to_string(),
+        peer_device_id: peer_device_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/conversations/direct",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn store_welcome(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    recipient_user_id: &str,
+    welcome_bytes: &[u8],
+    commit_bytes: &[u8],
+) -> Result<StoreWelcomeResponse, String> {
+    let request = StoreWelcomeRequest {
+        recipient_user_id: recipient_user_id.to_string(),
+        welcome_b64: STANDARD.encode(welcome_bytes),
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/welcome"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_pending_welcomes(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<PendingWelcomeSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/conversations/direct/pending-welcomes",
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn mark_welcome_consumed(
+    base_url: &str,
+    access_token: &str,
+    welcome_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/welcomes/{welcome_id}/consumed"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn send_direct_message(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    ciphertext: &[u8],
+) -> Result<DirectMessageSummary, String> {
+    let request = SendDirectMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/messages"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_direct_messages(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<DirectMessageSummary>, String> {
+    let mut path = format!("/conversations/direct/{conversation_id}/messages?limit={limit}");
+    if let Some(before_ms) = before_ms {
+        path.push_str(&format!("&before={before_ms}"));
+    }
+    request_json(base_url, "GET", &path, None, Some(access_token))
+}
+
+pub fn search_users(
+    base_url: &str,
+    access_token: &str,
+    query: &str,
+) -> Result<Vec<UserSummary>, String> {
+    let encoded = query
+        .chars()
+        .map(|ch| match ch {
+            ' ' => "%20".to_string(),
+            '&' => "%26".to_string(),
+            '=' => "%3D".to_string(),
+            '#' => "%23".to_string(),
+            other => other.to_string(),
+        })
+        .collect::<String>();
+    request_json(
+        base_url,
+        "GET",
+        &format!("/users/search?q={encoded}"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn list_user_devices(
+    base_url: &str,
+    access_token: &str,
+    user_id: &str,
+) -> Result<Vec<DeviceSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/users/{user_id}/devices"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn list_direct_conversations(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<discord_core::conversations::DirectConversationListItem>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/conversations/direct",
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn fetch_next_key_package(
+    base_url: &str,
+    access_token: &str,
+    device_id: &str,
+) -> Result<discord_core::auth::KeyPackageResponse, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/devices/{device_id}/key-packages/next"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn store_commit(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    commit_bytes: &[u8],
+) -> Result<discord_core::conversations::CommitSummary, String> {
+    let request = discord_core::conversations::StoreCommitRequest {
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/commits"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_commits(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+) -> Result<Vec<discord_core::conversations::CommitSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/conversations/direct/{conversation_id}/commits"),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -383,8 +615,8 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_channel, create_server, delete_message, edit_message, list_messages, login,
-        send_message,
+        create_channel, create_server, delete_message, edit_message, list_direct_conversations,
+        list_messages, list_user_devices, login, search_users, send_message,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -495,6 +727,44 @@ mod tests {
         let base = spawn_one_shot_server("204 No Content", "");
 
         delete_message(&base, "token", "srv1", "chan1", "msg1").unwrap();
+    }
+
+    #[test]
+    fn search_users_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"user2","email":"ben@example.com","username":"ben","display_name":"Ben"}]"#,
+        );
+
+        let results = search_users(&base, "token", "ben").unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].username, "ben");
+    }
+
+    #[test]
+    fn list_user_devices_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"dev1","user_id":"user2","name":"Desktop","signing_public_key":"s","encryption_public_key":"e","revoked":false}]"#,
+        );
+
+        let devices = list_user_devices(&base, "token", "user2").unwrap();
+
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "Desktop");
+    }
+
+    #[test]
+    fn list_direct_conversations_parses_items() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"conversation_id":"conv1","peer_user_id":"user2","peer_username":"ben","peer_display_name":"Ben"}]"#,
+        );
+
+        let conversations = list_direct_conversations(&base, "token").unwrap();
+
+        assert_eq!(conversations[0].peer_username, "ben");
     }
 
     #[test]

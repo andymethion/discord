@@ -1,3 +1,4 @@
+use crate::conversations::DirectMessageSummary;
 use crate::messages::MessageSummary;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,8 @@ pub struct RealtimeEvent {
     pub author_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<MessageSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_message: Option<DirectMessageSummary>,
 }
 
 impl RealtimeEvent {
@@ -19,6 +22,7 @@ impl RealtimeEvent {
             channel_id: message.channel_id.clone(),
             author_id: Some(message.author_id.clone()),
             message: Some(message),
+            direct_message: None,
         }
     }
 
@@ -28,6 +32,7 @@ impl RealtimeEvent {
             channel_id: message.channel_id.clone(),
             author_id: Some(message.author_id.clone()),
             message: Some(message),
+            direct_message: None,
         }
     }
 
@@ -37,6 +42,7 @@ impl RealtimeEvent {
             channel_id: message.channel_id.clone(),
             author_id: Some(message.author_id.clone()),
             message: Some(message),
+            direct_message: None,
         }
     }
 
@@ -46,6 +52,7 @@ impl RealtimeEvent {
             channel_id: server_id.to_string(),
             author_id: Some(user_id.to_string()),
             message: None,
+            direct_message: None,
         }
     }
 
@@ -55,6 +62,17 @@ impl RealtimeEvent {
             channel_id: server_id.to_string(),
             author_id: Some(user_id.to_string()),
             message: None,
+            direct_message: None,
+        }
+    }
+
+    pub fn direct_message_created(message: DirectMessageSummary) -> Self {
+        Self {
+            event_type: "direct_message.created".to_string(),
+            channel_id: message.conversation_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: Some(message),
         }
     }
 
@@ -64,6 +82,7 @@ impl RealtimeEvent {
             channel_id: channel_id.to_string(),
             author_id: Some(author_id.to_string()),
             message: None,
+            direct_message: None,
         }
     }
 }

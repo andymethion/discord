@@ -7,6 +7,7 @@ version.workspace = true
 base64 = "0.23.1"
 bip39 = "3.0.0"
 chacha20poly1305 = "0.11.0"
+dirs = "7.0.0"
 discord-core = { path = "../core" }
 dotenvy = "0.15.7"
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
@@ -15,6 +16,10 @@ getrandom = { version = "0.4.4", features = ["sys_rng"] }
 gpui = "0.3"
 gpui_platform = "0.3"
 keyring = "4.2.0"
+openmls = "0.10.0"
+openmls_basic_credential = "0.7.0"
+openmls_rust_crypto = "0.7.0"
+openmls_sqlite_storage = "0.4.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"

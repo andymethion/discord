@@ -29,5 +29,11 @@ pub async fn run_scylla_schema(session: &Session) -> Result<(), scylla::errors::
             (),
         )
         .await?;
+    session
+        .query_unpaged(
+            "CREATE TABLE IF NOT EXISTS discord.direct_messages (conversation_id uuid, created_at_ms bigint, id uuid, sender_id uuid, ciphertext blob, PRIMARY KEY ((conversation_id), created_at_ms, id)) WITH CLUSTERING ORDER BY (created_at_ms DESC, id DESC)",
+            (),
+        )
+        .await?;
     Ok(())
 }

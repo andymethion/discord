@@ -81,7 +81,18 @@ pub async fn websocket_handler(
                     Ok(true) => {
                         subscribed.insert(channel_id.to_string());
                     }
-                    Ok(false) => {}
+                    Ok(false) => {
+                        if crate::conversations::user_is_direct_participant(
+                            &state.pool,
+                            channel_id,
+                            user.user_id,
+                        )
+                        .await
+                        .unwrap_or(false)
+                        {
+                            subscribed.insert(channel_id.to_string());
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!(error = %error, "channel subscription check failed");
                     }

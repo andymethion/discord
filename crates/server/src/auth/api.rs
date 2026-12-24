@@ -10,9 +10,11 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{
-    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RecoveryVaultResponse,
-    RefreshRequest, RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, UserSummary,
+    AuthResponse, DeviceSummary, KeyPackageResponse, LoginRequest, LogoutRequest,
+    PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest, RegisterDeviceRequest,
+    RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -393,6 +395,142 @@ pub async fn revoke_device(
         ));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn publish_key_package(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+    Json(request): Json<PublishKeyPackageRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let key_package = STANDARD.decode(&request.key_package_b64).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "key_package_b64 must be valid base64",
+        )
+    })?;
+    let hash_ref = STANDARD.decode(&request.hash_ref_b64).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "hash_ref_b64 must be valid base64",
+        )
+    })?;
+    if key_package.is_empty() || hash_ref.is_empty() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "key package and hash reference must not be empty",
+        ));
+    }
+
+    let record = super::devices::store_key_package(
+        &state.pool,
+        user.user_id,
+        device_id,
+        &key_package,
+        &hash_ref,
+    )
+    .await
+    .map_err(|device_error| match device_error {
+        super::devices::DeviceError::NotFound => {
+            error(StatusCode::NOT_FOUND, "not_found", "device not found")
+        }
+        super::devices::DeviceError::Database(db_error) => {
+            tracing::error!(error = %db_error, "publish key package failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        }
+    })?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(KeyPackageResponse {
+            id: record.id.to_string(),
+            device_id: record.device_id.to_string(),
+            key_package_b64: STANDARD.encode(&record.key_package),
+            hash_ref_b64: STANDARD.encode(&record.hash_ref),
+        }),
+    ))
+}
+
+pub async fn fetch_next_key_package(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+) -> ApiResult<Json<KeyPackageResponse>> {
+    let record = super::devices::fetch_next_key_package(&state.pool, device_id)
+        .await
+        .map_err(|db_error| {
+            tracing::error!(error = %db_error, "fetch key package failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no key package available",
+            )
+        })?;
+
+    Ok(Json(KeyPackageResponse {
+        id: record.id.to_string(),
+        device_id: record.device_id.to_string(),
+        key_package_b64: STANDARD.encode(&record.key_package),
+        hash_ref_b64: STANDARD.encode(&record.hash_ref),
+    }))
+}
+
+pub async fn search_users_handler(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Vec<UserSummary>>> {
+    let query = params.get("q").map(String::as_str).unwrap_or_default();
+    let users = super::users::search_users(&state.pool, query)
+        .await
+        .map_err(map_auth_error)?;
+    Ok(Json(users))
+}
+
+pub async fn list_user_devices_handler(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    axum::extract::Path(user_id): axum::extract::Path<Uuid>,
+) -> ApiResult<Json<Vec<DeviceSummary>>> {
+    let devices = super::devices::list_devices(&state.pool, user_id)
+        .await
+        .map_err(|db_error| {
+            tracing::error!(error = %db_error, "list user devices failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?;
+
+    Ok(Json(
+        devices
+            .into_iter()
+            .filter(|device| !device.revoked)
+            .map(|device| DeviceSummary {
+                id: device.id.to_string(),
+                user_id: device.user_id.to_string(),
+                name: device.name,
+                signing_public_key: device.signing_public_key,
+                encryption_public_key: device.encryption_public_key,
+                revoked: device.revoked,
+            })
+            .collect(),
+    ))
 }
 
 pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<UserSummary>> {
