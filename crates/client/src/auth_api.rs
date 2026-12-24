@@ -5,8 +5,8 @@ use discord_core::auth::{
     RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
 use discord_core::conversations::{
-    CreateDirectConversationRequest, DirectConversationResponse, PendingWelcomeSummary,
-    StoreWelcomeRequest, StoreWelcomeResponse,
+    CreateDirectConversationRequest, DirectConversationResponse, DirectMessageSummary,
+    PendingWelcomeSummary, SendDirectMessageRequest, StoreWelcomeRequest, StoreWelcomeResponse,
 };
 use discord_core::messages::{CreateMessageRequest, MessageSummary};
 use discord_core::servers::{
@@ -392,6 +392,39 @@ pub fn mark_welcome_consumed(
         return Err(format!("{status}: {response}"));
     }
     Ok(())
+}
+
+pub fn send_direct_message(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    ciphertext: &[u8],
+) -> Result<DirectMessageSummary, String> {
+    let request = SendDirectMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/messages"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_direct_messages(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<DirectMessageSummary>, String> {
+    let mut path = format!("/conversations/direct/{conversation_id}/messages?limit={limit}");
+    if let Some(before_ms) = before_ms {
+        path.push_str(&format!("&before={before_ms}"));
+    }
+    request_json(base_url, "GET", &path, None, Some(access_token))
 }
 
 fn request_json<T>(

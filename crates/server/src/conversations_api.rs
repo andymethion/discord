@@ -12,8 +12,8 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::conversations::{
-    CreateDirectConversationRequest, DirectConversationResponse, PendingWelcomeSummary,
-    StoreWelcomeRequest, StoreWelcomeResponse,
+    CreateDirectConversationRequest, DirectConversationResponse, DirectMessageSummary,
+    PendingWelcomeSummary, SendDirectMessageRequest, StoreWelcomeRequest, StoreWelcomeResponse,
 };
 use uuid::Uuid;
 
@@ -42,6 +42,14 @@ fn map_conversation_error(conversation_error: ConversationError) -> (StatusCode,
         }
         ConversationError::NotFound => error(StatusCode::NOT_FOUND, "not_found", "not found"),
         ConversationError::Forbidden => error(StatusCode::FORBIDDEN, "forbidden", "forbidden"),
+        ConversationError::Store(store_error) => {
+            tracing::error!(error = %store_error, "direct message store request failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        }
         ConversationError::Database(db_error) => {
             tracing::error!(error = %db_error, "conversation request failed");
             error(
@@ -155,6 +163,80 @@ pub async fn list_pending_welcomes_handler(
             })
             .collect(),
     ))
+}
+
+fn direct_summary(record: &crate::conversations::DirectMessageRecord) -> DirectMessageSummary {
+    DirectMessageSummary {
+        id: record.id.to_string(),
+        conversation_id: record.conversation_id.to_string(),
+        sender_user_id: record.sender_user_id.to_string(),
+        ciphertext_b64: STANDARD.encode(&record.ciphertext),
+        created_at_ms: record.created_at_ms,
+    }
+}
+
+pub async fn send_direct_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<SendDirectMessageRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
+    let record = crate::conversations::send_direct_message(
+        &state.pool,
+        scylla,
+        conversation_id,
+        user.user_id,
+        &ciphertext,
+    )
+    .await
+    .map_err(map_conversation_error)?;
+    let summary = direct_summary(&record);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::direct_message_created(summary.clone()),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(summary)))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct DirectHistoryQuery {
+    pub limit: Option<u32>,
+    pub before: Option<i64>,
+}
+
+pub async fn list_direct_messages_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<DirectHistoryQuery>,
+) -> ApiResult<Json<Vec<DirectMessageSummary>>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let messages = crate::conversations::list_direct_messages(
+        &state.pool,
+        scylla,
+        conversation_id,
+        user.user_id,
+        query.limit.unwrap_or(50),
+        query.before,
+    )
+    .await
+    .map_err(map_conversation_error)?;
+    Ok(Json(messages.iter().map(direct_summary).collect()))
 }
 
 pub async fn mark_welcome_consumed_handler(

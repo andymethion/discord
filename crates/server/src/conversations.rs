@@ -15,6 +15,8 @@ pub enum ConversationError {
     Forbidden,
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
+    #[error("message store error: {0}")]
+    Store(String),
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -64,6 +66,30 @@ pub async fn create_or_get_direct_conversation(
     Ok(record)
 }
 
+async fn conversation_pair(
+    pool: &PgPool,
+    conversation_id: Uuid,
+) -> Result<(Uuid, Uuid), ConversationError> {
+    let pair: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT user_a_id, user_b_id FROM direct_conversations WHERE id = $1")
+            .bind(conversation_id)
+            .fetch_optional(pool)
+            .await?;
+    pair.ok_or(ConversationError::NotFound)
+}
+
+pub async fn user_is_direct_participant(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, ConversationError> {
+    match conversation_pair(pool, conversation_id).await {
+        Ok((user_a_id, user_b_id)) => Ok(user_a_id == user_id || user_b_id == user_id),
+        Err(ConversationError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn store_welcome(
     pool: &PgPool,
     conversation_id: Uuid,
@@ -72,15 +98,7 @@ pub async fn store_welcome(
     welcome_bytes: &[u8],
     commit_bytes: &[u8],
 ) -> Result<Uuid, ConversationError> {
-    let pair: Option<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT user_a_id, user_b_id FROM direct_conversations WHERE id = $1")
-            .bind(conversation_id)
-            .fetch_optional(pool)
-            .await?;
-
-    let Some((user_a_id, user_b_id)) = pair else {
-        return Err(ConversationError::NotFound);
-    };
+    let (user_a_id, user_b_id) = conversation_pair(pool, conversation_id).await?;
     let participants = [user_a_id, user_b_id];
     if !participants.contains(&sender_user_id) {
         return Err(ConversationError::Forbidden);
@@ -121,6 +139,122 @@ pub async fn list_pending_welcomes(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectMessageRecord {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub ciphertext: Vec<u8>,
+    pub created_at_ms: i64,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub async fn send_direct_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    sender_user_id: Uuid,
+    ciphertext: &[u8],
+) -> Result<DirectMessageRecord, ConversationError> {
+    if ciphertext.is_empty() || ciphertext.len() > 65_536 {
+        return Err(ConversationError::Validation {
+            field: "ciphertext",
+            message: "must be 1-65536 bytes".to_string(),
+        });
+    }
+    if !user_is_direct_participant(pool, conversation_id, sender_user_id).await? {
+        // Distinguish a missing conversation from a non-participant.
+        conversation_pair(pool, conversation_id).await?;
+        return Err(ConversationError::Forbidden);
+    }
+
+    let id = Uuid::now_v7();
+    let created_at_ms = now_ms();
+    scylla
+        .query_unpaged(
+            "INSERT INTO discord.direct_messages (conversation_id, created_at_ms, id, sender_id, ciphertext) VALUES (?, ?, ?, ?, ?)",
+            (
+                conversation_id,
+                created_at_ms,
+                id,
+                sender_user_id,
+                ciphertext.to_vec(),
+            ),
+        )
+        .await
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+
+    Ok(DirectMessageRecord {
+        id,
+        conversation_id,
+        sender_user_id,
+        ciphertext: ciphertext.to_vec(),
+        created_at_ms,
+    })
+}
+
+pub async fn list_direct_messages(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    actor_user_id: Uuid,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<DirectMessageRecord>, ConversationError> {
+    if !user_is_direct_participant(pool, conversation_id, actor_user_id).await? {
+        conversation_pair(pool, conversation_id).await?;
+        return Err(ConversationError::Forbidden);
+    }
+    let limit = limit.clamp(1, 100) as i32;
+
+    let result = match before_ms {
+        Some(before_ms) => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.direct_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (conversation_id, before_ms, limit),
+                )
+                .await
+        }
+        None => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.direct_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (conversation_id, limit),
+                )
+                .await
+        }
+    }
+    .map_err(|error| ConversationError::Store(error.to_string()))?;
+
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64)>()
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+
+    let mut messages = Vec::new();
+    for row in rows {
+        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms) =
+            row.map_err(|error| ConversationError::Store(error.to_string()))?;
+        messages.push(DirectMessageRecord {
+            id,
+            conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+        });
+    }
+    Ok(messages)
 }
 
 pub async fn mark_welcome_consumed(

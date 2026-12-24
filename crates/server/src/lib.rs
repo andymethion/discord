@@ -100,5 +100,10 @@ pub fn app(state: AppState) -> Router {
             "/conversations/direct/welcomes/{id}/consumed",
             axum::routing::post(conversations_api::mark_welcome_consumed_handler),
         )
+        .route(
+            "/conversations/direct/{id}/messages",
+            axum::routing::post(conversations_api::send_direct_message_handler)
+                .get(conversations_api::list_direct_messages_handler),
+        )
         .with_state(state)
 }
