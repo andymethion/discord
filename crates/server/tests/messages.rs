@@ -1,7 +1,7 @@
 use discord_server::auth::users::{register_user, NewUser};
 use discord_server::db::scylla::{connect_session, run_scylla_schema};
 use discord_server::db::{connect_pool, run_migrations};
-use discord_server::messages::{list_messages, send_message, MessageError};
+use discord_server::messages::{edit_message_in_server, list_messages, send_message, MessageError};
 use discord_server::servers::{create_channel, create_server, EncryptionMode};
 use uuid::Uuid;
 
@@ -137,4 +137,87 @@ async fn history_returns_newest_first_and_pages_backwards() {
     .unwrap();
     let bodies: Vec<&str> = older.iter().map(|message| message.body.as_str()).collect();
     assert_eq!(bodies, vec!["first"]);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn author_can_edit_own_message_only() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let session = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&session).await.unwrap();
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "uma@example.com".to_string(),
+            username: "uma".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let other = register_user(
+        &pool,
+        NewUser {
+            email: "victor@example.com".to_string(),
+            username: "victor".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let server = create_server(
+        &pool,
+        owner.id,
+        "Uma's community",
+        EncryptionMode::Unencrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(server.id)
+        .bind(other.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let channel = create_channel(&pool, server.id, owner.id, "general")
+        .await
+        .unwrap();
+    let message = send_message(&pool, &session, channel.id, owner.id, "original")
+        .await
+        .unwrap();
+
+    let forbidden = edit_message_in_server(
+        &pool, &session, server.id, channel.id, message.id, other.id, "hijacked",
+    )
+    .await;
+    assert!(matches!(forbidden, Err(MessageError::Forbidden)));
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let edited = edit_message_in_server(
+        &pool,
+        &session,
+        server.id,
+        channel.id,
+        message.id,
+        owner.id,
+        "edited body",
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited.body, "edited body");
+    assert!(edited.edited_at_ms.is_some());
+    assert!(edited.edited_at_ms.unwrap() >= message.created_at_ms);
 }

@@ -22,6 +22,15 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn message_updated(message: MessageSummary) -> Self {
+        Self {
+            event_type: "message.updated".to_string(),
+            channel_id: message.channel_id.clone(),
+            author_id: Some(message.author_id.clone()),
+            message: Some(message),
+        }
+    }
+
     pub fn typing_start(channel_id: &str, author_id: &str) -> Self {
         Self {
             event_type: "typing.start".to_string(),

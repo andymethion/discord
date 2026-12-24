@@ -252,6 +252,27 @@ pub fn list_messages(
     request_json(base_url, "GET", &path, None, Some(access_token))
 }
 
+pub fn edit_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+    body: &str,
+) -> Result<MessageSummary, String> {
+    let request = CreateMessageRequest {
+        body: body.to_string(),
+    };
+    let payload = to_json(&request)?;
+    request_json(
+        base_url,
+        "PUT",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages/{message_id}"),
+        Some(&payload),
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -341,7 +362,7 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_channel, create_server, list_messages, login, send_message};
+    use super::{create_channel, create_server, edit_message, list_messages, login, send_message};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -431,6 +452,19 @@ mod tests {
 
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].body, "second");
+    }
+
+    #[test]
+    fn edit_message_parses_the_updated_summary() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"id":"msg1","channel_id":"chan1","author_id":"user1","body":"edited","created_at_ms":123,"edited_at_ms":456}"#,
+        );
+
+        let edited = edit_message(&base, "token", "srv1", "chan1", "msg1", "edited").unwrap();
+
+        assert_eq!(edited.body, "edited");
+        assert_eq!(edited.edited_at_ms, Some(456));
     }
 
     #[test]

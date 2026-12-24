@@ -70,5 +70,9 @@ pub fn app(state: AppState) -> Router {
             "/servers/{server_id}/channels/{channel_id}/messages",
             axum::routing::post(messages_api::send_message).get(messages_api::list_messages),
         )
+        .route(
+            "/servers/{server_id}/channels/{channel_id}/messages/{message_id}",
+            axum::routing::put(messages_api::edit_message),
+        )
         .with_state(state)
 }

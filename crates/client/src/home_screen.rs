@@ -10,6 +10,7 @@ use gpui::{
 pub struct HomeScreen {
     server_url: String,
     access_token: String,
+    current_user_id: String,
     servers: Vec<ServerSummary>,
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
@@ -23,6 +24,8 @@ pub struct HomeScreen {
     show_new_channel: bool,
     new_channel_name: Entity<TextInput>,
     composer_input: Entity<TextInput>,
+    editing_message_id: Option<String>,
+    edit_input: Entity<TextInput>,
     invite_code: Option<String>,
     realtime_key: Option<String>,
     realtime_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -30,10 +33,16 @@ pub struct HomeScreen {
 }
 
 impl HomeScreen {
-    pub fn new(cx: &mut Context<Self>, server_url: String, access_token: String) -> Self {
+    pub fn new(
+        cx: &mut Context<Self>,
+        server_url: String,
+        access_token: String,
+        current_user_id: String,
+    ) -> Self {
         let mut screen = Self {
             server_url,
             access_token,
+            current_user_id,
             servers: Vec::new(),
             selected_server_id: None,
             channels: Vec::new(),
@@ -47,6 +56,8 @@ impl HomeScreen {
             show_new_channel: false,
             new_channel_name: cx.new(|cx| TextInput::new(cx, "Channel name")),
             composer_input: cx.new(|cx| TextInput::new(cx, "Message")),
+            editing_message_id: None,
+            edit_input: cx.new(|cx| TextInput::new(cx, "Edit message")),
             invite_code: None,
             realtime_key: None,
             realtime_stop: None,
@@ -142,27 +153,25 @@ impl HomeScreen {
         self.realtime_stop = Some(stop);
         self.realtime_key = Some(channel_id);
 
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(100))
-                    .await;
-                let mut events = Vec::new();
-                while let Ok(event) = receiver.try_recv() {
-                    events.push(event);
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            let mut events = Vec::new();
+            while let Ok(event) = receiver.try_recv() {
+                events.push(event);
+            }
+            if events.is_empty() {
+                continue;
+            }
+            let updated = this.update(cx, |screen, cx| {
+                for event in events {
+                    screen.apply_realtime_event(event);
                 }
-                if events.is_empty() {
-                    continue;
-                }
-                let updated = this.update(cx, |screen, cx| {
-                    for event in events {
-                        screen.apply_realtime_event(event);
-                    }
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
+                cx.notify();
+            });
+            if updated.is_err() {
+                break;
             }
         })
         .detach();
@@ -181,6 +190,17 @@ impl HomeScreen {
                         .all(|existing| existing.id != message.id)
                     {
                         self.messages.insert(0, message);
+                    }
+                }
+            }
+            "message.updated" => {
+                if let Some(updated) = event.message {
+                    if let Some(existing) = self
+                        .messages
+                        .iter_mut()
+                        .find(|message| message.id == updated.id)
+                    {
+                        *existing = updated;
                     }
                 }
             }
@@ -290,6 +310,54 @@ impl HomeScreen {
             }
             Err(error) => self.status = error,
         }
+        cx.notify();
+    }
+
+    fn start_edit(&mut self, message_id: String, body: String, cx: &mut Context<Self>) {
+        self.editing_message_id = Some(message_id);
+        self.edit_input
+            .update(cx, |input, _| input.set_content(&body));
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id), Some(message_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+            self.editing_message_id.clone(),
+        ) else {
+            return;
+        };
+        let body = self
+            .edit_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::edit_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &message_id,
+            &body,
+        ) {
+            Ok(edited) => {
+                if let Some(existing) = self
+                    .messages
+                    .iter_mut()
+                    .find(|message| message.id == edited.id)
+                {
+                    *existing = edited;
+                }
+                self.editing_message_id = None;
+                self.status = "Message edited".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing_message_id = None;
+        self.edit_input.update(cx, |input, _| input.clear());
         cx.notify();
     }
 
@@ -608,7 +676,7 @@ impl Render for HomeScreen {
                             uniform_list(
                                 "messages",
                                 self.messages.len(),
-                                cx.processor(|screen, range, _window, _cx| {
+                                cx.processor(|screen, range, _window, cx| {
                                     let mut items = Vec::new();
                                     for ix in range {
                                         let Some(message): Option<&MessageSummary> =
@@ -618,25 +686,92 @@ impl Render for HomeScreen {
                                         };
                                         let author_prefix: String =
                                             message.author_id.chars().take(8).collect();
-                                        items.push(
-                                            div()
-                                                .px_4()
-                                                .py_1()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(rgba(0xa6adc8))
-                                                        .child(format!(
-                                                            "{} · {}",
-                                                            author_prefix,
-                                                            format_time_ms(message.created_at_ms)
-                                                        )),
-                                                )
-                                                .child(div().child(message.body.clone())),
-                                        );
+                                        let mut item = div()
+                                            .px_4()
+                                            .py_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div().text_sm().text_color(rgba(0xa6adc8)).child(
+                                                    format!(
+                                                        "{} · {}",
+                                                        author_prefix,
+                                                        format_time_ms(message.created_at_ms)
+                                                    ),
+                                                ),
+                                            )
+                                            .child(div().child(message.body.clone()));
+
+                                        if screen.editing_message_id.as_deref()
+                                            == Some(message.id.as_str())
+                                        {
+                                            item = item.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(screen.edit_input.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("save-edit")
+                                                            .px_3()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0x5865f2))
+                                                            .on_click(cx.listener(
+                                                                |screen, _, _, cx| {
+                                                                    screen.save_edit(cx)
+                                                                },
+                                                            ))
+                                                            .child("Save"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("cancel-edit")
+                                                            .px_3()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .on_click(cx.listener(
+                                                                |screen, _, _, cx| {
+                                                                    screen.cancel_edit(cx)
+                                                                },
+                                                            ))
+                                                            .child("Cancel"),
+                                                    ),
+                                            );
+                                        } else if message.author_id == screen.current_user_id {
+                                            let message_id = message.id.clone();
+                                            let body = message.body.clone();
+                                            item = item.child(
+                                                div()
+                                                    .id(format!("edit-{}", message.id))
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .bg(rgba(0xffffff22))
+                                                    .on_click(cx.listener(
+                                                        move |screen, _, _, cx| {
+                                                            screen.start_edit(
+                                                                message_id.clone(),
+                                                                body.clone(),
+                                                                cx,
+                                                            )
+                                                        },
+                                                    ))
+                                                    .child("Edit"),
+                                            );
+                                        }
+                                        items.push(item);
                                     }
                                     items
                                 }),

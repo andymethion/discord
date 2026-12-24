@@ -1,6 +1,7 @@
 use crate::auth::api::{AuthUser, ErrorBody, ErrorDetail};
 use crate::messages::{
-    list_messages_in_server, send_message_in_server, MessageError, MessageRecord,
+    edit_message_in_server, list_messages_in_server, send_message_in_server, MessageError,
+    MessageRecord,
 };
 use crate::AppState;
 use axum::{
@@ -39,6 +40,9 @@ fn map_message_error(message_error: MessageError) -> (StatusCode, Json<ErrorBody
         MessageError::ChannelNotFound => {
             error(StatusCode::NOT_FOUND, "not_found", "channel not found")
         }
+        MessageError::MessageNotFound => {
+            error(StatusCode::NOT_FOUND, "not_found", "message not found")
+        }
         MessageError::Forbidden => error(StatusCode::FORBIDDEN, "forbidden", "forbidden"),
         MessageError::Database(db_error) => {
             tracing::error!(error = %db_error, "message request failed");
@@ -66,7 +70,7 @@ fn summary(message: &MessageRecord) -> MessageSummary {
         author_id: message.author_id.to_string(),
         body: message.body.clone(),
         created_at_ms: message.created_at_ms,
-        edited_at_ms: None,
+        edited_at_ms: message.edited_at_ms,
     }
 }
 
@@ -78,6 +82,33 @@ fn require_scylla(state: &AppState) -> ApiResult<&scylla::client::session::Sessi
             "message store is not connected",
         )
     })
+}
+
+pub async fn edit_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, message_id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(request): Json<CreateMessageRequest>,
+) -> ApiResult<Json<MessageSummary>> {
+    let scylla = require_scylla(&state)?;
+    let message = edit_message_in_server(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        message_id,
+        user.user_id,
+        &request.body,
+    )
+    .await
+    .map_err(map_message_error)?;
+    let summary = summary(&message);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::message_updated(summary.clone()),
+    )
+    .await;
+    Ok(Json(summary))
 }
 
 #[derive(Debug, Deserialize)]

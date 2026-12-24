@@ -29,6 +29,11 @@ impl TextInput {
         self.cursor = 0;
     }
 
+    pub fn set_content(&mut self, content: &str) {
+        self.content = content.to_string();
+        self.cursor = self.content.len();
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {

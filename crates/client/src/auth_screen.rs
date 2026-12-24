@@ -471,8 +471,14 @@ impl Render for AuthScreen {
             if self.home.is_none() {
                 if let Some(session) = self.session.clone() {
                     let server_url = self.server_url.clone();
+                    let user_id = session.user.id.clone();
                     self.home = Some(cx.new(|cx| {
-                        crate::home_screen::HomeScreen::new(cx, server_url, session.access_token)
+                        crate::home_screen::HomeScreen::new(
+                            cx,
+                            server_url,
+                            session.access_token,
+                            user_id,
+                        )
                     }));
                 }
             }
