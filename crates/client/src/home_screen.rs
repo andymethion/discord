@@ -4625,7 +4625,7 @@ impl Render for HomeScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_image, format_time_ms, group_reactions, typing_due};
+    use super::{decode_image, format_time_ms, group_reactions, typing_due, HomeScreen};
 
     #[test]
     fn typing_is_throttled_to_three_seconds() {
@@ -4689,5 +4689,120 @@ mod tests {
         assert_eq!(format_time_ms(0), "00:00");
         assert_eq!(format_time_ms(3_723_000), "01:02");
         assert_eq!(format_time_ms(86_340_000), "23:59");
+    }
+
+    #[test]
+    #[ignore = "renders offscreen UI screenshots into $SCREENSHOT_DIR"]
+    fn capture_ui_screenshots() {
+        use gpui::{AppContext, px, size};
+
+        let dir = std::env::var("SCREENSHOT_DIR")
+            .unwrap_or_else(|_| "/tmp/opencode/ui-shots".to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let platform = gpui_platform::current_platform(true);
+        let mut cx = gpui::HeadlessAppContext::with_platform(
+            platform.text_system(),
+            std::sync::Arc::new(()),
+            || {
+                Ok(Some(
+                    Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?)
+                        as Box<dyn gpui::PlatformHeadlessRenderer>,
+                ))
+            },
+        );
+
+        let auth_window = cx
+            .open_window(size(px(1100.0), px(700.0)), |_, cx| {
+                cx.new(|cx| {
+                    crate::auth_screen::AuthScreen::new(
+                        cx,
+                        "http://127.0.0.1:8080".to_string(),
+                        "Server: ok".to_string(),
+                    )
+                })
+            })
+            .expect("open auth window");
+        cx.run_until_parked();
+        let auth_image = cx
+            .capture_screenshot(auth_window.into())
+            .expect("capture auth screenshot");
+        auth_image.save(format!("{dir}/auth.png")).unwrap();
+
+        let home_window = cx
+            .open_window(size(px(1100.0), px(700.0)), |_, cx| {
+                cx.new(|cx| {
+                    let mut screen = HomeScreen::new(
+                        cx,
+                        "http://127.0.0.1:8080".to_string(),
+                        "token".to_string(),
+                        "user-owner".to_string(),
+                        "device-1".to_string(),
+                    );
+                    screen.servers = vec![discord_core::servers::ServerSummary {
+                        id: "srv1".to_string(),
+                        name: "Communauté du samedi".to_string(),
+                        encryption_mode: "unencrypted".to_string(),
+                        owner_id: "user-owner".to_string(),
+                        role: "owner".to_string(),
+                    }];
+                    screen.selected_server_id = Some("srv1".to_string());
+                    screen.channels = vec![
+                        discord_core::servers::ChannelSummary {
+                            id: "chan1".to_string(),
+                            server_id: "srv1".to_string(),
+                            name: "général".to_string(),
+                            kind: "text".to_string(),
+                            position: 0,
+                            category_id: None,
+                            is_private: false,
+                            parent_id: None,
+                            thread_root_message_id: None,
+                        },
+                        discord_core::servers::ChannelSummary {
+                            id: "chan2".to_string(),
+                            server_id: "srv1".to_string(),
+                            name: "salon-vocal".to_string(),
+                            kind: "voice".to_string(),
+                            position: 1,
+                            category_id: None,
+                            is_private: false,
+                            parent_id: None,
+                            thread_root_message_id: None,
+                        },
+                    ];
+                    screen.selected_channel_id = Some("chan1".to_string());
+                    screen.messages = vec![
+                        discord_core::messages::MessageSummary {
+                            id: "msg1".to_string(),
+                            channel_id: "chan1".to_string(),
+                            author_id: "user-owner".to_string(),
+                            body: "Bienvenue sur le serveur !".to_string(),
+                            created_at_ms: 3_723_000,
+                            edited_at_ms: None,
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                        },
+                        discord_core::messages::MessageSummary {
+                            id: "msg2".to_string(),
+                            channel_id: "chan1".to_string(),
+                            author_id: "user2".to_string(),
+                            body: "Merci, tout fonctionne parfaitement.".to_string(),
+                            created_at_ms: 3_780_000,
+                            edited_at_ms: None,
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                        },
+                    ];
+                    screen.status = "2 message(s)".to_string();
+                    screen
+                })
+            })
+            .expect("open home window");
+        cx.run_until_parked();
+        let home_image = cx
+            .capture_screenshot(home_window.into())
+            .expect("capture home screenshot");
+        home_image.save(format!("{dir}/home.png")).unwrap();
     }
 }

@@ -13,8 +13,9 @@ dotenvy = "0.15.7"
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 futures-util = "0.3.34"
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
-gpui = "0.3"
+gpui = { version = "0.3", features = ["test-support"] }
 gpui_platform = "0.3"
+gpui_renderer_wgpu = { version = "0.3", features = ["test-support"] }
 image = "0.25.10"
 keyring = "4.2.0"
 livekit = "0.15.0"
