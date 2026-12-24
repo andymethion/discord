@@ -90,6 +90,46 @@ pub async fn find_user_summary(
     }))
 }
 
+pub fn validate_display_name(display_name: &str) -> Result<String, AuthError> {
+    let trimmed = display_name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return Err(AuthError::Validation {
+            field: "display_name",
+            message: "display_name must be between 1 and 64 characters".to_string(),
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn update_display_name(
+    pool: &PgPool,
+    user_id: Uuid,
+    display_name: &str,
+) -> Result<discord_core::auth::UserSummary, AuthError> {
+    let display_name = validate_display_name(display_name)?;
+    #[derive(sqlx::FromRow)]
+    struct UserRow {
+        id: Uuid,
+        email: String,
+        username: String,
+        display_name: String,
+    }
+    let row = sqlx::query_as::<_, UserRow>(
+        "UPDATE users SET display_name = $1 WHERE id = $2 RETURNING id, email, username, display_name",
+    )
+    .bind(display_name)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|row| discord_core::auth::UserSummary {
+        id: row.id.to_string(),
+        email: row.email,
+        username: row.username,
+        display_name: row.display_name,
+    })
+    .ok_or(AuthError::InvalidSession)
+}
+
 pub async fn set_recovery_vault(
     pool: &PgPool,
     user_id: Uuid,
@@ -183,7 +223,10 @@ pub fn validate_password(password: &str) -> Result<(), AuthError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_email, normalize_username, validate_password, validate_profile};
+    use super::{
+        normalize_email, normalize_username, validate_display_name, validate_password,
+        validate_profile,
+    };
 
     #[test]
     fn email_is_trimmed_and_lowercased() {
@@ -215,6 +258,17 @@ mod tests {
     fn short_password_is_rejected() {
         assert!(validate_password("short").is_err());
         assert!(validate_password("long-enough-password").is_ok());
+    }
+
+    #[test]
+    fn display_name_update_is_trimmed_and_bounded() {
+        assert_eq!(
+            validate_display_name("  Alice Cooper  ").unwrap(),
+            "Alice Cooper"
+        );
+        assert!(validate_display_name("   ").is_err());
+        assert!(validate_display_name(&"x".repeat(65)).is_err());
+        assert!(validate_display_name(&"x".repeat(64)).is_ok());
     }
 
     #[test]

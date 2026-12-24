@@ -2,7 +2,7 @@ use super::sessions::{
     logout as revoke_session, refresh as refresh_session, sign_in, start_session,
     verify_access_token, TokenPair,
 };
-use super::users::{find_user_summary, register_user, AuthError, NewUser};
+use super::users::{find_user_summary, register_user, update_display_name, AuthError, NewUser};
 use crate::AppState;
 use axum::{
     extract::{FromRequestParts, State},
@@ -14,7 +14,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{
     AuthResponse, DeviceSummary, KeyPackageResponse, LoginRequest, LogoutRequest,
     PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest, RegisterDeviceRequest,
-    RegisterRequest, SetRecoveryVaultRequest, UserSummary,
+    RegisterRequest, SetRecoveryVaultRequest, UpdateProfileRequest, UserSummary,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -535,4 +535,15 @@ pub async fn list_user_devices_handler(
 
 pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<UserSummary>> {
     summary_response(&state, user.user_id).await
+}
+
+pub async fn update_me(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<UpdateProfileRequest>,
+) -> ApiResult<Json<UserSummary>> {
+    let updated = update_display_name(&state.pool, user.user_id, &request.display_name)
+        .await
+        .map_err(map_auth_error)?;
+    Ok(Json(updated))
 }

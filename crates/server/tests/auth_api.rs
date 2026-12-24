@@ -194,3 +194,74 @@ async fn recovery_vault_round_trips_over_http() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ciphertext"], "encrypted-vault-bytes");
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn update_display_name_over_http() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email":"erin@example.com","username":"erin","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let access = body["access_token"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        "/auth/me",
+        None,
+        json!({"display_name": "Nope"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        "/auth/me",
+        Some(&access),
+        json!({"display_name": "  Erin M.  "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["display_name"], "Erin M.");
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        "/auth/me",
+        Some(&access),
+        json!({"display_name": "   "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(state.clone(), "GET", "/auth/me", Some(&access), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["display_name"], "Erin M.");
+}

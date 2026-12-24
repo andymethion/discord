@@ -22,6 +22,7 @@ pub struct AuthScreen {
     password: Entity<TextInput>,
     confirm_password: Entity<TextInput>,
     recovery_input: Entity<TextInput>,
+    profile_name_input: Entity<TextInput>,
     device_keys_missing: bool,
     status: String,
     recovery_phrase: Option<String>,
@@ -44,6 +45,7 @@ impl AuthScreen {
             password: cx.new(|cx| TextInput::new(cx, "Password")),
             confirm_password: cx.new(|cx| TextInput::new(cx, "Confirm password")),
             recovery_input: cx.new(|cx| TextInput::new(cx, "Recovery phrase")),
+            profile_name_input: cx.new(|cx| TextInput::new(cx, "Display name")),
             device_keys_missing,
             status: initial_status.clone(),
             recovery_phrase: None,
@@ -344,6 +346,28 @@ impl AuthScreen {
         cx.notify();
     }
 
+    fn save_profile_name(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let name = self
+            .profile_name_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::update_profile(&self.server_url, &session.access_token, &name) {
+            Ok(user) => {
+                self.user = Some(user.clone());
+                if let Some(stored) = &mut self.session {
+                    stored.user = user;
+                    let stored = stored.clone();
+                    let _ = self.store.save(&stored);
+                }
+                self.status = "Profile updated".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             let _ = auth_api::logout(&self.server_url, &session.refresh_token);
@@ -495,6 +519,18 @@ impl Render for AuthScreen {
                         .bg(rgba(0x5865f2))
                         .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
                         .child("Sign out"),
+                )
+                .child(field("Display name", self.profile_name_input.clone()))
+                .child(
+                    div()
+                        .id("save-profile")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::BG_RAISED))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.save_profile_name(cx)))
+                        .child("Save profile"),
                 )
                 .child(
                     div()

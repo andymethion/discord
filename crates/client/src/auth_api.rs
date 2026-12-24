@@ -62,6 +62,24 @@ pub fn me(base_url: &str, access_token: &str) -> Result<UserSummary, String> {
     request_json::<UserSummary>(base_url, "GET", "/auth/me", None, Some(access_token))
 }
 
+pub fn update_profile(
+    base_url: &str,
+    access_token: &str,
+    display_name: &str,
+) -> Result<UserSummary, String> {
+    let request = discord_core::auth::UpdateProfileRequest {
+        display_name: display_name.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        "/auth/me",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
 }

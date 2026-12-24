@@ -50,7 +50,7 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/login", axum::routing::post(auth::api::login))
         .route("/auth/refresh", axum::routing::post(auth::api::refresh))
         .route("/auth/logout", axum::routing::post(auth::api::logout))
-        .route("/auth/me", get(auth::api::me))
+        .route("/auth/me", get(auth::api::me).patch(auth::api::update_me))
         .route("/users/search", get(auth::api::search_users_handler))
         .route(
             "/users/{id}/devices",
