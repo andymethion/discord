@@ -523,6 +523,96 @@ pub async fn remove_server_member(
     Ok(())
 }
 
+async fn require_server_owner(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if membership.role != "owner" {
+        return Err(ServerError::Forbidden);
+    }
+    Ok(())
+}
+
+pub async fn rename_server(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+) -> Result<ServerRecord, ServerError> {
+    require_server_owner(pool, server_id, actor_id).await?;
+    let name = validate_server_name(name)?;
+    let record = sqlx::query_as::<_, ServerRecord>(
+        "UPDATE servers SET name = $1 WHERE id = $2 RETURNING id, name, encryption_mode, owner_id",
+    )
+    .bind(name)
+    .bind(server_id)
+    .fetch_optional(pool)
+    .await?;
+    match record {
+        Some(record) => Ok(record),
+        None => Err(ServerError::ServerNotFound),
+    }
+}
+
+pub async fn delete_server(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_server_owner(pool, server_id, actor_id).await?;
+    let result = sqlx::query("DELETE FROM servers WHERE id = $1")
+        .bind(server_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::ServerNotFound);
+    }
+    Ok(())
+}
+
+pub async fn rename_channel(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+) -> Result<ChannelRecord, ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let name = validate_channel_name(name)?;
+    let record = sqlx::query_as::<_, ChannelRecord>(
+        "UPDATE channels SET name = $1 WHERE id = $2 AND server_id = $3 RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
+    )
+    .bind(name)
+    .bind(channel_id)
+    .bind(server_id)
+    .fetch_optional(pool)
+    .await?;
+    match record {
+        Some(record) => Ok(record),
+        None => Err(ServerError::ChannelNotFound),
+    }
+}
+
+pub async fn delete_channel(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let result = sqlx::query("DELETE FROM channels WHERE id = $1 AND server_id = $2")
+        .bind(channel_id)
+        .bind(server_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::ChannelNotFound);
+    }
+    Ok(())
+}
+
 pub async fn require_encrypted_channel_member(
     pool: &PgPool,
     server_id: Uuid,

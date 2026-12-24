@@ -173,3 +173,175 @@ async fn servers_channels_members_and_invite_over_http() {
     assert!(usernames.contains(&"olga"));
     assert!(usernames.contains(&"pete"));
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn rename_and_delete_server_and_channel_over_http() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let owner_token = register(state.clone(), "nadia@example.com", "nadia").await;
+    let guest_token = register(state.clone(), "karim@example.com", "karim").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name": "Club"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({"max_uses": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let code = body["code"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&guest_token),
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name": "general"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let channel_id = body["id"].as_str().unwrap().to_string();
+
+    // Guests cannot manage the server or its channels.
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/servers/{server_id}"),
+        Some(&guest_token),
+        json!({"name": "Hijacked"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/servers/{server_id}/channels/{channel_id}"),
+        Some(&guest_token),
+        json!({"name": "hijacked"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/servers/{server_id}/channels/{channel_id}"),
+        Some(&owner_token),
+        json!({"name": "Annonces"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "annonces");
+
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/servers/{server_id}"),
+        Some(&owner_token),
+        json!({"name": "Clubhouse"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Clubhouse");
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}"),
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{server_id}"),
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{server_id}"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/servers",
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}

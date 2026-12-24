@@ -53,6 +53,8 @@ pub struct HomeScreen {
     show_emoji_picker: bool,
     history_exhausted: bool,
     attach_path_input: Entity<TextInput>,
+    server_name_input: Entity<TextInput>,
+    rename_channel_input: Entity<TextInput>,
     show_new_group: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
@@ -158,6 +160,8 @@ impl HomeScreen {
             show_emoji_picker: false,
             history_exhausted: false,
             attach_path_input: cx.new(|cx| TextInput::new(cx, "File path to attach (optional)")),
+            server_name_input: cx.new(|cx| TextInput::new(cx, "New server name")),
+            rename_channel_input: cx.new(|cx| TextInput::new(cx, "New channel name")),
             show_new_group: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
@@ -3668,6 +3672,98 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn rename_selected_server(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        let name = self
+            .server_name_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::rename_server(&self.server_url, &self.access_token, &server_id, &name) {
+            Ok(server) => {
+                self.status = format!("Server renamed to {}", server.name);
+                self.refresh_servers();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_selected_server(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::delete_server(&self.server_url, &self.access_token, &server_id) {
+            Ok(()) => {
+                self.selected_server_id = None;
+                self.selected_channel_id = None;
+                self.channels.clear();
+                self.server_members.clear();
+                self.messages.clear();
+                self.status = "Server deleted".to_string();
+                self.refresh_servers();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn rename_selected_channel(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .rename_channel_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::rename_channel(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &name,
+        ) {
+            Ok(channel) => {
+                self.status = format!("Channel renamed to {}", channel.name);
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_selected_channel(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        match auth_api::delete_channel(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(()) => {
+                self.selected_channel_id = None;
+                self.messages.clear();
+                self.encrypted_messages.clear();
+                self.status = "Channel deleted".to_string();
+                self.load_channels();
+                self.load_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn grant_channel_access(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -4360,6 +4456,66 @@ impl Render for HomeScreen {
             );
             if self.show_server_tools {
                 channel_column = channel_column
+                    .child(labelled_field(
+                        "New server name",
+                        self.server_name_input.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("rename-server")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.rename_selected_server(cx)),
+                            )
+                            .child("Rename server"),
+                    )
+                    .child(
+                        div()
+                            .id("delete-server")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.delete_selected_server(cx)),
+                            )
+                            .child("Delete server"),
+                    )
+                    .child(labelled_field(
+                        "New channel name",
+                        self.rename_channel_input.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("rename-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.rename_selected_channel(cx)),
+                            )
+                            .child("Rename selected channel"),
+                    )
+                    .child(
+                        div()
+                            .id("delete-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.delete_selected_channel(cx)),
+                            )
+                            .child("Delete selected channel"),
+                    )
                     .child(labelled_field(
                         "Grant access",
                         self.channel_member_input.clone(),
@@ -6239,6 +6395,7 @@ mod tests {
                         },
                     ];
                     screen.selected_channel_id = Some("chan1".to_string());
+                    screen.show_server_tools = true;
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
                             user_id: "user-owner".to_string(),

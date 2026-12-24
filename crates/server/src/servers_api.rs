@@ -1,10 +1,11 @@
 use crate::auth::api::{AuthUser, ErrorBody, ErrorDetail};
 use crate::servers::{
-    create_channel, create_invite, create_server, get_server_with_role, join_server_by_invite,
-    list_channel_commits, list_channels_for_member, list_members_for_member,
-    list_pending_channel_welcomes, list_servers_for_user, mark_channel_welcome_consumed,
-    store_channel_commit, store_channel_welcome, ChannelRecord, EncryptionMode, ServerError,
-    ServerRecord, ServerWithRole,
+    create_channel, create_invite, create_server, delete_channel, delete_server,
+    get_server_with_role, join_server_by_invite, list_channel_commits, list_channels_for_member,
+    list_members_for_member, list_pending_channel_welcomes, list_servers_for_user,
+    mark_channel_welcome_consumed, rename_channel, rename_server, store_channel_commit,
+    store_channel_welcome, ChannelRecord, EncryptionMode, ServerError, ServerRecord,
+    ServerWithRole,
 };
 use crate::AppState;
 use axum::{
@@ -17,7 +18,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::servers::{
     ChannelCommitSummary, ChannelSummary, ChannelWelcomeSummary, CreateChannelRequest,
     CreateInviteRequest, CreateServerRequest, InviteSummary, JoinServerRequest, MemberSummary,
-    ServerSummary, StoreChannelCommitRequest, StoreChannelWelcomeRequest,
+    ServerSummary, StoreChannelCommitRequest, StoreChannelWelcomeRequest, UpdateChannelRequest,
+    UpdateServerRequest,
 };
 use uuid::Uuid;
 
@@ -130,6 +132,58 @@ pub async fn create_server_handler(
         .await
         .map_err(map_server_error)?;
     Ok((StatusCode::CREATED, Json(created_summary(&server, "owner"))))
+}
+
+pub async fn rename_server_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(request): Json<UpdateServerRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let server = rename_server(&state.pool, server_id, user.user_id, &request.name)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(created_summary(&server, "owner")))
+}
+
+pub async fn delete_server_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    delete_server(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn rename_channel_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<UpdateChannelRequest>,
+) -> ApiResult<Json<ChannelSummary>> {
+    let channel = rename_channel(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        &request.name,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(channel_summary(&channel)))
+}
+
+pub async fn delete_channel_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    delete_channel(&state.pool, server_id, channel_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn list_servers(

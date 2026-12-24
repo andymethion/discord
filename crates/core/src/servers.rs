@@ -8,6 +8,11 @@ pub struct CreateServerRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateServerRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerSummary {
     pub id: String,
     pub name: String,
@@ -23,6 +28,11 @@ pub struct CreateChannelRequest {
     pub is_private: bool,
     #[serde(default)]
     pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateChannelRequest {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
