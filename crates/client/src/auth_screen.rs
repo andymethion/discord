@@ -1,0 +1,619 @@
+use crate::auth_api;
+use crate::auth_form::{validate_sign_in, validate_sign_up};
+use crate::device_keys::{generate_device_keys, DeviceKeyPair};
+use crate::session_store::{default_store, SessionStore, StoredSession};
+use crate::text_input::TextInput;
+use discord_core::auth::{RegisterDeviceRequest, RegisterRequest, UserSummary};
+use gpui::{
+    div, rgba, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    SignIn,
+    SignUp,
+}
+
+pub struct AuthScreen {
+    mode: AuthMode,
+    email: Entity<TextInput>,
+    username: Entity<TextInput>,
+    password: Entity<TextInput>,
+    confirm_password: Entity<TextInput>,
+    recovery_input: Entity<TextInput>,
+    device_keys_missing: bool,
+    status: String,
+    recovery_phrase: Option<String>,
+    devices: Vec<discord_core::auth::DeviceSummary>,
+    show_devices: bool,
+    user: Option<UserSummary>,
+    session: Option<StoredSession>,
+    store: Box<dyn SessionStore>,
+    server_url: String,
+}
+
+impl AuthScreen {
+    pub fn new(cx: &mut Context<Self>, server_url: String, initial_status: String) -> Self {
+        let device_keys_missing = !matches!(DeviceKeyPair::load_from_keyring(), Ok(Some(_)));
+        let mut screen = Self {
+            mode: AuthMode::SignIn,
+            email: cx.new(|cx| TextInput::new(cx, "Email")),
+            username: cx.new(|cx| TextInput::new(cx, "Username")),
+            password: cx.new(|cx| TextInput::new(cx, "Password")),
+            confirm_password: cx.new(|cx| TextInput::new(cx, "Confirm password")),
+            recovery_input: cx.new(|cx| TextInput::new(cx, "Recovery phrase")),
+            device_keys_missing,
+            status: initial_status.clone(),
+            recovery_phrase: None,
+            devices: Vec::new(),
+            show_devices: false,
+            user: None,
+            session: None,
+            store: default_store(),
+            server_url,
+        };
+        screen.restore_session(initial_status);
+        screen
+    }
+
+    fn restore_session(&mut self, fallback_status: String) {
+        let stored = match self.store.load() {
+            Ok(Some(stored)) => stored,
+            _ => {
+                self.status = fallback_status;
+                return;
+            }
+        };
+
+        if let Ok(user) = auth_api::me(&self.server_url, &stored.access_token) {
+            self.status = format!("Signed in as {}", user.display_name);
+            self.user = Some(user);
+            let access_token = stored.access_token.clone();
+            self.session = Some(stored);
+            self.ensure_device_registered(&access_token);
+            return;
+        }
+
+        match auth_api::refresh(&self.server_url, &stored.refresh_token) {
+            Ok(pair) => {
+                let restored = StoredSession {
+                    access_token: pair.access_token,
+                    refresh_token: pair.refresh_token,
+                    device_id: stored.device_id.clone(),
+                    user: pair.user.clone(),
+                };
+                let _ = self.store.save(&restored);
+                self.status = format!("Signed in as {}", pair.user.display_name);
+                self.user = Some(pair.user);
+                let access_token = restored.access_token.clone();
+                self.session = Some(restored);
+                self.ensure_device_registered(&access_token);
+            }
+            Err(_) => {
+                let _ = self.store.clear();
+                self.status = fallback_status;
+            }
+        }
+    }
+
+    fn ensure_device_registered(&mut self, access_token: &str) {
+        let keys = match DeviceKeyPair::load_from_keyring() {
+            Ok(Some(_keys)) => {
+                self.device_keys_missing = false;
+                return;
+            }
+            Ok(None) => {
+                match crate::auth_api::get_recovery_vault(&self.server_url, access_token) {
+                    Ok(Some(_ciphertext)) => {
+                        self.device_keys_missing = true;
+                        self.status =
+                            "Enter your recovery phrase to restore this device".to_string();
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.status = format!("could not check for a recovery vault: {error}");
+                        return;
+                    }
+                }
+                let keys = generate_device_keys();
+                if let Err(error) = keys.save_to_keyring() {
+                    self.status = format!("device key storage failed: {error}");
+                    return;
+                }
+                self.device_keys_missing = false;
+                keys
+            }
+            Err(error) => {
+                self.status = format!("device keys unavailable: {error}");
+                return;
+            }
+        };
+
+        let request = RegisterDeviceRequest {
+            name: format!("{} desktop", std::env::consts::OS),
+            signing_public_key: keys.signing_public_key().to_string(),
+            encryption_public_key: keys.encryption_public_key().to_string(),
+        };
+        match crate::auth_api::register_device(&self.server_url, access_token, &request) {
+            Ok(summary) => self.attach_device_id(summary.id),
+            Err(error) => {
+                self.status = format!("{} (device registration failed: {error})", self.status);
+            }
+        }
+    }
+
+    fn generate_recovery_vault(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        self.ensure_device_registered(&session.access_token);
+        let keys = match DeviceKeyPair::load_from_keyring() {
+            Ok(Some(keys)) => keys,
+            Ok(None) => {
+                self.status = "device keys are not available yet".to_string();
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.status = format!("device keys unavailable: {error}");
+                cx.notify();
+                return;
+            }
+        };
+        let phrase = crate::crypto_vault::generate_recovery_phrase();
+        let ciphertext = match crate::crypto_vault::encrypt_vault(&phrase, &keys) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match crate::auth_api::set_recovery_vault(
+            &self.server_url,
+            &session.access_token,
+            &ciphertext,
+        ) {
+            Ok(()) => {
+                self.recovery_phrase = Some(phrase);
+                self.status = "Recovery phrase generated - write it down now".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn restore_device_keys(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        let phrase = self
+            .recovery_input
+            .read_with(cx, |input, _| input.content().to_string());
+
+        let ciphertext =
+            match crate::auth_api::get_recovery_vault(&self.server_url, &session.access_token) {
+                Ok(Some(ciphertext)) => ciphertext,
+                Ok(None) => {
+                    self.status = "no recovery vault exists for this account".to_string();
+                    cx.notify();
+                    return;
+                }
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+
+        let keys = match crate::crypto_vault::decrypt_vault(&phrase, &ciphertext) {
+            Ok(keys) => keys,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        if let Err(error) = keys.save_to_keyring() {
+            self.status = format!("device key storage failed: {error}");
+            cx.notify();
+            return;
+        }
+
+        let request = RegisterDeviceRequest {
+            name: format!("{} desktop", std::env::consts::OS),
+            signing_public_key: keys.signing_public_key().to_string(),
+            encryption_public_key: keys.encryption_public_key().to_string(),
+        };
+        match crate::auth_api::register_device(&self.server_url, &session.access_token, &request) {
+            Ok(summary) => self.attach_device_id(summary.id),
+            Err(error) => {
+                self.status = format!("device registration failed: {error}");
+                cx.notify();
+                return;
+            }
+        }
+
+        self.recovery_input.update(cx, |input, _| input.clear());
+        self.device_keys_missing = false;
+        self.status = "Device keys restored".to_string();
+        cx.notify();
+    }
+
+    fn attach_device_id(&mut self, device_id: String) {
+        let updated = self.session.as_mut().map(|session| {
+            session.device_id = Some(device_id);
+            session.clone()
+        });
+        if let Some(session) = updated {
+            let _ = self.store.save(&session);
+        }
+    }
+
+    fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        match crate::auth_api::list_devices(&self.server_url, &session.access_token) {
+            Ok(devices) => {
+                self.show_devices = true;
+                self.status = format!("{} device(s)", devices.len());
+                self.devices = devices;
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn revoke_device_by_id(&mut self, device_id: String, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        match crate::auth_api::revoke_device(&self.server_url, &session.access_token, &device_id) {
+            Ok(()) => {
+                if session.device_id.as_deref() == Some(device_id.as_str()) {
+                    self.sign_out(cx);
+                    return;
+                }
+                match crate::auth_api::list_devices(&self.server_url, &session.access_token) {
+                    Ok(devices) => self.devices = devices,
+                    Err(error) => self.status = error,
+                }
+                self.status = "Device revoked".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            let _ = auth_api::logout(&self.server_url, &session.refresh_token);
+        }
+        let _ = self.store.clear();
+        self.recovery_input.update(cx, |input, _| input.clear());
+        self.session = None;
+        self.user = None;
+        self.recovery_phrase = None;
+        self.devices.clear();
+        self.show_devices = false;
+        self.status = "Signed out".to_string();
+        cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let email = self
+            .email
+            .read_with(cx, |input, _| input.content().to_string());
+        let password = self
+            .password
+            .read_with(cx, |input, _| input.content().to_string());
+
+        let result = match self.mode {
+            AuthMode::SignIn => {
+                if let Err(error) = validate_sign_in(&email, &password) {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+                auth_api::login(&self.server_url, &email, &password)
+            }
+            AuthMode::SignUp => {
+                let username = self
+                    .username
+                    .read_with(cx, |input, _| input.content().to_string());
+                let confirm = self
+                    .confirm_password
+                    .read_with(cx, |input, _| input.content().to_string());
+                if let Err(error) = validate_sign_up(&email, &username, &password, &confirm) {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+                auth_api::register(
+                    &self.server_url,
+                    &RegisterRequest {
+                        email,
+                        username,
+                        display_name: None,
+                        password,
+                    },
+                )
+            }
+        };
+
+        match result {
+            Ok(response) => {
+                let stored = StoredSession {
+                    access_token: response.access_token,
+                    refresh_token: response.refresh_token,
+                    device_id: None,
+                    user: response.user.clone(),
+                };
+                let _ = self.store.save(&stored);
+                let access_token = stored.access_token.clone();
+                self.session = Some(stored);
+                self.status = format!("Signed in as {}", response.user.display_name);
+                self.user = Some(response.user);
+                self.ensure_device_registered(&access_token);
+            }
+            Err(error) => {
+                self.status = error;
+            }
+        }
+        cx.notify();
+    }
+}
+
+fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(label))
+        .child(input)
+}
+
+impl Render for AuthScreen {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .bg(rgba(0x1e1e2e))
+            .text_color(rgba(0xffffff));
+
+        if let Some(user) = &self.user {
+            let mut signed_in = root
+                .child(div().text_xl().child("discord"))
+                .child(div().child(format!("Signed in as {}", user.display_name)))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgba(0xa6adc8))
+                        .child(self.status.clone()),
+                )
+                .child(
+                    div()
+                        .id("sign-out")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0x5865f2))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
+                        .child("Sign out"),
+                )
+                .child(
+                    div()
+                        .id("devices")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.refresh_devices(cx)))
+                        .child("Devices"),
+                );
+
+            if self.show_devices {
+                for device in &self.devices {
+                    let key_prefix: String = device.signing_public_key.chars().take(8).collect();
+                    let state = if device.revoked { "revoked" } else { "active" };
+                    let mut row = div()
+                        .w_80()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child(device.name.clone()))
+                        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(key_prefix))
+                        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(state));
+                    if !device.revoked {
+                        let revoke_id = device.id.clone();
+                        row = row.child(
+                            div()
+                                .id(revoke_id.clone())
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0xff5555))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.revoke_device_by_id(revoke_id.clone(), cx)
+                                }))
+                                .child("Revoke"),
+                        );
+                    }
+                    signed_in = signed_in.child(row);
+                }
+            }
+            if self.device_keys_missing {
+                return signed_in
+                    .child(
+                        div()
+                            .w_80()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(field("Recovery phrase", self.recovery_input.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("restore-device-keys")
+                            .px_4()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.restore_device_keys(cx)),
+                            )
+                            .child("Restore device keys"),
+                    )
+                    .into_any_element();
+            }
+
+            let signed_in = signed_in.child(
+                div()
+                    .id("generate-recovery-phrase")
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.generate_recovery_vault(cx)))
+                    .child("Generate recovery phrase"),
+            );
+
+            return match &self.recovery_phrase {
+                Some(phrase) => signed_in
+                    .child(div().w_80().text_sm().text_color(rgba(0xffcc66)).child(
+                        "Write this phrase down now. Anyone with it can restore your device keys:",
+                    ))
+                    .child(div().w_80().child(phrase.clone()))
+                    .into_any_element(),
+                None => signed_in.into_any_element(),
+            };
+        }
+
+        let mut form = root
+            .child(div().text_xl().child("discord"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("sign-in-tab")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if self.mode == AuthMode::SignIn {
+                                rgba(0x5865f2)
+                            } else {
+                                rgba(0xffffff22)
+                            })
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.mode = AuthMode::SignIn;
+                                cx.notify();
+                            }))
+                            .child("Sign in"),
+                    )
+                    .child(
+                        div()
+                            .id("sign-up-tab")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if self.mode == AuthMode::SignUp {
+                                rgba(0x5865f2)
+                            } else {
+                                rgba(0xffffff22)
+                            })
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.mode = AuthMode::SignUp;
+                                cx.notify();
+                            }))
+                            .child("Create account"),
+                    ),
+            )
+            .child(
+                div()
+                    .w_80()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(field("Email", self.email.clone())),
+            );
+
+        if self.mode == AuthMode::SignUp {
+            form = form.child(
+                div()
+                    .w_80()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(field("Username", self.username.clone())),
+            );
+        }
+
+        form = form.child(
+            div()
+                .w_80()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(field("Password", self.password.clone())),
+        );
+
+        if self.mode == AuthMode::SignUp {
+            form = form.child(
+                div()
+                    .w_80()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(field("Confirm password", self.confirm_password.clone())),
+            );
+        }
+
+        form.child(
+            div()
+                .id("submit-auth")
+                .px_4()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgba(0x5865f2))
+                .on_click(cx.listener(|screen, _, _, cx| screen.submit(cx)))
+                .child(if self.mode == AuthMode::SignIn {
+                    "Sign in"
+                } else {
+                    "Create account"
+                }),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgba(0xa6adc8))
+                .child(self.status.clone()),
+        )
+        .into_any_element()
+    }
+}

@@ -34,10 +34,18 @@ pub struct Config {
     pub s3_bucket: String,
     pub s3_access_key_id: Option<String>,
     pub s3_secret_access_key: Option<String>,
+    pub jwt_secret: String,
+    pub access_token_ttl_seconds: u64,
+    pub refresh_token_ttl_seconds: u64,
+}
+
+pub fn load_env_file(path: &std::path::Path) {
+    let _ = dotenvy::from_path(path);
 }
 
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
+        let _ = dotenvy::dotenv();
         Self::from_vars(std::env::vars().collect())
     }
 
@@ -104,6 +112,9 @@ impl Config {
                 .get("S3_SECRET_ACCESS_KEY")
                 .filter(|value| !value.is_empty())
                 .cloned(),
+            jwt_secret: string(&vars, "JWT_SECRET", "local-development-secret-change-me"),
+            access_token_ttl_seconds: number(&vars, "ACCESS_TOKEN_TTL_SECONDS", 900)?,
+            refresh_token_ttl_seconds: number(&vars, "REFRESH_TOKEN_TTL_SECONDS", 2_592_000)?,
         })
     }
 }
@@ -214,6 +225,20 @@ mod tests {
         let result = Config::from_vars(vars(&[("SERVER_PORT", "not-a-port")]));
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn loads_variables_from_a_dotenv_file() {
+        let path =
+            std::env::temp_dir().join(format!("discord-dotenvy-test-{}.env", std::process::id()));
+        std::fs::write(&path, "DISCORD_TEST_DOTENVY=from-file\n").unwrap();
+        std::env::remove_var("DISCORD_TEST_DOTENVY");
+
+        super::load_env_file(&path);
+
+        assert_eq!(std::env::var("DISCORD_TEST_DOTENVY").unwrap(), "from-file");
+        std::env::remove_var("DISCORD_TEST_DOTENVY");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

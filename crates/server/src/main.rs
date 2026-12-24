@@ -11,11 +11,20 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::from_env().context("load server configuration")?;
+    let pool = discord_server::db::connect_pool(&config.database_url)
+        .await
+        .context("connect to Postgres")?;
+    discord_server::db::run_migrations(&pool)
+        .await
+        .context("run database migrations")?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await
         .context("bind server address")?;
     tracing::info!(address = %config.bind_addr, "server listening");
-    axum::serve(listener, discord_server::app())
-        .await
-        .context("run server")
+    axum::serve(
+        listener,
+        discord_server::app(discord_server::AppState { pool, config }),
+    )
+    .await
+    .context("run server")
 }
