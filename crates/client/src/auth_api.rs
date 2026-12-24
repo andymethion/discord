@@ -1589,6 +1589,40 @@ pub fn list_forum_topics(
     )
 }
 
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for ch in value.chars() {
+        match ch {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => encoded.push(ch),
+            _ => {
+                for byte in ch.to_string().as_bytes() {
+                    encoded.push_str(&format!("%{byte:02X}"));
+                }
+            }
+        }
+    }
+    encoded
+}
+
+pub fn search_server(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    query: &str,
+    limit: i64,
+) -> Result<Vec<discord_core::search::SearchHitSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!(
+            "/servers/{server_id}/search?q={}&limit={limit}",
+            percent_encode(query)
+        ),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1685,8 +1719,9 @@ mod tests {
         list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
         list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
         list_server_members, list_threads, list_unread_counters, list_user_devices, login,
-        mark_read, presign_attachment, presign_direct_attachment, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
+        mark_read, percent_encode, presign_attachment, presign_direct_attachment, search_server,
+        search_users, send_encrypted_channel_message, send_group_message, send_message,
+        store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2106,6 +2141,25 @@ mod tests {
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].kind, "thread");
         assert_eq!(threads[0].parent_id.as_deref(), Some("chan1"));
+    }
+
+    #[test]
+    fn search_server_parses_the_hits() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"message_id":"msg1","channel_id":"chan1","author_id":"user1","body":"deploy the rust binary","created_at_ms":42}]"#,
+        );
+
+        let hits = search_server(&base, "token", "srv1", "rust binary", 10).unwrap();
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].body, "deploy the rust binary");
+    }
+
+    #[test]
+    fn percent_encoding_escapes_query_separators() {
+        assert_eq!(percent_encode("rust binary"), "rust%20binary");
+        assert_eq!(percent_encode("a&b=c"), "a%26b%3Dc");
     }
 
     #[test]
