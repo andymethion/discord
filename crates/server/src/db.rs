@@ -1,3 +1,5 @@
+pub mod scylla;
+
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
