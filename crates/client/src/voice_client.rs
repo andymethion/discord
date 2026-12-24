@@ -94,6 +94,7 @@ pub struct VoiceClient {
     frames: VideoFrames,
     mic_muted: Arc<AtomicBool>,
     camera_muted: Arc<AtomicBool>,
+    screen_muted: Arc<AtomicBool>,
 }
 
 impl VoiceClient {
@@ -112,10 +113,12 @@ impl VoiceClient {
         let stop = Arc::new(AtomicBool::new(false));
         let mic_muted = Arc::new(AtomicBool::new(false));
         let camera_muted = Arc::new(AtomicBool::new(false));
+        let screen_muted = Arc::new(AtomicBool::new(false));
         let frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
         let frames_for_thread = frames.clone();
         let mic_muted_for_thread = mic_muted.clone();
         let camera_muted_for_thread = camera_muted.clone();
+        let screen_muted_for_thread = screen_muted.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread_stop = stop.clone();
         let url = url.to_string();
@@ -150,6 +153,7 @@ impl VoiceClient {
                         &thread_stop,
                         &mic_muted_for_thread,
                         &camera_muted_for_thread,
+                        &screen_muted_for_thread,
                     )
                     .await;
                 Ok::<(), String>(())
@@ -165,6 +169,7 @@ impl VoiceClient {
                 frames,
                 mic_muted,
                 camera_muted,
+                screen_muted,
             }),
             Ok(Err(error)) => {
                 stop.store(true, Ordering::SeqCst);
@@ -188,6 +193,12 @@ impl VoiceClient {
     /// no camera track was published at join).
     pub fn set_camera_muted(&self, muted: bool) {
         self.camera_muted.store(muted, Ordering::SeqCst);
+    }
+
+    /// Mutes or unmutes the local screen-share track in real time (no-op
+    /// when no screen track was published at join).
+    pub fn set_screen_muted(&self, muted: bool) {
+        self.screen_muted.store(muted, Ordering::SeqCst);
     }
 
     /// Snapshot of the latest video frame per participant.
@@ -241,9 +252,11 @@ impl RoomSession {
         stop: &AtomicBool,
         mic_muted: &AtomicBool,
         camera_muted: &AtomicBool,
+        screen_muted: &AtomicBool,
     ) {
         let mut applied_mute: Option<bool> = None;
         let mut applied_camera_mute: Option<bool> = None;
+        let mut applied_screen_mute: Option<bool> = None;
         loop {
             if stop.load(Ordering::SeqCst) {
                 return;
@@ -276,6 +289,20 @@ impl RoomSession {
                     }
                 }
                 applied_camera_mute = Some(muted);
+            }
+            if let Some(muted) =
+                mic_mute_to_apply(applied_screen_mute, screen_muted.load(Ordering::SeqCst))
+            {
+                for publication in self.room.local_participant().track_publications().values() {
+                    if publication.source() == TrackSource::Screenshare {
+                        if muted {
+                            publication.mute();
+                        } else {
+                            publication.unmute();
+                        }
+                    }
+                }
+                applied_screen_mute = Some(muted);
             }
             match tokio::time::timeout(Duration::from_millis(200), self.events.recv()).await {
                 Ok(Some(RoomEvent::TrackSubscribed {
@@ -583,7 +610,7 @@ async fn connect_room(
                 .publish_track(
                     LocalTrack::Video(track),
                     TrackPublishOptions {
-                        source: TrackSource::ScreenShare,
+                        source: TrackSource::Screenshare,
                         ..Default::default()
                     },
                 )
@@ -810,8 +837,14 @@ mod tests {
         let pump_flag = pump_stop.clone();
         let pump_task = tokio::spawn(async move {
             let camera_not_muted = AtomicBool::new(false);
+            let screen_not_muted = AtomicBool::new(false);
             publisher
-                .pump_until_stopped(&pump_flag, &pump_muted, &camera_not_muted)
+                .pump_until_stopped(
+                    &pump_flag,
+                    &pump_muted,
+                    &camera_not_muted,
+                    &screen_not_muted,
+                )
                 .await;
         });
 
@@ -899,11 +932,17 @@ mod tests {
         let camera_muted = Arc::new(AtomicBool::new(false));
         let pump_camera_muted = camera_muted.clone();
         let mic_not_muted = Arc::new(AtomicBool::new(false));
+        let screen_not_muted = Arc::new(AtomicBool::new(false));
         let pump_stop = Arc::new(AtomicBool::new(false));
         let pump_flag = pump_stop.clone();
         let pump_task = tokio::spawn(async move {
             publisher
-                .pump_until_stopped(&pump_flag, &mic_not_muted, &pump_camera_muted)
+                .pump_until_stopped(
+                    &pump_flag,
+                    &mic_not_muted,
+                    &pump_camera_muted,
+                    &screen_not_muted,
+                )
                 .await;
         });
 
@@ -920,6 +959,104 @@ mod tests {
         assert!(
             wait_for_camera_mute(&subscriber.room, &mut subscriber.events, false).await,
             "camera unmute did not propagate to the subscriber"
+        );
+
+        pump_stop.store(true, Ordering::SeqCst);
+        let _ = pump_task.await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running LiveKit server with the client built with the capture feature"]
+    async fn screen_mute_propagates_to_other_participants() {
+        fn remote_screen_muted(room: &Room) -> Option<bool> {
+            for participant in room.remote_participants().values() {
+                for publication in participant.track_publications().values() {
+                    if publication.kind() == TrackKind::Video
+                        && publication.source() == TrackSource::Screenshare
+                    {
+                        return Some(publication.is_muted());
+                    }
+                }
+            }
+            None
+        }
+
+        async fn wait_for_screen_mute(
+            room: &Room,
+            events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+            want: bool,
+        ) -> bool {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while tokio::time::Instant::now() < deadline {
+                if remote_screen_muted(room) == Some(want) {
+                    return true;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+            }
+            false
+        }
+
+        let url =
+            std::env::var("TEST_LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let room_name = format!("test-screen-mute-room-{nanos}");
+
+        let mut publisher = connect_room(
+            &url,
+            &mint_dev_token("publisher", &room_name),
+            false,
+            false,
+            true,
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut subscriber = connect_room(
+            &url,
+            &mint_dev_token("subscriber", &room_name),
+            false,
+            false,
+            false,
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let screen_muted = Arc::new(AtomicBool::new(false));
+        let pump_screen_muted = screen_muted.clone();
+        let mic_not_muted = Arc::new(AtomicBool::new(false));
+        let camera_not_muted = Arc::new(AtomicBool::new(false));
+        let pump_stop = Arc::new(AtomicBool::new(false));
+        let pump_flag = pump_stop.clone();
+        let pump_task = tokio::spawn(async move {
+            publisher
+                .pump_until_stopped(
+                    &pump_flag,
+                    &mic_not_muted,
+                    &camera_not_muted,
+                    &pump_screen_muted,
+                )
+                .await;
+        });
+
+        assert!(
+            wait_for_screen_mute(&subscriber.room, &mut subscriber.events, false).await,
+            "subscriber never saw the publisher screen unmuted"
+        );
+        screen_muted.store(true, Ordering::SeqCst);
+        assert!(
+            wait_for_screen_mute(&subscriber.room, &mut subscriber.events, true).await,
+            "screen mute did not propagate to the subscriber"
+        );
+        screen_muted.store(false, Ordering::SeqCst);
+        assert!(
+            wait_for_screen_mute(&subscriber.room, &mut subscriber.events, false).await,
+            "screen unmute did not propagate to the subscriber"
         );
 
         pump_stop.store(true, Ordering::SeqCst);
@@ -997,8 +1134,9 @@ mod tests {
         let pump_task = tokio::spawn(async move {
             let not_muted = AtomicBool::new(false);
             let camera_not_muted = AtomicBool::new(false);
+            let screen_not_muted = AtomicBool::new(false);
             subscriber
-                .pump_until_stopped(&pump_flag, &not_muted, &camera_not_muted)
+                .pump_until_stopped(&pump_flag, &not_muted, &camera_not_muted, &screen_not_muted)
                 .await;
         });
 
