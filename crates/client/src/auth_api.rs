@@ -4,6 +4,10 @@ use discord_core::auth::{
     PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest, RegisterDeviceRequest,
     RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
+use discord_core::conversations::{
+    CreateDirectConversationRequest, DirectConversationResponse, PendingWelcomeSummary,
+    StoreWelcomeRequest, StoreWelcomeResponse,
+};
 use discord_core::messages::{CreateMessageRequest, MessageSummary};
 use discord_core::servers::{
     ChannelSummary, CreateChannelRequest, CreateInviteRequest, CreateServerRequest, InviteSummary,
@@ -314,6 +318,80 @@ pub fn publish_key_package(
         Some(&body),
         Some(access_token),
     )
+}
+
+pub fn create_direct_conversation(
+    base_url: &str,
+    access_token: &str,
+    peer_user_id: &str,
+    peer_device_id: &str,
+) -> Result<DirectConversationResponse, String> {
+    let request = CreateDirectConversationRequest {
+        peer_user_id: peer_user_id.to_string(),
+        peer_device_id: peer_device_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/conversations/direct",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn store_welcome(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    recipient_user_id: &str,
+    welcome_bytes: &[u8],
+    commit_bytes: &[u8],
+) -> Result<StoreWelcomeResponse, String> {
+    let request = StoreWelcomeRequest {
+        recipient_user_id: recipient_user_id.to_string(),
+        welcome_b64: STANDARD.encode(welcome_bytes),
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/welcome"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_pending_welcomes(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<PendingWelcomeSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/conversations/direct/pending-welcomes",
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn mark_welcome_consumed(
+    base_url: &str,
+    access_token: &str,
+    welcome_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/welcomes/{welcome_id}/consumed"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
 }
 
 fn request_json<T>(

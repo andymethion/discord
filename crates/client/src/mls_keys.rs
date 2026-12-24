@@ -74,11 +74,11 @@ pub fn default_provider_path() -> PathBuf {
         .join("mls.sqlite3")
 }
 
-pub fn generate_key_package(
+pub fn credential_and_signer(
     provider: &MlsProvider,
     user_id: &str,
     device_keys: &DeviceKeyPair,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
+) -> Result<(CredentialWithKey, SignatureKeyPair), String> {
     let secret_bytes = STANDARD
         .decode(device_keys.signing_secret())
         .map_err(|error| format!("invalid device signing key: {error}"))?;
@@ -101,6 +101,15 @@ pub fn generate_key_package(
         credential: BasicCredential::new(user_id.as_bytes().to_vec()).into(),
         signature_key: signature_keys.to_public_vec().into(),
     };
+    Ok((credential, signature_keys))
+}
+
+pub fn generate_key_package(
+    provider: &MlsProvider,
+    user_id: &str,
+    device_keys: &DeviceKeyPair,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (credential, signature_keys) = credential_and_signer(provider, user_id, device_keys)?;
     let bundle = KeyPackage::builder()
         .build(CIPHERSUITE, provider, &signature_keys, credential)
         .map_err(|error| format!("build key package: {error}"))?;

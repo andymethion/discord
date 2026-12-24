@@ -46,7 +46,7 @@ impl Party {
 /// Returns the decrypted plaintext, proving the Welcome/KeyPackage flow works
 /// with locally generated credentials before any server storage exists.
 pub fn run_two_party_demo() -> Result<Vec<u8>, String> {
-    let mut alice = Party::new("alice");
+    let alice = Party::new("alice");
     let mut bob = Party::new("bob");
     bob.generate_key_package();
     let bob_key_package = bob

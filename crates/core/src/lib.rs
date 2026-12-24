@@ -1,6 +1,7 @@
 //! Shared types and logic used by both the server and the client.
 
 pub mod auth;
+pub mod conversations;
 pub mod health;
 pub mod messages;
 pub mod realtime;

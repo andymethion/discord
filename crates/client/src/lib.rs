@@ -6,6 +6,7 @@ pub mod device_keys;
 pub mod home_screen;
 pub mod mls_keys;
 pub mod mls_proto;
+pub mod mls_session;
 pub mod realtime_client;
 pub mod session_store;
 pub mod text_input;

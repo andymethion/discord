@@ -1,5 +1,7 @@
 pub mod auth;
 pub mod config;
+pub mod conversations;
+pub mod conversations_api;
 pub mod db;
 pub mod messages;
 pub mod messages_api;
@@ -81,6 +83,22 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/servers/{server_id}/channels/{channel_id}/messages/{message_id}",
             axum::routing::put(messages_api::edit_message).delete(messages_api::delete_message),
+        )
+        .route(
+            "/conversations/direct",
+            axum::routing::post(conversations_api::create_direct_conversation),
+        )
+        .route(
+            "/conversations/direct/pending-welcomes",
+            get(conversations_api::list_pending_welcomes_handler),
+        )
+        .route(
+            "/conversations/direct/{id}/welcome",
+            axum::routing::post(conversations_api::store_welcome_handler),
+        )
+        .route(
+            "/conversations/direct/welcomes/{id}/consumed",
+            axum::routing::post(conversations_api::mark_welcome_consumed_handler),
         )
         .with_state(state)
 }
