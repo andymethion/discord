@@ -27,6 +27,10 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/refresh", axum::routing::post(auth::api::refresh))
         .route("/auth/logout", axum::routing::post(auth::api::logout))
         .route("/auth/me", get(auth::api::me))
+        .route(
+            "/auth/recovery-vault",
+            axum::routing::put(auth::api::set_recovery_vault).get(auth::api::get_recovery_vault),
+        )
         .route("/devices", axum::routing::post(auth::api::register_device))
         .with_state(state)
 }

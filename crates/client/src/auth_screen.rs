@@ -22,6 +22,7 @@ pub struct AuthScreen {
     password: Entity<TextInput>,
     confirm_password: Entity<TextInput>,
     status: String,
+    recovery_phrase: Option<String>,
     user: Option<UserSummary>,
     session: Option<StoredSession>,
     store: Box<dyn SessionStore>,
@@ -37,6 +38,7 @@ impl AuthScreen {
             password: cx.new(|cx| TextInput::new(cx, "Password")),
             confirm_password: cx.new(|cx| TextInput::new(cx, "Confirm password")),
             status: initial_status.clone(),
+            recovery_phrase: None,
             user: None,
             session: None,
             store: default_store(),
@@ -114,6 +116,49 @@ impl AuthScreen {
         }
     }
 
+    fn generate_recovery_vault(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        self.ensure_device_registered(&session.access_token);
+        let keys = match DeviceKeyPair::load_from_keyring() {
+            Ok(Some(keys)) => keys,
+            Ok(None) => {
+                self.status = "device keys are not available yet".to_string();
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.status = format!("device keys unavailable: {error}");
+                cx.notify();
+                return;
+            }
+        };
+        let phrase = crate::crypto_vault::generate_recovery_phrase();
+        let ciphertext = match crate::crypto_vault::encrypt_vault(&phrase, &keys) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match crate::auth_api::set_recovery_vault(
+            &self.server_url,
+            &session.access_token,
+            &ciphertext,
+        ) {
+            Ok(()) => {
+                self.recovery_phrase = Some(phrase);
+                self.status = "Recovery phrase generated - write it down now".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             let _ = auth_api::logout(&self.server_url, &session.refresh_token);
@@ -121,6 +166,7 @@ impl AuthScreen {
         let _ = self.store.clear();
         self.session = None;
         self.user = None;
+        self.recovery_phrase = None;
         self.status = "Signed out".to_string();
         cx.notify();
     }
@@ -210,7 +256,7 @@ impl Render for AuthScreen {
             .text_color(rgba(0xffffff));
 
         if let Some(user) = &self.user {
-            return root
+            let signed_in = root
                 .child(div().text_xl().child("discord"))
                 .child(div().child(format!("Signed in as {}", user.display_name)))
                 .child(
@@ -229,7 +275,30 @@ impl Render for AuthScreen {
                         .bg(rgba(0x5865f2))
                         .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
                         .child("Sign out"),
+                )
+                .child(
+                    div()
+                        .id("generate-recovery-phrase")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| screen.generate_recovery_vault(cx)),
+                        )
+                        .child("Generate recovery phrase"),
                 );
+
+            return match &self.recovery_phrase {
+                Some(phrase) => signed_in
+                    .child(div().w_80().text_sm().text_color(rgba(0xffcc66)).child(
+                        "Write this phrase down now. Anyone with it can restore your device keys:",
+                    ))
+                    .child(div().w_80().child(phrase.clone()))
+                    .into_any_element(),
+                None => signed_in.into_any_element(),
+            };
         }
 
         let mut form = root
@@ -336,5 +405,6 @@ impl Render for AuthScreen {
                 .text_color(rgba(0xa6adc8))
                 .child(self.status.clone()),
         )
+        .into_any_element()
     }
 }

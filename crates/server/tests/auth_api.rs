@@ -122,3 +122,67 @@ async fn register_login_me_refresh_and_logout_over_http() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn recovery_vault_round_trips_over_http() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+    };
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email":"frank@example.com","username":"frank","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let access = body["access_token"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/auth/recovery-vault",
+        Some(&access),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["ciphertext"].is_null());
+
+    let (status, _) = call(
+        state.clone(),
+        "PUT",
+        "/auth/recovery-vault",
+        Some(&access),
+        json!({"ciphertext":"encrypted-vault-bytes"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/auth/recovery-vault",
+        Some(&access),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ciphertext"], "encrypted-vault-bytes");
+}

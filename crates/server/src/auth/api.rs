@@ -11,8 +11,8 @@ use axum::{
     Json,
 };
 use discord_core::auth::{
-    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RefreshRequest,
-    RegisterDeviceRequest, RegisterRequest, UserSummary,
+    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RecoveryVaultResponse,
+    RefreshRequest, RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -286,6 +286,34 @@ pub async fn register_device(
             revoked: device.revoked,
         }),
     ))
+}
+
+pub async fn set_recovery_vault(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<SetRecoveryVaultRequest>,
+) -> ApiResult<StatusCode> {
+    if request.ciphertext.trim().is_empty() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "ciphertext must not be empty",
+        ));
+    }
+    super::users::set_recovery_vault(&state.pool, user.user_id, &request.ciphertext)
+        .await
+        .map_err(map_auth_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_recovery_vault(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<RecoveryVaultResponse>> {
+    let ciphertext = super::users::get_recovery_vault(&state.pool, user.user_id)
+        .await
+        .map_err(map_auth_error)?;
+    Ok(Json(RecoveryVaultResponse { ciphertext }))
 }
 
 pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<UserSummary>> {

@@ -90,6 +90,28 @@ pub async fn find_user_summary(
     }))
 }
 
+pub async fn set_recovery_vault(
+    pool: &PgPool,
+    user_id: Uuid,
+    ciphertext: &str,
+) -> Result<(), AuthError> {
+    sqlx::query("UPDATE users SET recovery_vault_ciphertext = $1 WHERE id = $2")
+        .bind(ciphertext)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn get_recovery_vault(pool: &PgPool, user_id: Uuid) -> Result<Option<String>, AuthError> {
+    let ciphertext: Option<Option<String>> =
+        sqlx::query_scalar("SELECT recovery_vault_ciphertext FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(ciphertext.flatten())
+}
+
 fn map_insert_error(error: sqlx::Error) -> AuthError {
     if let Some(database_error) = error.as_database_error() {
         if database_error.code().as_deref() == Some("23505") {

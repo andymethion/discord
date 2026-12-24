@@ -1,6 +1,6 @@
 use discord_core::auth::{
-    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RefreshRequest,
-    RegisterDeviceRequest, RegisterRequest, UserSummary,
+    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RecoveryVaultResponse,
+    RefreshRequest, RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -63,6 +63,39 @@ pub fn register_device(
         Some(&body),
         Some(access_token),
     )
+}
+
+pub fn set_recovery_vault(
+    base_url: &str,
+    access_token: &str,
+    ciphertext: &str,
+) -> Result<(), String> {
+    let request = SetRecoveryVaultRequest {
+        ciphertext: ciphertext.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(
+        base_url,
+        "PUT",
+        "/auth/recovery-vault",
+        Some(&body),
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn get_recovery_vault(base_url: &str, access_token: &str) -> Result<Option<String>, String> {
+    let response: RecoveryVaultResponse = request_json(
+        base_url,
+        "GET",
+        "/auth/recovery-vault",
+        None,
+        Some(access_token),
+    )?;
+    Ok(response.ciphertext)
 }
 
 fn request_json<T>(
