@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod messages;
 pub mod servers;
 pub mod servers_api;
 
