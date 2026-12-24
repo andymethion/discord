@@ -6,6 +6,8 @@ use std::sync::Mutex;
 pub struct StoredSession {
     pub access_token: String,
     pub refresh_token: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
     pub user: UserSummary,
 }
 
@@ -94,6 +96,7 @@ mod tests {
         StoredSession {
             access_token: "access".to_string(),
             refresh_token: "refresh".to_string(),
+            device_id: None,
             user: UserSummary {
                 id: "1".to_string(),
                 email: "alice@example.com".to_string(),

@@ -124,6 +124,29 @@ impl FromRequestParts<AppState> for AuthUser {
             )
         })?;
 
+        let session_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now())",
+        )
+        .bind(session_id)
+        .bind(user_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|db_error| {
+            tracing::error!(error = %db_error, "verify session failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?;
+        if !session_active {
+            return Err(error(
+                StatusCode::UNAUTHORIZED,
+                "invalid_session",
+                "invalid or expired session",
+            ));
+        }
+
         Ok(Self {
             user_id,
             session_id,
@@ -314,6 +337,62 @@ pub async fn get_recovery_vault(
         .await
         .map_err(map_auth_error)?;
     Ok(Json(RecoveryVaultResponse { ciphertext }))
+}
+
+pub async fn list_devices(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<DeviceSummary>>> {
+    let devices = super::devices::list_devices(&state.pool, user.user_id)
+        .await
+        .map_err(|db_error| {
+            tracing::error!(error = %db_error, "list devices failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?;
+
+    Ok(Json(
+        devices
+            .into_iter()
+            .map(|device| DeviceSummary {
+                id: device.id.to_string(),
+                user_id: device.user_id.to_string(),
+                name: device.name,
+                signing_public_key: device.signing_public_key,
+                encryption_public_key: device.encryption_public_key,
+                revoked: device.revoked,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn revoke_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(device_id): axum::extract::Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let revoked = super::devices::revoke_device(&state.pool, user.user_id, device_id)
+        .await
+        .map_err(|db_error| {
+            tracing::error!(error = %db_error, "revoke device failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        })?;
+
+    if !revoked {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "device not found",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<UserSummary>> {

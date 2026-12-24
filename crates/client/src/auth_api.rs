@@ -98,6 +98,24 @@ pub fn get_recovery_vault(base_url: &str, access_token: &str) -> Result<Option<S
     Ok(response.ciphertext)
 }
 
+pub fn list_devices(base_url: &str, access_token: &str) -> Result<Vec<DeviceSummary>, String> {
+    request_json(base_url, "GET", "/devices", None, Some(access_token))
+}
+
+pub fn revoke_device(base_url: &str, access_token: &str, device_id: &str) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/devices/{device_id}/revoke"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,

@@ -31,6 +31,13 @@ pub fn app(state: AppState) -> Router {
             "/auth/recovery-vault",
             axum::routing::put(auth::api::set_recovery_vault).get(auth::api::get_recovery_vault),
         )
-        .route("/devices", axum::routing::post(auth::api::register_device))
+        .route(
+            "/devices",
+            axum::routing::post(auth::api::register_device).get(auth::api::list_devices),
+        )
+        .route(
+            "/devices/{id}/revoke",
+            axum::routing::post(auth::api::revoke_device),
+        )
         .with_state(state)
 }

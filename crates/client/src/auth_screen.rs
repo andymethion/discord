@@ -25,6 +25,8 @@ pub struct AuthScreen {
     device_keys_missing: bool,
     status: String,
     recovery_phrase: Option<String>,
+    devices: Vec<discord_core::auth::DeviceSummary>,
+    show_devices: bool,
     user: Option<UserSummary>,
     session: Option<StoredSession>,
     store: Box<dyn SessionStore>,
@@ -44,6 +46,8 @@ impl AuthScreen {
             device_keys_missing,
             status: initial_status.clone(),
             recovery_phrase: None,
+            devices: Vec::new(),
+            show_devices: false,
             user: None,
             session: None,
             store: default_store(),
@@ -76,6 +80,7 @@ impl AuthScreen {
                 let restored = StoredSession {
                     access_token: pair.access_token,
                     refresh_token: pair.refresh_token,
+                    device_id: stored.device_id.clone(),
                     user: pair.user.clone(),
                 };
                 let _ = self.store.save(&restored);
@@ -131,10 +136,11 @@ impl AuthScreen {
             signing_public_key: keys.signing_public_key().to_string(),
             encryption_public_key: keys.encryption_public_key().to_string(),
         };
-        if let Err(error) =
-            crate::auth_api::register_device(&self.server_url, access_token, &request)
-        {
-            self.status = format!("{} (device registration failed: {error})", self.status);
+        match crate::auth_api::register_device(&self.server_url, access_token, &request) {
+            Ok(summary) => self.attach_device_id(summary.id),
+            Err(error) => {
+                self.status = format!("{} (device registration failed: {error})", self.status);
+            }
         }
     }
 
@@ -226,17 +232,68 @@ impl AuthScreen {
             signing_public_key: keys.signing_public_key().to_string(),
             encryption_public_key: keys.encryption_public_key().to_string(),
         };
-        if let Err(error) =
-            crate::auth_api::register_device(&self.server_url, &session.access_token, &request)
-        {
-            self.status = format!("device registration failed: {error}");
-            cx.notify();
-            return;
+        match crate::auth_api::register_device(&self.server_url, &session.access_token, &request) {
+            Ok(summary) => self.attach_device_id(summary.id),
+            Err(error) => {
+                self.status = format!("device registration failed: {error}");
+                cx.notify();
+                return;
+            }
         }
 
         self.recovery_input.update(cx, |input, _| input.clear());
         self.device_keys_missing = false;
         self.status = "Device keys restored".to_string();
+        cx.notify();
+    }
+
+    fn attach_device_id(&mut self, device_id: String) {
+        let updated = self.session.as_mut().map(|session| {
+            session.device_id = Some(device_id);
+            session.clone()
+        });
+        if let Some(session) = updated {
+            let _ = self.store.save(&session);
+        }
+    }
+
+    fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        match crate::auth_api::list_devices(&self.server_url, &session.access_token) {
+            Ok(devices) => {
+                self.show_devices = true;
+                self.status = format!("{} device(s)", devices.len());
+                self.devices = devices;
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn revoke_device_by_id(&mut self, device_id: String, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            self.status = "sign in first".to_string();
+            cx.notify();
+            return;
+        };
+        match crate::auth_api::revoke_device(&self.server_url, &session.access_token, &device_id) {
+            Ok(()) => {
+                if session.device_id.as_deref() == Some(device_id.as_str()) {
+                    self.sign_out(cx);
+                    return;
+                }
+                match crate::auth_api::list_devices(&self.server_url, &session.access_token) {
+                    Ok(devices) => self.devices = devices,
+                    Err(error) => self.status = error,
+                }
+                self.status = "Device revoked".to_string();
+            }
+            Err(error) => self.status = error,
+        }
         cx.notify();
     }
 
@@ -249,6 +306,8 @@ impl AuthScreen {
         self.session = None;
         self.user = None;
         self.recovery_phrase = None;
+        self.devices.clear();
+        self.show_devices = false;
         self.status = "Signed out".to_string();
         cx.notify();
     }
@@ -299,6 +358,7 @@ impl AuthScreen {
                 let stored = StoredSession {
                     access_token: response.access_token,
                     refresh_token: response.refresh_token,
+                    device_id: None,
                     user: response.user.clone(),
                 };
                 let _ = self.store.save(&stored);
@@ -338,7 +398,7 @@ impl Render for AuthScreen {
             .text_color(rgba(0xffffff));
 
         if let Some(user) = &self.user {
-            let signed_in = root
+            let mut signed_in = root
                 .child(div().text_xl().child("discord"))
                 .child(div().child(format!("Signed in as {}", user.display_name)))
                 .child(
@@ -357,7 +417,50 @@ impl Render for AuthScreen {
                         .bg(rgba(0x5865f2))
                         .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
                         .child("Sign out"),
+                )
+                .child(
+                    div()
+                        .id("devices")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.refresh_devices(cx)))
+                        .child("Devices"),
                 );
+
+            if self.show_devices {
+                for device in &self.devices {
+                    let key_prefix: String = device.signing_public_key.chars().take(8).collect();
+                    let state = if device.revoked { "revoked" } else { "active" };
+                    let mut row = div()
+                        .w_80()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child(device.name.clone()))
+                        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(key_prefix))
+                        .child(div().text_sm().text_color(rgba(0xa6adc8)).child(state));
+                    if !device.revoked {
+                        let revoke_id = device.id.clone();
+                        row = row.child(
+                            div()
+                                .id(revoke_id.clone())
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0xff5555))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.revoke_device_by_id(revoke_id.clone(), cx)
+                                }))
+                                .child("Revoke"),
+                        );
+                    }
+                    signed_in = signed_in.child(row);
+                }
+            }
             if self.device_keys_missing {
                 return signed_in
                     .child(
