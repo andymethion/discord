@@ -45,6 +45,7 @@ pub struct HomeScreen {
     voice_client: Option<crate::voice_client::VoiceClient>,
     voice_camera_on: bool,
     show_server_tools: bool,
+    show_emoji_picker: bool,
     show_new_group: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
@@ -138,6 +139,7 @@ impl HomeScreen {
             voice_client: None,
             voice_camera_on: false,
             show_server_tools: false,
+            show_emoji_picker: false,
             show_new_group: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
@@ -3013,6 +3015,93 @@ fn make_thumbnail(bytes: &[u8], max_dim: u32) -> Result<std::sync::Arc<gpui::Ren
     )))
 }
 
+/// Stable per-author accent color used for avatars and usernames.
+pub fn author_color(author_id: &str) -> u32 {
+    const PALETTE: [u32; 8] = [
+        0x8b9cf5, 0x57f287, 0xfee75c, 0xf47fff, 0xeb459e, 0xb47feb, 0xf39c4a, 0x5bc8f5,
+    ];
+    let hash: u32 = author_id.bytes().fold(0u32, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u32)
+    });
+    PALETTE[(hash % PALETTE.len() as u32) as usize]
+}
+
+fn avatar_initials(label: &str) -> String {
+    let initials: String = label
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .collect();
+    if initials.is_empty() {
+        "?".to_string()
+    } else {
+        initials.to_uppercase()
+    }
+}
+
+/// Circular avatar with the author's initials, Discord-style.
+fn avatar_circle(author_id: &str, label: &str) -> gpui::Div {
+    div()
+        .w(gpui::px(40.0))
+        .h(gpui::px(40.0))
+        .rounded_full()
+        .bg(rgba(author_color(author_id)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgba(0xffffff))
+        .child(div().text_sm().child(avatar_initials(label)))
+}
+
+/// Discord-style grouping: consecutive messages from the same author within
+/// five minutes collapse under one header (unless they are replies).
+fn should_group(
+    previous_author: &str,
+    previous_ms: i64,
+    author: &str,
+    at_ms: i64,
+    has_reply: bool,
+) -> bool {
+    !has_reply
+        && previous_author == author
+        && at_ms >= previous_ms
+        && at_ms - previous_ms < 5 * 60 * 1000
+}
+
+fn is_continuation(
+    previous: &discord_core::messages::MessageSummary,
+    message: &discord_core::messages::MessageSummary,
+) -> bool {
+    should_group(
+        &previous.author_id,
+        previous.created_at_ms,
+        &message.author_id,
+        message.created_at_ms,
+        message.reply_to_id.is_some(),
+    )
+}
+
+fn author_line(author_id: &str, label: String, created_at_ms: i64) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgba(author_color(author_id)))
+                .child(label),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgba(crate::theme::TEXT_MUTED))
+                .child(format_time_ms(created_at_ms)),
+        )
+}
+
 fn group_reactions(
     reactions: &[discord_core::reactions::ReactionSummary],
     current_user_id: &str,
@@ -3076,58 +3165,11 @@ fn labelled_field(label: &'static str, input: Entity<TextInput>) -> impl IntoEle
 
 impl Render for HomeScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut server_list = div().flex().flex_col().gap_1();
-        for server in &self.servers {
-            let server_id = server.id.clone();
-            let selected = self.selected_server_id.as_deref() == Some(server.id.as_str());
-            server_list = server_list.child(
-                div()
-                    .id(server.id.clone())
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        rgba(crate::theme::ACCENT)
-                    } else {
-                        rgba(crate::theme::BG_RAISED)
-                    })
-                    .text_color(if selected {
-                        rgba(0xffffff)
-                    } else {
-                        rgba(crate::theme::TEXT)
-                    })
-                    .on_click(cx.listener(move |screen, _, _, cx| {
-                        screen.select_server(server_id.clone(), cx)
-                    }))
-                    .child(if server.encryption_mode == "encrypted" {
-                        format!("{} 🔒", server.name)
-                    } else {
-                        server.name.clone()
-                    }),
-            );
-        }
-        if self.servers.is_empty() {
-            server_list = server_list.child(
-                div()
-                    .text_sm()
-                    .text_color(rgba(0xa6adc8))
-                    .child("No servers yet"),
-            );
-        }
-
         let mut sidebar = div()
-            .bg(rgba(crate::theme::BG_PANEL))
-            .w_64()
-            .h_full()
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
-            .border_r_1()
-            .border_color(rgba(0xffffff22))
-            .child(div().text_xl().child("Servers"))
-            .child(server_list)
+            .w_full()
             .child(
                 div()
                     .id("new-server-toggle")
@@ -3290,6 +3332,7 @@ impl Render for HomeScreen {
                     .text_xl()
                     .child(selected_server_name.unwrap_or_else(|| "Channels".to_string())),
             )
+            .child(sidebar)
             .child(channel_list);
 
         if self.selected_server_id.is_some() {
@@ -3672,70 +3715,189 @@ impl Render for HomeScreen {
             }
         }
 
-        let mode_column = div()
+        let mut mode_column = div()
             .bg(rgba(crate::theme::BG_RAIL))
-            .w_40()
+            .w(gpui::px(72.0))
             .h_full()
             .flex()
             .flex_col()
+            .items_center()
             .gap_2()
-            .p_4()
+            .py_3()
             .border_r_1()
-            .border_color(rgba(0xffffff22))
-            .child(
+            .border_color(rgba(0xffffff12));
+
+        let rail_circle = |selected: bool| {
+            div()
+                .w(gpui::px(48.0))
+                .h(gpui::px(48.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .rounded(if selected {
+                    gpui::px(16.0)
+                } else {
+                    gpui::px(24.0)
+                })
+                .bg(if selected {
+                    rgba(crate::theme::ACCENT)
+                } else {
+                    rgba(crate::theme::BG_RAISED)
+                })
+                .text_color(rgba(0xffffff))
+        };
+        let rail_badge = |count: usize| {
+            div()
+                .absolute()
+                .top(gpui::px(-2.0))
+                .right(gpui::px(-6.0))
+                .min_w(gpui::px(18.0))
+                .h(gpui::px(18.0))
+                .px_1()
+                .rounded_full()
+                .bg(rgba(crate::theme::DANGER))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba(0xffffff))
+                        .child(count.to_string()),
+                )
+        };
+
+        // Direct messages home button.
+        let mut direct_circle = rail_circle(self.mode == HomeMode::Direct)
+            .id("mode-direct")
+            .on_click(cx.listener(|screen, _, _, cx| screen.enter_direct_mode(cx)))
+            .child(div().text_lg().child("@"));
+        if self.pending_welcome_count > 0 {
+            direct_circle = direct_circle.child(rail_badge(self.pending_welcome_count));
+        }
+        mode_column = mode_column.child(div().relative().child(direct_circle));
+
+        // Groups button.
+        let mut groups_circle = rail_circle(self.mode == HomeMode::Groups)
+            .id("mode-groups")
+            .on_click(cx.listener(|screen, _, _, cx| screen.enter_groups_mode(cx)))
+            .child(div().text_lg().child("G"));
+        if self.pending_group_count > 0 {
+            groups_circle = groups_circle.child(rail_badge(self.pending_group_count));
+        }
+        mode_column = mode_column.child(div().relative().child(groups_circle));
+
+        mode_column = mode_column.child(
+            div()
+                .w(gpui::px(32.0))
+                .h(gpui::px(2.0))
+                .rounded_full()
+                .bg(rgba(crate::theme::BORDER_STRONG)),
+        );
+
+        // Server circles.
+        for server in &self.servers {
+            let server_id = server.id.clone();
+            let selected = self.mode == HomeMode::Servers
+                && self.selected_server_id.as_deref() == Some(server.id.as_str());
+            let initials: String = server
+                .name
+                .split_whitespace()
+                .take(2)
+                .filter_map(|word| word.chars().next())
+                .collect::<String>()
+                .to_uppercase();
+            let label = if initials.is_empty() {
+                "#".to_string()
+            } else {
+                initials
+            };
+            let mut circle = rail_circle(selected)
+                .id(format!("rail-server-{}", server.id))
+                .bg(rgba(author_color(&server.id)))
+                .on_click(cx.listener(move |screen, _, _, cx| {
+                    screen.enter_servers_mode(cx);
+                    screen.select_server(server_id.clone(), cx)
+                }))
+                .child(div().text_base().child(label));
+            circle = circle.child(
                 div()
-                    .id("mode-servers")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if self.mode == HomeMode::Servers {
-                        rgba(0x5865f2)
+                    .absolute()
+                    .left(gpui::px(-14.0))
+                    .top(gpui::px(4.0))
+                    .w(gpui::px(4.0))
+                    .h(if selected {
+                        gpui::px(40.0)
                     } else {
-                        rgba(0xffffff11)
+                        gpui::px(16.0)
                     })
-                    .on_click(cx.listener(|screen, _, _, cx| screen.enter_servers_mode(cx)))
-                    .child("Servers"),
-            )
-            .child(
-                div()
-                    .id("mode-groups")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if self.mode == HomeMode::Groups {
-                        rgba(0x5865f2)
+                    .rounded_full()
+                    .bg(if selected {
+                        rgba(0xffffff)
                     } else {
-                        rgba(0xffffff11)
-                    })
-                    .on_click(cx.listener(|screen, _, _, cx| screen.enter_groups_mode(cx)))
-                    .child(if self.pending_group_count > 0 {
-                        format!("Groups ({})", self.pending_group_count)
-                    } else {
-                        "Groups".to_string()
-                    }),
-            )
-            .child(
-                div()
-                    .id("mode-direct")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if self.mode == HomeMode::Direct {
-                        rgba(0x5865f2)
-                    } else {
-                        rgba(0xffffff11)
-                    })
-                    .on_click(cx.listener(|screen, _, _, cx| screen.enter_direct_mode(cx)))
-                    .child(if self.pending_welcome_count > 0 {
-                        format!("Direct ({})", self.pending_welcome_count)
-                    } else {
-                        "Direct".to_string()
+                        rgba(0x00000000)
                     }),
             );
+            mode_column = mode_column.child(div().relative().child(circle));
+        }
 
+        // Add-server button toggles the creation form in the channel column.
+        mode_column = mode_column.child(
+            rail_circle(false)
+                .id("new-server-toggle")
+                .text_color(rgba(crate::theme::SUCCESS))
+                .on_click(cx.listener(|screen, _, _, cx| {
+                    screen.enter_servers_mode(cx);
+                    screen.show_new_server = !screen.show_new_server;
+                    screen.show_join = false;
+                    cx.notify();
+                }))
+                .child(div().text_xl().child("+")),
+        );
+
+        mode_column = mode_column.child(div().flex_1()).child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .pb_3()
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            div()
+                                .w(gpui::px(40.0))
+                                .h(gpui::px(40.0))
+                                .rounded_full()
+                                .bg(rgba(author_color(&self.current_user_id)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgba(0xffffff))
+                                .child("Y"),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(gpui::px(0.0))
+                                .right(gpui::px(0.0))
+                                .w(gpui::px(12.0))
+                                .h(gpui::px(12.0))
+                                .rounded_full()
+                                .bg(rgba(crate::theme::SUCCESS))
+                                .border_2()
+                                .border_color(rgba(crate::theme::BG_RAIL)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                        .child("You"),
+                ),
+        );
         let mut direct_results = div().flex().flex_col().gap_1();
         for user in &self.search_results {
             let peer = user.clone();
@@ -4099,25 +4261,48 @@ impl Render for HomeScreen {
                                         &body.clone(),
                                         cx,
                                     );
+                                    let previous: Option<
+                                        &discord_core::groups::GroupMessageSummary,
+                                    > = if ix > 0 {
+                                        Some(
+                                            &screen.group_messages
+                                                [screen.group_messages.len() - ix],
+                                        )
+                                    } else {
+                                        None
+                                    };
+                                    let grouped = previous.is_some_and(|prev| {
+                                        should_group(
+                                            &prev.sender_user_id,
+                                            prev.created_at_ms,
+                                            &message.sender_user_id,
+                                            message.created_at_ms,
+                                            message.reply_to_id.is_some(),
+                                        )
+                                    });
+                                    let mut content = div().flex().flex_col().gap_1().flex_1();
+                                    if !grouped {
+                                        content = content.child(author_line(
+                                            &message.sender_user_id,
+                                            author.clone(),
+                                            message.created_at_ms,
+                                        ));
+                                    }
+                                    content =
+                                        content.child(quote).child(div().child(body)).child(chips);
                                     items.push(
                                         div()
                                             .px_4()
                                             .py_1()
                                             .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(
-                                                div().text_sm().text_color(rgba(0xa6adc8)).child(
-                                                    format!(
-                                                        "{} · {}",
-                                                        author,
-                                                        format_time_ms(message.created_at_ms)
-                                                    ),
-                                                ),
-                                            )
-                                            .child(quote)
-                                            .child(div().child(body))
-                                            .child(chips),
+                                            .flex_row()
+                                            .gap_3()
+                                            .child(if grouped {
+                                                div().w(gpui::px(40.0))
+                                            } else {
+                                                avatar_circle(&message.sender_user_id, &author)
+                                            })
+                                            .child(content),
                                     );
                                 }
                                 items
@@ -4234,25 +4419,48 @@ impl Render for HomeScreen {
                                         &body.clone(),
                                         cx,
                                     );
+                                    let previous: Option<
+                                        &discord_core::conversations::DirectMessageSummary,
+                                    > = if ix > 0 {
+                                        Some(
+                                            &screen.direct_messages
+                                                [screen.direct_messages.len() - ix],
+                                        )
+                                    } else {
+                                        None
+                                    };
+                                    let grouped = previous.is_some_and(|prev| {
+                                        should_group(
+                                            &prev.sender_user_id,
+                                            prev.created_at_ms,
+                                            &message.sender_user_id,
+                                            message.created_at_ms,
+                                            message.reply_to_id.is_some(),
+                                        )
+                                    });
+                                    let mut content = div().flex().flex_col().gap_1().flex_1();
+                                    if !grouped {
+                                        content = content.child(author_line(
+                                            &message.sender_user_id,
+                                            author.clone(),
+                                            message.created_at_ms,
+                                        ));
+                                    }
+                                    content =
+                                        content.child(quote).child(div().child(body)).child(chips);
                                     items.push(
                                         div()
                                             .px_4()
                                             .py_1()
                                             .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(
-                                                div().text_sm().text_color(rgba(0xa6adc8)).child(
-                                                    format!(
-                                                        "{} · {}",
-                                                        author,
-                                                        format_time_ms(message.created_at_ms)
-                                                    ),
-                                                ),
-                                            )
-                                            .child(quote)
-                                            .child(div().child(body))
-                                            .child(chips),
+                                            .flex_row()
+                                            .gap_3()
+                                            .child(if grouped {
+                                                div().w(gpui::px(40.0))
+                                            } else {
+                                                avatar_circle(&message.sender_user_id, &author)
+                                            })
+                                            .child(content),
                                     );
                                 }
                                 items
@@ -4312,7 +4520,6 @@ impl Render for HomeScreen {
                     .flex()
                     .flex_row()
                     .flex_1()
-                    .child(sidebar)
                     .child(channel_column)
                     .child(match &selected_channel_name {
                         Some(name) => {
@@ -4426,28 +4633,42 @@ impl Render for HomeScreen {
                                                         &body.clone(),
                                                         cx,
                                                     );
+                                                    let previous: Option<&discord_core::servers::EncryptedChannelMessageSummary> = if ix > 0 {
+                                                        Some(&screen.encrypted_messages[screen.encrypted_messages.len() - ix])
+                                                    } else {
+                                                        None
+                                                    };
+                                                    let grouped = previous.is_some_and(|prev| {
+                                                        should_group(
+                                                            &prev.sender_user_id,
+                                                            prev.created_at_ms,
+                                                            &message.sender_user_id,
+                                                            message.created_at_ms,
+                                                            message.reply_to_id.is_some(),
+                                                        )
+                                                    });
+                                                    let mut content = div().flex().flex_col().gap_1().flex_1();
+                                                    if !grouped {
+                                                        content = content.child(author_line(
+                                                            &message.sender_user_id,
+                                                            author.clone(),
+                                                            message.created_at_ms,
+                                                        ));
+                                                    }
+                                                    content = content.child(quote).child(div().child(body)).child(chips);
                                                     items.push(
                                                         div()
                                                             .px_4()
                                                             .py_1()
                                                             .flex()
-                                                            .flex_col()
-                                                            .gap_1()
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .text_color(rgba(0xa6adc8))
-                                                                    .child(format!(
-                                                                        "{} · {}",
-                                                                        author,
-                                                                        format_time_ms(
-                                                                            message.created_at_ms
-                                                                        )
-                                                                    )),
-                                                            )
-                                                            .child(quote)
-                                                            .child(div().child(body))
-                                            .child(chips),
+                                                            .flex_row()
+                                                            .gap_3()
+                                                            .child(if grouped {
+                                                                div().w(gpui::px(40.0))
+                                                            } else {
+                                                                avatar_circle(&message.sender_user_id, &author)
+                                                            })
+                                                            .child(content),
                                                     );
                                                 }
                                                 items
@@ -4478,25 +4699,57 @@ impl Render for HomeScreen {
                                                 };
                                                 let author_prefix: String =
                                                     message.author_id.chars().take(8).collect();
-                                                let mut item = div()
-                                                    .px_4()
-                                                    .py_1()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(
+                                                let previous = if ix > 0 {
+                                                    Some(&screen.messages[screen.messages.len() - ix])
+                                                } else {
+                                                    None
+                                                };
+                                                let grouped = previous.is_some_and(|prev| {
+                                                    is_continuation(prev, message)
+                                                });
+                                                let author_label = if message.author_id
+                                                    == screen.current_user_id
+                                                {
+                                                    "You".to_string()
+                                                } else {
+                                                    author_prefix.clone()
+                                                };
+                                                let mut item = div().flex().flex_col().gap_1().flex_1();
+                                                if !grouped {
+                                                    item = item.child(
                                                         div()
-                                                            .text_sm()
-                                                            .text_color(rgba(0xa6adc8))
-                                                            .child(format!(
-                                                                "{} · {}",
-                                                                author_prefix,
-                                                                format_time_ms(
-                                                                    message.created_at_ms
-                                                                )
-                                                            )),
-                                                    )
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                                    .text_color(rgba(author_color(
+                                                                        &message.author_id,
+                                                                    )))
+                                                                    .child(author_label.clone()),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(rgba(
+                                                                        crate::theme::TEXT_MUTED,
+                                                                    ))
+                                                                    .child(format_time_ms(
+                                                                        message.created_at_ms,
+                                                                    )),
+                                                            ),
+                                                    );
+                                                }
+                                                item = item
                                                     .child(div().child(message.body.clone()));
+                                                let avatar = if grouped {
+                                                    div().w(gpui::px(40.0))
+                                                } else {
+                                                    avatar_circle(&message.author_id, &author_label)
+                                                };
 
                                                 item = item.child(
                                                     screen.quote_element(
@@ -4639,7 +4892,16 @@ impl Render for HomeScreen {
                                                     ),
                                             );
                                                 }
-                                                items.push(item);
+                                                items.push(
+                                                    div()
+                                                        .px_4()
+                                                        .py_1()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap_3()
+                                                        .child(avatar)
+                                                        .child(item),
+                                                );
                                             }
                                             items
                                         }),
@@ -4647,6 +4909,49 @@ impl Render for HomeScreen {
                                     .h_full()
                                     .into_any_element()
                                 }))
+                                .child(if self.show_emoji_picker {
+                                    let mut emoji_row = div()
+                                        .w_full()
+                                        .px_4()
+                                        .py_2()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_1()
+                                        .flex_wrap()
+                                        .bg(rgba(crate::theme::BG_PANEL))
+                                        .border_t_1()
+                                        .border_color(rgba(0xffffff22));
+                                    for (index, emoji) in [
+                                        "😀", "😂", "😍", "🤔", "👍", "❤️", "🔥", "🎉", "👏", "🙏",
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        emoji_row = emoji_row.child(
+                                            div()
+                                                .id(format!("emoji-{index}"))
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgba(crate::theme::BG_RAISED))
+                                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                                    let input = screen.composer_input.clone();
+                                                    input.update(cx, |input, _| {
+                                                        let current = input.content().to_string();
+                                                        input.set_content(&format!(
+                                                            "{current}{emoji}"
+                                                        ));
+                                                    });
+                                                    cx.notify();
+                                                }))
+                                                .child(emoji),
+                                        );
+                                    }
+                                    emoji_row.into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
                                 .child(
                                     div()
                                         .w_full()
@@ -4660,6 +4965,20 @@ impl Render for HomeScreen {
                                         .items_center()
                                         .gap_2()
                                         .child(div().flex_1().child(self.composer_input.clone()))
+                                        .child(
+                                            div()
+                                                .id("toggle-emoji-picker")
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.show_emoji_picker =
+                                                        !screen.show_emoji_picker;
+                                                    cx.notify();
+                                                }))
+                                                .child("😀"),
+                                        )
                                         .child(
                                             div()
                                                 .id("send-message")
@@ -4698,7 +5017,32 @@ impl Render for HomeScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_image, format_time_ms, group_reactions, typing_due, HomeMode, HomeScreen};
+    use super::{
+        decode_image, format_time_ms, group_reactions, is_continuation, typing_due, HomeMode,
+        HomeScreen,
+    };
+
+    #[test]
+    fn continuation_grouping_rules() {
+        let make = |author: &str, at_ms: i64, reply: bool| discord_core::messages::MessageSummary {
+            id: format!("m{at_ms}"),
+            channel_id: "c".to_string(),
+            author_id: author.to_string(),
+            body: "hi".to_string(),
+            created_at_ms: at_ms,
+            edited_at_ms: None,
+            attachment_ids: Vec::new(),
+            reply_to_id: reply.then(|| "other".to_string()),
+        };
+        let first = make("alice", 1_000_000, false);
+        assert!(is_continuation(&first, &make("alice", 1_060_000, false)));
+        assert!(!is_continuation(&first, &make("bob", 1_060_000, false)));
+        assert!(!is_continuation(&first, &make("alice", 1_060_000, true)));
+        assert!(!is_continuation(
+            &first,
+            &make("alice", 1_000_000 + 6 * 60 * 1000, false)
+        ));
+    }
 
     #[test]
     fn typing_is_throttled_to_three_seconds() {
