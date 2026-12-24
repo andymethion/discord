@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Discord (local)
+Comment=Self-hosted Discord alternative desktop client
+Exec=discord-client
+Icon=discord-client
+Categories=Network;Chat;InstantMessaging;
+Terminal=false
