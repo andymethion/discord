@@ -40,6 +40,8 @@ pub struct HomeScreen {
     forum_topics: Vec<discord_core::servers::ForumTopicSummary>,
     server_search_input: Entity<TextInput>,
     message_search_results: Vec<discord_core::search::SearchHitSummary>,
+    voice_participants: Vec<discord_core::voice::VoiceParticipantSummary>,
+    joined_voice_channel_id: Option<String>,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
@@ -126,6 +128,8 @@ impl HomeScreen {
             forum_topics: Vec::new(),
             server_search_input: cx.new(|cx| TextInput::new(cx, "Search messages")),
             message_search_results: Vec::new(),
+            voice_participants: Vec::new(),
+            joined_voice_channel_id: None,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
@@ -269,6 +273,7 @@ impl HomeScreen {
                 self.sync_encrypted_channel(&server_id, &channel_id);
             }
         }
+        self.refresh_voice_participants();
         self.load_messages();
         self.start_realtime_listener(cx);
         cx.notify();
@@ -965,6 +970,87 @@ impl HomeScreen {
                 self.forum_topics = topics;
             }
         }
+    }
+
+    fn selected_channel_is_voice(&self) -> bool {
+        self.selected_channel_id.as_ref().is_some_and(|channel_id| {
+            self.channels
+                .iter()
+                .any(|channel| &channel.id == channel_id && channel.kind == "voice")
+        })
+    }
+
+    fn refresh_voice_participants(&mut self) {
+        self.voice_participants.clear();
+        if !self.selected_channel_is_voice() {
+            return;
+        }
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        if let Ok(participants) = auth_api::list_voice_participants(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            self.voice_participants = participants;
+        }
+    }
+
+    fn join_voice(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a voice channel first".to_string();
+            cx.notify();
+            return;
+        };
+        match auth_api::join_voice_channel(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(joined) => {
+                self.joined_voice_channel_id = Some(channel_id.clone());
+                self.refresh_voice_participants();
+                self.status = format!(
+                    "Joined voice room {} at {}",
+                    joined.room_name, joined.livekit_url
+                );
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn leave_voice(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            cx.notify();
+            return;
+        };
+        match auth_api::leave_voice_channel(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(()) => {
+                self.joined_voice_channel_id = None;
+                self.refresh_voice_participants();
+                self.status = "Left voice channel".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
@@ -3102,7 +3188,13 @@ impl Render for HomeScreen {
                     }))
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
-                        let lock = if channel.is_private { "🔒 " } else { "" };
+                        let lock = if channel.kind == "voice" {
+                            "🔊 "
+                        } else if channel.is_private {
+                            "🔒 "
+                        } else {
+                            ""
+                        };
                         if unread > 0 {
                             format!("{lock}# {} ({})", channel.name, unread)
                         } else {
@@ -3383,6 +3475,43 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(|screen, _, _, cx| screen.create_forum_tag(cx)))
                         .child("New tag in selected forum"),
                 );
+            if self.selected_channel_is_voice() {
+                let joined_here = self.joined_voice_channel_id.is_some();
+                channel_column = channel_column
+                    .child(
+                        div()
+                            .id(if joined_here {
+                                "leave-voice"
+                            } else {
+                                "join-voice"
+                            })
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                if screen.joined_voice_channel_id.is_some() {
+                                    screen.leave_voice(cx)
+                                } else {
+                                    screen.join_voice(cx)
+                                }
+                            }))
+                            .child(if joined_here {
+                                "Leave voice"
+                            } else {
+                                "Join voice"
+                            }),
+                    )
+                    .child(div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
+                                "In voice: {}",
+                                self.voice_participants
+                                    .iter()
+                                    .map(|participant| participant.display_name.clone())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )));
+            }
             channel_column = channel_column.child(
                 div()
                     .id("create-invite")

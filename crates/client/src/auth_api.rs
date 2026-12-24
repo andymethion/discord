@@ -1623,6 +1623,55 @@ pub fn search_server(
     )
 }
 
+pub fn join_voice_channel(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<discord_core::voice::JoinVoiceResponse, String> {
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/voice/join"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn leave_voice_channel(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/voice/leave"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_voice_participants(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<Vec<discord_core::voice::VoiceParticipantSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/voice/participants"),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1715,13 +1764,13 @@ mod tests {
     use super::{
         add_channel_member, add_reaction, assign_channel_category, complete_attachment,
         create_category, create_channel, create_group, create_role, create_server, delete_message,
-        download_url, edit_message, list_categories, list_channel_members,
+        download_url, edit_message, join_voice_channel, list_categories, list_channel_members,
         list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
         list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
-        list_server_members, list_threads, list_unread_counters, list_user_devices, login,
-        mark_read, percent_encode, presign_attachment, presign_direct_attachment, search_server,
-        search_users, send_encrypted_channel_message, send_group_message, send_message,
-        store_channel_welcome,
+        list_server_members, list_threads, list_unread_counters, list_user_devices,
+        list_voice_participants, login, mark_read, percent_encode, presign_attachment,
+        presign_direct_attachment, search_server, search_users, send_encrypted_channel_message,
+        send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2154,6 +2203,32 @@ mod tests {
 
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].body, "deploy the rust binary");
+    }
+
+    #[test]
+    fn join_voice_parses_the_response() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"livekit_url":"ws://127.0.0.1:7880","token":"aaa.bbb.ccc","room_name":"server-srv1-channel-chan1"}"#,
+        );
+
+        let joined = join_voice_channel(&base, "token", "srv1", "chan1").unwrap();
+
+        assert_eq!(joined.room_name, "server-srv1-channel-chan1");
+        assert_eq!(joined.token.split('.').count(), 3);
+    }
+
+    #[test]
+    fn voice_participants_parse_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"user_id":"user1","username":"olga","display_name":"Olga"}]"#,
+        );
+
+        let participants = list_voice_participants(&base, "token", "srv1", "chan1").unwrap();
+
+        assert_eq!(participants.len(), 1);
+        assert_eq!(participants[0].username, "olga");
     }
 
     #[test]

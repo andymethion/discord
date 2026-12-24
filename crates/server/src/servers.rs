@@ -180,10 +180,10 @@ pub async fn create_channel_full(
     is_private: bool,
     kind: &str,
 ) -> Result<ChannelRecord, ServerError> {
-    if kind != "text" && kind != "forum" {
+    if kind != "text" && kind != "forum" && kind != "voice" {
         return Err(ServerError::Validation {
             field: "kind",
-            message: "must be text or forum".to_string(),
+            message: "must be text, forum or voice".to_string(),
         });
     }
     let name = validate_channel_name(name)?;
@@ -457,7 +457,7 @@ pub async fn list_channels_for_member(
 ) -> Result<Vec<ChannelRecord>, ServerError> {
     let membership = get_server_with_role(pool, server_id, user_id).await?;
     let channels = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND kind IN ('text', 'forum') ORDER BY position, id",
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND kind IN ('text', 'forum', 'voice') ORDER BY position, id",
     )
     .bind(server_id)
     .fetch_all(pool)
