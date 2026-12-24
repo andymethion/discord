@@ -1,7 +1,7 @@
 use crate::auth::api::{AuthUser, ErrorBody, ErrorDetail};
 use crate::messages::{
-    edit_message_in_server, list_messages_in_server, send_message_in_server, MessageError,
-    MessageRecord,
+    delete_message_in_server, edit_message_in_server, list_messages_in_server,
+    send_message_in_server, MessageError, MessageRecord,
 };
 use crate::AppState;
 use axum::{
@@ -109,6 +109,30 @@ pub async fn edit_message(
     )
     .await;
     Ok(Json(summary))
+}
+
+pub async fn delete_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, message_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let scylla = require_scylla(&state)?;
+    let message = delete_message_in_server(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        message_id,
+        user.user_id,
+    )
+    .await
+    .map_err(map_message_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::message_deleted(summary(&message)),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize)]

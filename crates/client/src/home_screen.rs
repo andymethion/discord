@@ -204,6 +204,11 @@ impl HomeScreen {
                     }
                 }
             }
+            "message.deleted" => {
+                if let Some(deleted) = event.message {
+                    self.messages.retain(|message| message.id != deleted.id);
+                }
+            }
             "typing.start" => {
                 let author: String = event
                     .author_id
@@ -349,6 +354,32 @@ impl HomeScreen {
                 }
                 self.editing_message_id = None;
                 self.status = "Message edited".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_current_message(&mut self, message_id: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::delete_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &message_id,
+        ) {
+            Ok(()) => {
+                self.messages.retain(|message| message.id != message_id);
+                if self.editing_message_id.as_deref() == Some(message_id.as_str()) {
+                    self.editing_message_id = None;
+                }
+                self.status = "Message deleted".to_string();
             }
             Err(error) => self.status = error,
         }
@@ -751,24 +782,49 @@ impl Render for HomeScreen {
                                         } else if message.author_id == screen.current_user_id {
                                             let message_id = message.id.clone();
                                             let body = message.body.clone();
+                                            let delete_id = message.id.clone();
                                             item = item.child(
                                                 div()
-                                                    .id(format!("edit-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff22))
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.start_edit(
-                                                                message_id.clone(),
-                                                                body.clone(),
-                                                                cx,
-                                                            )
-                                                        },
-                                                    ))
-                                                    .child("Edit"),
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id(format!("edit-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.start_edit(
+                                                                        message_id.clone(),
+                                                                        body.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child("Edit"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!("delete-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xff5555))
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.delete_current_message(
+                                                                        delete_id.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child("Delete"),
+                                                    ),
                                             );
                                         }
                                         items.push(item);

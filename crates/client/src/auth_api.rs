@@ -273,6 +273,26 @@ pub fn edit_message(
     )
 }
 
+pub fn delete_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -362,7 +382,10 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_channel, create_server, edit_message, list_messages, login, send_message};
+    use super::{
+        create_channel, create_server, delete_message, edit_message, list_messages, login,
+        send_message,
+    };
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -465,6 +488,13 @@ mod tests {
 
         assert_eq!(edited.body, "edited");
         assert_eq!(edited.edited_at_ms, Some(456));
+    }
+
+    #[test]
+    fn delete_message_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        delete_message(&base, "token", "srv1", "chan1", "msg1").unwrap();
     }
 
     #[test]

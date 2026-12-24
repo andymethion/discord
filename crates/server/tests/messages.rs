@@ -1,7 +1,9 @@
 use discord_server::auth::users::{register_user, NewUser};
 use discord_server::db::scylla::{connect_session, run_scylla_schema};
 use discord_server::db::{connect_pool, run_migrations};
-use discord_server::messages::{edit_message_in_server, list_messages, send_message, MessageError};
+use discord_server::messages::{
+    delete_message_in_server, edit_message_in_server, list_messages, send_message, MessageError,
+};
 use discord_server::servers::{create_channel, create_server, EncryptionMode};
 use uuid::Uuid;
 
@@ -220,4 +222,81 @@ async fn author_can_edit_own_message_only() {
     assert_eq!(edited.body, "edited body");
     assert!(edited.edited_at_ms.is_some());
     assert!(edited.edited_at_ms.unwrap() >= message.created_at_ms);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn author_can_delete_own_message_and_history_excludes_it() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let session = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&session).await.unwrap();
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "wanda@example.com".to_string(),
+            username: "wanda".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let other = register_user(
+        &pool,
+        NewUser {
+            email: "xavier@example.com".to_string(),
+            username: "xavier".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let server = create_server(
+        &pool,
+        owner.id,
+        "Wanda's community",
+        EncryptionMode::Unencrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(server.id)
+        .bind(other.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let channel = create_channel(&pool, server.id, owner.id, "general")
+        .await
+        .unwrap();
+    let message = send_message(&pool, &session, channel.id, owner.id, "delete me")
+        .await
+        .unwrap();
+
+    let forbidden =
+        delete_message_in_server(&pool, &session, server.id, channel.id, message.id, other.id)
+            .await;
+    assert!(matches!(forbidden, Err(MessageError::Forbidden)));
+
+    let deleted =
+        delete_message_in_server(&pool, &session, server.id, channel.id, message.id, owner.id)
+            .await
+            .unwrap();
+    assert!(deleted.deleted_at_ms.is_some());
+
+    let history = list_messages(&pool, &session, channel.id, owner.id, 50, None)
+        .await
+        .unwrap();
+    assert!(history.iter().all(|item| item.id != message.id));
 }
