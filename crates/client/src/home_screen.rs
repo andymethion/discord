@@ -42,6 +42,7 @@ pub struct HomeScreen {
     message_search_results: Vec<discord_core::search::SearchHitSummary>,
     voice_participants: Vec<discord_core::voice::VoiceParticipantSummary>,
     joined_voice_channel_id: Option<String>,
+    voice_client: Option<crate::voice_client::VoiceClient>,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
@@ -130,6 +131,7 @@ impl HomeScreen {
             message_search_results: Vec::new(),
             voice_participants: Vec::new(),
             joined_voice_channel_id: None,
+            voice_client: None,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
@@ -1017,12 +1019,30 @@ impl HomeScreen {
             &channel_id,
         ) {
             Ok(joined) => {
-                self.joined_voice_channel_id = Some(channel_id.clone());
-                self.refresh_voice_participants();
-                self.status = format!(
-                    "Joined voice room {} at {}",
-                    joined.room_name, joined.livekit_url
-                );
+                match crate::voice_client::VoiceClient::join(
+                    &joined.livekit_url,
+                    &joined.token,
+                    true,
+                ) {
+                    Ok(client) => {
+                        self.voice_client = Some(client);
+                        self.joined_voice_channel_id = Some(channel_id.clone());
+                        self.refresh_voice_participants();
+                        self.status = format!(
+                            "Joined voice room {} at {}",
+                            joined.room_name, joined.livekit_url
+                        );
+                    }
+                    Err(error) => {
+                        self.status = format!("Voice media failed: {error}");
+                        let _ = auth_api::leave_voice_channel(
+                            &self.server_url,
+                            &self.access_token,
+                            &server_id,
+                            &channel_id,
+                        );
+                    }
+                }
             }
             Err(error) => self.status = error,
         }
@@ -1044,6 +1064,9 @@ impl HomeScreen {
             &channel_id,
         ) {
             Ok(()) => {
+                if let Some(client) = self.voice_client.take() {
+                    client.stop();
+                }
                 self.joined_voice_channel_id = None;
                 self.refresh_voice_participants();
                 self.status = "Left voice channel".to_string();

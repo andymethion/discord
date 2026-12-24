@@ -14,6 +14,8 @@ pub struct VoiceParticipantRecord {
 #[derive(Debug, Serialize)]
 struct VideoGrant {
     room: String,
+    #[serde(rename = "roomJoin")]
+    room_join: bool,
     #[serde(rename = "canPublish")]
     can_publish: bool,
     #[serde(rename = "canSubscribe")]
@@ -57,6 +59,7 @@ pub fn mint_livekit_token(
         exp: now + 3600,
         video: VideoGrant {
             room: room.to_string(),
+            room_join: true,
             can_publish: true,
             can_subscribe: true,
         },
