@@ -30,6 +30,7 @@ pub struct HomeScreen {
     servers: Vec<ServerSummary>,
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
+    server_members: Vec<MemberSummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
     roles: Vec<discord_core::servers::RoleSummary>,
     threads: Vec<ChannelSummary>,
@@ -133,6 +134,7 @@ impl HomeScreen {
             servers: Vec::new(),
             selected_server_id: None,
             channels: Vec::new(),
+            server_members: Vec::new(),
             categories: Vec::new(),
             roles: Vec::new(),
             threads: Vec::new(),
@@ -299,6 +301,7 @@ impl HomeScreen {
     fn load_channels(&mut self) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.channels.clear();
+            self.server_members.clear();
             return;
         };
         match auth_api::list_channels(&self.server_url, &self.access_token, &server_id) {
@@ -322,9 +325,168 @@ impl HomeScreen {
                 {
                     self.roles = roles;
                 }
+                if let Ok(mut members) =
+                    auth_api::list_server_members(&self.server_url, &self.access_token, &server_id)
+                {
+                    sort_members_by_role(&mut members);
+                    self.server_members = members;
+                }
             }
             Err(error) => self.status = error,
         }
+    }
+
+    fn remove_member(&mut self, user_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::remove_server_member(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &user_id,
+        ) {
+            Ok(()) => {
+                self.status = if user_id == self.current_user_id {
+                    "You left the server".to_string()
+                } else {
+                    "Member removed".to_string()
+                };
+                if user_id == self.current_user_id {
+                    self.selected_server_id = None;
+                    self.selected_channel_id = None;
+                    self.channels.clear();
+                    self.server_members.clear();
+                }
+                self.refresh_servers();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn members_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let my_role = self
+            .servers
+            .iter()
+            .find(|server| Some(&server.id) == self.selected_server_id.as_ref())
+            .map(|server| server.role.clone())
+            .unwrap_or_default();
+        let can_kick = my_role == "owner" || my_role == "admin";
+        let mut list = div().flex_1().flex().flex_col().gap_1();
+        for member in &self.server_members {
+            let is_me = member.user_id == self.current_user_id;
+            let label = if is_me {
+                "You".to_string()
+            } else {
+                member.display_name.clone()
+            };
+            let online = self.online_users.contains(&member.user_id);
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            div()
+                                .w(gpui::px(32.0))
+                                .h(gpui::px(32.0))
+                                .rounded_full()
+                                .bg(rgba(author_color(&member.user_id)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgba(0xffffff))
+                                .child(avatar_initials(&label)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(gpui::px(0.0))
+                                .right(gpui::px(0.0))
+                                .w(gpui::px(10.0))
+                                .h(gpui::px(10.0))
+                                .rounded_full()
+                                .bg(rgba(if online {
+                                    crate::theme::SUCCESS
+                                } else {
+                                    crate::theme::TEXT_MUTED
+                                }))
+                                .border_2()
+                                .border_color(rgba(crate::theme::BG_PANEL)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .child(div().text_sm().child(label.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                .child(member.role.clone()),
+                        ),
+                );
+            if is_me && my_role != "owner" {
+                let user_id = member.user_id.clone();
+                row = row.child(
+                    div()
+                        .id("leave-server")
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::DANGER))
+                        .text_xs()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.remove_member(user_id.clone(), cx)
+                        }))
+                        .child("Leave"),
+                );
+            } else if can_kick && !is_me {
+                let user_id = member.user_id.clone();
+                row = row.child(
+                    div()
+                        .id(format!("kick-{}", member.user_id))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::BG_RAISED))
+                        .text_xs()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.remove_member(user_id.clone(), cx)
+                        }))
+                        .child("Kick"),
+                );
+            }
+            list = list.child(row);
+        }
+        div()
+            .w_56()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .py_3()
+            .bg(rgba(crate::theme::BG_PANEL))
+            .border_l_1()
+            .border_color(rgba(0xffffff22))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                    .child(format!("Members — {}", self.server_members.len())),
+            )
+            .child(list)
     }
 
     fn select_server(&mut self, server_id: String, cx: &mut Context<Self>) {
@@ -3800,6 +3962,24 @@ fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, Strin
     )))
 }
 
+/// Owners first, then admins, then members; alphabetical within a role.
+fn sort_members_by_role(members: &mut Vec<MemberSummary>) {
+    fn rank(role: &str) -> u8 {
+        match role {
+            "owner" => 0,
+            "admin" => 1,
+            _ => 2,
+        }
+    }
+    members.sort_by(|a, b| {
+        rank(&a.role).cmp(&rank(&b.role)).then_with(|| {
+            a.display_name
+                .to_lowercase()
+                .cmp(&b.display_name.to_lowercase())
+        })
+    });
+}
+
 /// Appends a page of older messages (storage is newest-first) skipping
 /// ids already present; returns how many were added.
 fn append_older_page<T>(existing: &mut Vec<T>, page: Vec<T>, id_of: impl Fn(&T) -> &str) -> usize {
@@ -5788,7 +5968,8 @@ impl Render for HomeScreen {
                                     .text_color(rgba(0xa6adc8))
                                     .child(self.status.clone()),
                             ),
-                    }),
+                    })
+                    .child(self.members_panel(cx)),
             })
     }
 }
@@ -5797,9 +5978,28 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         append_older_page, decode_image, format_time_ms, group_reactions, guess_content_type,
-        is_continuation, newest_scroll_target, oldest_created_ms, token_expiry_ms,
-        token_refresh_due, typing_due, HomeMode, HomeScreen,
+        is_continuation, newest_scroll_target, oldest_created_ms, sort_members_by_role,
+        token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
     };
+
+    #[test]
+    fn member_sorting_by_role_then_name() {
+        let member = |id: &str, name: &str, role: &str| discord_core::servers::MemberSummary {
+            user_id: id.to_string(),
+            username: name.to_lowercase(),
+            display_name: name.to_string(),
+            role: role.to_string(),
+        };
+        let mut members = vec![
+            member("1", "Zoe", "member"),
+            member("2", "bob", "admin"),
+            member("3", "Alice", "owner"),
+            member("4", "carol", "member"),
+        ];
+        sort_members_by_role(&mut members);
+        let order: Vec<&str> = members.iter().map(|m| m.display_name.as_str()).collect();
+        assert_eq!(order, vec!["Alice", "bob", "carol", "Zoe"]);
+    }
 
     #[test]
     fn newest_scroll_target_rules() {
@@ -6018,6 +6218,20 @@ mod tests {
                         },
                     ];
                     screen.selected_channel_id = Some("chan1".to_string());
+                    screen.server_members = vec![
+                        discord_core::servers::MemberSummary {
+                            user_id: "user-owner".to_string(),
+                            username: "moi".to_string(),
+                            display_name: "Moi".to_string(),
+                            role: "owner".to_string(),
+                        },
+                        discord_core::servers::MemberSummary {
+                            user_id: "user2".to_string(),
+                            username: "marie".to_string(),
+                            display_name: "Marie Dupont".to_string(),
+                            role: "member".to_string(),
+                        },
+                    ];
                     screen.messages = vec![
                         discord_core::messages::MessageSummary {
                             id: "msg1".to_string(),
