@@ -105,6 +105,7 @@ impl VoiceClient {
         use_microphone: bool,
         camera: bool,
         screen: bool,
+        e2ee_key: Option<Vec<u8>>,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
@@ -127,8 +128,16 @@ impl VoiceClient {
             let inner_tx = ready_tx.clone();
             let frames = frames_for_thread.clone();
             let outcome = runtime.block_on(async move {
-                let mut session =
-                    connect_room(&url, &token, use_microphone, camera, screen, frames).await?;
+                let mut session = connect_room(
+                    &url,
+                    &token,
+                    use_microphone,
+                    camera,
+                    screen,
+                    frames,
+                    e2ee_key,
+                )
+                .await?;
                 let _ = inner_tx.send(Ok(()));
                 session.pump_until_stopped(&thread_stop).await;
                 Ok::<(), String>(())
@@ -379,6 +388,16 @@ fn spawn_screen_capture(
     })
 }
 
+pub fn e2ee_options(key: Vec<u8>) -> livekit::e2ee::E2eeOptions {
+    livekit::e2ee::E2eeOptions {
+        encryption_type: livekit::e2ee::EncryptionType::Gcm,
+        key_provider: livekit::e2ee::key_provider::KeyProvider::with_shared_key(
+            livekit::e2ee::key_provider::KeyProviderOptions::default(),
+            key,
+        ),
+    }
+}
+
 async fn connect_room(
     url: &str,
     token: &str,
@@ -386,13 +405,22 @@ async fn connect_room(
     camera: bool,
     screen: bool,
     frames: VideoFrames,
+    e2ee_key: Option<Vec<u8>>,
 ) -> Result<RoomSession, String> {
     let platform_audio = if use_microphone {
         PlatformAudio::new().ok()
     } else {
         None
     };
-    let (room, events) = Room::connect(url, token, RoomOptions::default())
+    let mut room_options = RoomOptions::default();
+    if let Some(key) = e2ee_key {
+        room_options.encryption = Some(e2ee_options(key));
+    }
+    #[allow(deprecated)]
+    {
+        let _ = &room_options.e2ee;
+    }
+    let (room, events) = Room::connect(url, token, room_options)
         .await
         .map_err(|error| format!("connect to LiveKit: {error}"))?;
 
@@ -596,6 +624,7 @@ mod tests {
             false,
             false,
             Arc::new(Mutex::new(HashMap::new())),
+            None,
         )
         .await
         .unwrap();
@@ -607,6 +636,7 @@ mod tests {
             false,
             false,
             subscriber_frames.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -690,6 +720,7 @@ mod tests {
             false,
             false,
             frames.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -712,5 +743,176 @@ mod tests {
         let _ = pump_task.await;
         feeder.abort();
         assert!(received, "subscriber never decoded a video frame");
+    }
+    fn mls_shared_secret() -> Vec<u8> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir();
+        let alice_path = dir.join(format!("discord-e2ee-alice-{n}.db"));
+        let bob_path = dir.join(format!("discord-e2ee-bob-{n}.db"));
+        let _ = std::fs::remove_file(&alice_path);
+        let _ = std::fs::remove_file(&bob_path);
+
+        let alice_provider = crate::mls_keys::MlsProvider::open(&alice_path).unwrap();
+        let bob_provider = crate::mls_keys::MlsProvider::open(&bob_path).unwrap();
+        let alice_keys = crate::device_keys::generate_device_keys();
+        let bob_keys = crate::device_keys::generate_device_keys();
+        let (bob_key_package, _) =
+            crate::mls_keys::generate_key_package(&bob_provider, "user-bob", &bob_keys).unwrap();
+        let (alice_credential, alice_signer) =
+            crate::mls_keys::credential_and_signer(&alice_provider, "user-alice", &alice_keys)
+                .unwrap();
+        let (group_id, welcome, _commit) = crate::mls_session::establish_direct(
+            &alice_provider,
+            &alice_credential,
+            &alice_signer,
+            &bob_key_package,
+        )
+        .unwrap();
+        crate::mls_session::join_direct(&bob_provider, &welcome).unwrap();
+        let secret = crate::mls_session::export_group_secret(&bob_provider, &group_id).unwrap();
+        let _ = std::fs::remove_file(&alice_path);
+        let _ = std::fs::remove_file(&bob_path);
+        secret
+    }
+
+    async fn max_abs_from_room(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+        timeout_secs: u64,
+    ) -> i32 {
+        use tokio_stream::StreamExt as _;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        let mut max_abs: i32 = 0;
+        while tokio::time::Instant::now() < deadline {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv()).await;
+            let Ok(Some(RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Audio(audio_track),
+                ..
+            })) = event
+            else {
+                continue;
+            };
+            let mut stream = livekit::webrtc::audio_stream::native::NativeAudioStream::new(
+                audio_track.rtc_track(),
+                48_000,
+                1,
+            );
+            let stream_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < stream_deadline {
+                match tokio::time::timeout(Duration::from_millis(500), stream.next()).await {
+                    Ok(Some(frame)) => {
+                        for sample in frame.data.iter() {
+                            max_abs = max_abs.max(sample.unsigned_abs() as i32);
+                        }
+                        if max_abs > 1000 {
+                            return max_abs;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+        max_abs
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running LiveKit server (podman compose up -d livekit)"]
+    async fn e2ee_audio_decrypts_with_shared_secret_only() {
+        use livekit::webrtc::audio_source::native::NativeAudioSource;
+        let url =
+            std::env::var("TEST_LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let room_name = format!("test-e2ee-room-{nanos}");
+        let shared_key = mls_shared_secret();
+
+        async fn publisher(
+            url: &str,
+            room: &str,
+            key: Vec<u8>,
+        ) -> (Room, tokio::sync::mpsc::UnboundedReceiver<RoomEvent>) {
+            let mut options = RoomOptions::default();
+            options.encryption = Some(crate::voice_client::e2ee_options(key));
+            #[allow(deprecated)]
+            let _ = &options.e2ee;
+            let (room_conn, events) =
+                Room::connect(url, &mint_dev_token("e2ee-publisher", room), options)
+                    .await
+                    .unwrap();
+            let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 100);
+            let track = LocalAudioTrack::create_audio_track(
+                "microphone",
+                RtcAudioSource::Native(source.clone()),
+            );
+            room_conn
+                .local_participant()
+                .publish_track(
+                    LocalTrack::Audio(track),
+                    TrackPublishOptions {
+                        source: TrackSource::Microphone,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            tokio::spawn(async move {
+                let mut phase = 0f32;
+                loop {
+                    let mut samples = vec![0i16; 480];
+                    for sample in samples.iter_mut() {
+                        *sample = (phase.sin() * 8000.0) as i16;
+                        phase += 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
+                    }
+                    let frame = livekit::webrtc::audio_frame::AudioFrame {
+                        data: samples.into(),
+                        sample_rate: 48_000,
+                        num_channels: 1,
+                        samples_per_channel: 480,
+                    };
+                    if source.capture_frame(&frame).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            (room_conn, events)
+        }
+
+        async fn subscriber(
+            url: &str,
+            room: &str,
+            identity: &str,
+            key: Vec<u8>,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<RoomEvent> {
+            let mut options = RoomOptions::default();
+            options.encryption = Some(crate::voice_client::e2ee_options(key));
+            #[allow(deprecated)]
+            let _ = &options.e2ee;
+            let (_room, events) = Room::connect(url, &mint_dev_token(identity, room), options)
+                .await
+                .unwrap();
+            events
+        }
+
+        // Correct shared key: the tone comes through.
+        let (_pub_room, _pub_events) = publisher(&url, &room_name, shared_key.clone()).await;
+        let mut good_events = subscriber(&url, &room_name, "e2ee-good", shared_key.clone()).await;
+        let heard = max_abs_from_room(&mut good_events, 10).await;
+        assert!(
+            heard > 1000,
+            "expected audible tone with shared key, got max {heard}"
+        );
+
+        // Wrong key: no audible samples.
+        let wrong_room = format!("{room_name}-wrong");
+        let (_pub_room2, _pub_events2) = publisher(&url, &wrong_room, shared_key.clone()).await;
+        let mut bad_events = subscriber(&url, &wrong_room, "e2ee-bad", vec![7u8; 32]).await;
+        let heard_wrong = max_abs_from_room(&mut bad_events, 6).await;
+        assert!(
+            heard_wrong <= 1000,
+            "wrong key must not yield audible audio, got max {heard_wrong}"
+        );
     }
 }

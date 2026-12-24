@@ -1007,6 +1007,16 @@ impl HomeScreen {
         }
     }
 
+    fn derive_voice_e2ee_key(&self) -> Result<Vec<u8>, String> {
+        let group_id = self
+            .channel_mls_id
+            .clone()
+            .ok_or_else(|| "open the encrypted channel once to enable E2EE voice".to_string())?;
+        let provider =
+            crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())?;
+        crate::mls_session::export_group_secret(&provider, &group_id)
+    }
+
     fn join_voice(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -1023,12 +1033,25 @@ impl HomeScreen {
             &channel_id,
         ) {
             Ok(joined) => {
+                let e2ee_key = if self.selected_server_encrypted() {
+                    match self.derive_voice_e2ee_key() {
+                        Ok(key) => Some(key),
+                        Err(error) => {
+                            self.status = error;
+                            cx.notify();
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 match crate::voice_client::VoiceClient::join(
                     &joined.livekit_url,
                     &joined.token,
                     true,
                     self.voice_camera_on,
                     self.voice_screen_on,
+                    e2ee_key,
                 ) {
                     Ok(client) => {
                         self.voice_client = Some(client);

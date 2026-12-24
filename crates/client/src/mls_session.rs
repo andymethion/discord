@@ -196,6 +196,17 @@ pub fn decrypt_file(
     decrypt_direct(provider, group_id_hex, ciphertext)
 }
 
+/// Derives the shared LiveKit E2EE room key for an encrypted voice channel
+/// from the MLS exporter secret of its group. Every current group member
+/// derives the same key; the server and the media server never see it.
+pub fn export_group_secret(provider: &MlsProvider, group_id_hex: &str) -> Result<Vec<u8>, String> {
+    let group = load_group(provider, group_id_hex)?;
+    let exported = group
+        .export_secret(provider.crypto(), "livekit-e2ee", b"discord-voice-v1", 32)
+        .map_err(|error| format!("export group secret: {error}"))?;
+    Ok(exported.as_slice().to_vec())
+}
+
 /// Adds a new leaf identified by a fresh KeyPackage to an existing group and
 /// returns the Welcome (for the new member) and commit (for existing members).
 pub fn add_member_to_group(
@@ -383,8 +394,8 @@ pub fn sync_group_membership(
 mod tests {
     use super::{
         add_device_to_group, add_member_to_group, apply_commit, decrypt_direct, decrypt_file,
-        encrypt_direct, encrypt_file, establish_direct, establish_group, join_direct,
-        load_group_map, member_leaf_index, remove_member_from_group, save_group_map,
+        encrypt_direct, encrypt_file, establish_direct, establish_group, export_group_secret,
+        join_direct, load_group_map, member_leaf_index, remove_member_from_group, save_group_map,
         sync_group_membership,
     };
     use crate::device_keys::generate_device_keys;
@@ -536,6 +547,41 @@ mod tests {
         let reply = encrypt_direct(&bob_provider, &group_id, &bob_signer, b"hello alice").unwrap();
         let decrypted_reply = decrypt_direct(&alice_provider, &group_id, &reply).unwrap();
         assert_eq!(decrypted_reply, b"hello alice");
+
+        let _ = std::fs::remove_file(&alice_path);
+        let _ = std::fs::remove_file(&bob_path);
+    }
+
+    #[test]
+    fn group_members_derive_the_same_exported_secret() {
+        let alice_path = temp_db_path("alice-export");
+        let bob_path = temp_db_path("bob-export");
+        let _ = std::fs::remove_file(&alice_path);
+        let _ = std::fs::remove_file(&bob_path);
+
+        let alice_provider = MlsProvider::open(&alice_path).unwrap();
+        let bob_provider = MlsProvider::open(&bob_path).unwrap();
+        let alice_keys = generate_device_keys();
+        let bob_keys = generate_device_keys();
+
+        let (bob_key_package, _) =
+            generate_key_package(&bob_provider, "user-bob", &bob_keys).unwrap();
+        let (alice_credential, alice_signer) =
+            credential_and_signer(&alice_provider, "user-alice", &alice_keys).unwrap();
+        let (group_id, welcome_bytes, _commit) = establish_direct(
+            &alice_provider,
+            &alice_credential,
+            &alice_signer,
+            &bob_key_package,
+        )
+        .unwrap();
+        join_direct(&bob_provider, &welcome_bytes).unwrap();
+
+        let alice_secret = export_group_secret(&alice_provider, &group_id).unwrap();
+        let bob_secret = export_group_secret(&bob_provider, &group_id).unwrap();
+
+        assert_eq!(alice_secret.len(), 32);
+        assert_eq!(alice_secret, bob_secret);
 
         let _ = std::fs::remove_file(&alice_path);
         let _ = std::fs::remove_file(&bob_path);
