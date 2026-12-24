@@ -1,6 +1,8 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{
-    AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RecoveryVaultResponse,
-    RefreshRequest, RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, UserSummary,
+    AuthResponse, DeviceSummary, KeyPackageResponse, LoginRequest, LogoutRequest,
+    PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest, RegisterDeviceRequest,
+    RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
 use discord_core::messages::{CreateMessageRequest, MessageSummary};
 use discord_core::servers::{
@@ -291,6 +293,27 @@ pub fn delete_message(
         return Err(format!("{status}: {response}"));
     }
     Ok(())
+}
+
+pub fn publish_key_package(
+    base_url: &str,
+    access_token: &str,
+    device_id: &str,
+    key_package: &[u8],
+    hash_ref: &[u8],
+) -> Result<KeyPackageResponse, String> {
+    let request = PublishKeyPackageRequest {
+        key_package_b64: STANDARD.encode(key_package),
+        hash_ref_b64: STANDARD.encode(hash_ref),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/devices/{device_id}/key-packages"),
+        Some(&body),
+        Some(access_token),
+    )
 }
 
 fn request_json<T>(

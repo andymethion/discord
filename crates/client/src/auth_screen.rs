@@ -101,8 +101,11 @@ impl AuthScreen {
 
     fn ensure_device_registered(&mut self, access_token: &str) {
         let keys = match DeviceKeyPair::load_from_keyring() {
-            Ok(Some(_keys)) => {
+            Ok(Some(keys)) => {
                 self.device_keys_missing = false;
+                if let Some(device_id) = self.session.as_ref().and_then(|s| s.device_id.clone()) {
+                    self.publish_key_package(&keys, access_token, &device_id);
+                }
                 return;
             }
             Ok(None) => {
@@ -139,10 +142,47 @@ impl AuthScreen {
             encryption_public_key: keys.encryption_public_key().to_string(),
         };
         match crate::auth_api::register_device(&self.server_url, access_token, &request) {
-            Ok(summary) => self.attach_device_id(summary.id),
+            Ok(summary) => {
+                let device_id = summary.id.clone();
+                self.attach_device_id(summary.id);
+                self.publish_key_package(&keys, access_token, &device_id);
+            }
             Err(error) => {
                 self.status = format!("{} (device registration failed: {error})", self.status);
             }
+        }
+    }
+
+    fn publish_key_package(&mut self, keys: &DeviceKeyPair, access_token: &str, device_id: &str) {
+        let user_id = self
+            .user
+            .as_ref()
+            .map(|user| user.id.clone())
+            .unwrap_or_default();
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    return;
+                }
+            };
+        let (key_package, hash_ref) =
+            match crate::mls_keys::generate_key_package(&provider, &user_id, keys) {
+                Ok(generated) => generated,
+                Err(error) => {
+                    self.status = format!("key package generation failed: {error}");
+                    return;
+                }
+            };
+        if let Err(error) = crate::auth_api::publish_key_package(
+            &self.server_url,
+            access_token,
+            device_id,
+            &key_package,
+            &hash_ref,
+        ) {
+            self.status = format!("{} (key package publish failed: {error})", self.status);
         }
     }
 

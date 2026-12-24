@@ -49,6 +49,14 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(auth::api::revoke_device),
         )
         .route(
+            "/devices/{id}/key-packages",
+            axum::routing::post(auth::api::publish_key_package),
+        )
+        .route(
+            "/devices/{id}/key-packages/next",
+            get(auth::api::fetch_next_key_package),
+        )
+        .route(
             "/servers",
             axum::routing::post(servers_api::create_server_handler).get(servers_api::list_servers),
         )

@@ -4,6 +4,7 @@ pub mod auth_screen;
 pub mod crypto_vault;
 pub mod device_keys;
 pub mod home_screen;
+pub mod mls_keys;
 pub mod mls_proto;
 pub mod realtime_client;
 pub mod session_store;

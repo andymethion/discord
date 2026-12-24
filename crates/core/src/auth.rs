@@ -61,6 +61,20 @@ pub struct RecoveryVaultResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublishKeyPackageRequest {
+    pub key_package_b64: String,
+    pub hash_ref_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyPackageResponse {
+    pub id: String,
+    pub device_id: String,
+    pub key_package_b64: String,
+    pub hash_ref_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthResponse {
     pub access_token: String,
     pub refresh_token: String,
