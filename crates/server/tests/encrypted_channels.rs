@@ -195,3 +195,101 @@ async fn encrypted_channel_welcome_delivery_and_unencrypted_rejection() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn owner_can_remove_a_server_member_but_not_the_creator() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool: pool.clone(),
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+    };
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "olga@example.com".to_string(),
+            username: "olga".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let member = register_user(
+        &pool,
+        NewUser {
+            email: "pavel@example.com".to_string(),
+            username: "pavel".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/login",
+        None,
+        json!({"email":"olga@example.com","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let owner_token = body["access_token"].as_str().unwrap().to_string();
+
+    let server = create_server(
+        &pool,
+        owner.id,
+        "Olga's community",
+        EncryptionMode::Encrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(server.id)
+        .bind(member.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{}/members/{}", server.id, owner.id),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{}/members/{}", server.id, member.id),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT username FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY username",
+    )
+    .bind(server.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, vec!["olga".to_string()]);
+}

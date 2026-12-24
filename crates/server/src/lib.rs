@@ -80,6 +80,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/servers/{id}/members", get(servers_api::list_members))
         .route(
+            "/servers/{id}/members/{user_id}",
+            axum::routing::delete(servers_api::remove_member_handler),
+        )
+        .route(
             "/servers/{id}/invites",
             axum::routing::post(servers_api::create_invite_handler),
         )

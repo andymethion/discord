@@ -16,6 +16,8 @@ pub enum ServerError {
     ServerNotFound,
     #[error("channel not found")]
     ChannelNotFound,
+    #[error("member not found")]
+    MemberNotFound,
     #[error("forbidden")]
     Forbidden,
     #[error("invalid or expired invitation")]
@@ -389,6 +391,34 @@ pub async fn list_members_for_member(
     .fetch_all(pool)
     .await?;
     Ok(members)
+}
+
+pub async fn remove_server_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    target_user_id: Uuid,
+) -> Result<(), ServerError> {
+    let actor_membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if target_user_id == actor_membership.owner_id {
+        return Err(ServerError::Forbidden);
+    }
+    if actor_membership.role != "owner"
+        && actor_membership.role != "admin"
+        && actor_id != target_user_id
+    {
+        return Err(ServerError::Forbidden);
+    }
+
+    let result = sqlx::query("DELETE FROM server_members WHERE server_id = $1 AND user_id = $2")
+        .bind(server_id)
+        .bind(target_user_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::MemberNotFound);
+    }
+    Ok(())
 }
 
 pub async fn require_encrypted_channel_member(

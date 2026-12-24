@@ -825,6 +825,25 @@ pub fn list_server_members(
     )
 }
 
+pub fn remove_server_member(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/members/{user_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,

@@ -45,9 +45,9 @@ fn map_server_error(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) 
             error(StatusCode::BAD_REQUEST, "validation_failed", message)
         }
         ServerError::Forbidden => error(StatusCode::FORBIDDEN, "forbidden", "forbidden"),
-        ServerError::ServerNotFound | ServerError::ChannelNotFound => {
-            error(StatusCode::NOT_FOUND, "not_found", "not found")
-        }
+        ServerError::ServerNotFound
+        | ServerError::ChannelNotFound
+        | ServerError::MemberNotFound => error(StatusCode::NOT_FOUND, "not_found", "not found"),
         ServerError::InvalidInvite => error(
             StatusCode::BAD_REQUEST,
             "invalid_invite",
@@ -175,6 +175,17 @@ pub async fn list_members(
             })
             .collect(),
     ))
+}
+
+pub async fn remove_member_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_user_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::remove_server_member(&state.pool, server_id, user.user_id, target_user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn create_invite_handler(

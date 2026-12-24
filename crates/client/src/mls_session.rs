@@ -269,12 +269,102 @@ pub fn remove_member_from_group(
         .map_err(|error| format!("serialize commit: {error}"))
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncOutcome {
+    /// (identity, Welcome bytes) for each newly added member.
+    pub welcomes: Vec<(String, Vec<u8>)>,
+    /// Commit bytes in application order for existing members.
+    pub commits: Vec<Vec<u8>>,
+}
+
+/// Brings the group membership in line with the desired identity set:
+/// leaves whose identity is no longer desired are removed first, then
+/// missing identities are added from the provided KeyPackages.
+pub fn sync_group_membership(
+    provider: &MlsProvider,
+    group_id_hex: &str,
+    signer: &SignatureKeyPair,
+    desired_user_ids: &[String],
+    key_packages_by_user: &HashMap<String, Vec<u8>>,
+) -> Result<SyncOutcome, String> {
+    let mut group = load_group(provider, group_id_hex)?;
+    let existing: Vec<(LeafNodeIndex, String)> = group
+        .members()
+        .map(|member| {
+            (
+                member.index,
+                String::from_utf8_lossy(member.credential.serialized_content()).into_owned(),
+            )
+        })
+        .collect();
+
+    let mut commits: Vec<Vec<u8>> = Vec::new();
+
+    let removals: Vec<LeafNodeIndex> = existing
+        .iter()
+        .filter(|(_, identity)| !desired_user_ids.contains(identity))
+        .map(|(index, _)| *index)
+        .collect();
+    if !removals.is_empty() {
+        let (commit_out, _welcome, _group_info) = group
+            .remove_members(provider, signer, &removals)
+            .map_err(|error| format!("remove stale members: {error}"))?;
+        group
+            .merge_pending_commit(provider)
+            .map_err(|error| format!("merge removal commit: {error}"))?;
+        commits.push(
+            commit_out
+                .to_bytes()
+                .map_err(|error| format!("serialize removal commit: {error}"))?,
+        );
+    }
+
+    let existing_identities: Vec<String> = existing
+        .iter()
+        .map(|(_, identity)| identity.clone())
+        .collect();
+    let additions: Vec<&String> = desired_user_ids
+        .iter()
+        .filter(|identity| !existing_identities.contains(identity))
+        .collect();
+
+    let mut welcomes: Vec<(String, Vec<u8>)> = Vec::new();
+    if !additions.is_empty() {
+        let mut new_key_packages = Vec::new();
+        for identity in &additions {
+            let bytes = key_packages_by_user
+                .get(*identity)
+                .ok_or_else(|| format!("no key package available for {identity}"))?;
+            new_key_packages.push(parse_key_package(provider, bytes)?);
+        }
+        let (commit_out, welcome_out, _group_info) = group
+            .add_members(provider, signer, &new_key_packages)
+            .map_err(|error| format!("add missing members: {error}"))?;
+        group
+            .merge_pending_commit(provider)
+            .map_err(|error| format!("merge addition commit: {error}"))?;
+        let welcome_bytes = welcome_out
+            .to_bytes()
+            .map_err(|error| format!("serialize welcome: {error}"))?;
+        for identity in &additions {
+            welcomes.push((identity.to_string(), welcome_bytes.clone()));
+        }
+        commits.push(
+            commit_out
+                .to_bytes()
+                .map_err(|error| format!("serialize addition commit: {error}"))?,
+        );
+    }
+
+    Ok(SyncOutcome { welcomes, commits })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         add_device_to_group, add_member_to_group, apply_commit, decrypt_direct, encrypt_direct,
         establish_direct, establish_group, join_direct, load_group_map, member_leaf_index,
-        remove_member_from_group, save_group_map,
+        remove_member_from_group, save_group_map, sync_group_membership,
     };
     use crate::device_keys::generate_device_keys;
     use crate::mls_keys::{credential_and_signer, generate_key_package, MlsProvider};
@@ -529,6 +619,68 @@ mod tests {
             b"bob is gone"
         );
         assert!(decrypt_direct(&bob_provider, &group_id, &after_removal).is_err());
+
+        for path in [&alice_path, &bob_path, &charlie_path] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn sync_membership_adds_and_removes_leaves_to_match_desired_set() {
+        let alice_path = temp_db_path("alice-sync");
+        let bob_path = temp_db_path("bob-sync");
+        let charlie_path = temp_db_path("charlie-sync");
+        for path in [&alice_path, &bob_path, &charlie_path] {
+            let _ = std::fs::remove_file(path);
+        }
+
+        let alice_provider = MlsProvider::open(&alice_path).unwrap();
+        let bob_provider = MlsProvider::open(&bob_path).unwrap();
+        let charlie_provider = MlsProvider::open(&charlie_path).unwrap();
+        let alice_keys = generate_device_keys();
+        let bob_keys = generate_device_keys();
+
+        let (bob_kp, _) = generate_key_package(&bob_provider, "user-bob", &bob_keys).unwrap();
+        let (alice_credential, alice_signer) =
+            credential_and_signer(&alice_provider, "user-alice", &alice_keys).unwrap();
+        let (group_id, welcome, _commit) =
+            establish_direct(&alice_provider, &alice_credential, &alice_signer, &bob_kp).unwrap();
+        join_direct(&bob_provider, &welcome).unwrap();
+
+        let (charlie_kp, _, _charlie_signer) =
+            crate::mls_keys::generate_key_package_with_fresh_signer(
+                &charlie_provider,
+                "user-charlie",
+            )
+            .unwrap();
+        let mut key_packages = std::collections::HashMap::new();
+        key_packages.insert("user-charlie".to_string(), charlie_kp);
+
+        let outcome = sync_group_membership(
+            &alice_provider,
+            &group_id,
+            &alice_signer,
+            &["user-alice".to_string(), "user-charlie".to_string()],
+            &key_packages,
+        )
+        .unwrap();
+
+        assert_eq!(outcome.welcomes.len(), 1);
+        assert_eq!(outcome.welcomes[0].0, "user-charlie");
+        assert!(!outcome.commits.is_empty());
+
+        join_direct(&charlie_provider, &outcome.welcomes[0].1).unwrap();
+        for commit in &outcome.commits {
+            let _ = apply_commit(&bob_provider, &group_id, commit);
+        }
+
+        let encrypted =
+            encrypt_direct(&alice_provider, &group_id, &alice_signer, b"after sync").unwrap();
+        assert_eq!(
+            decrypt_direct(&charlie_provider, &group_id, &encrypted).unwrap(),
+            b"after sync"
+        );
+        assert!(decrypt_direct(&bob_provider, &group_id, &encrypted).is_err());
 
         for path in [&alice_path, &bob_path, &charlie_path] {
             let _ = std::fs::remove_file(path);

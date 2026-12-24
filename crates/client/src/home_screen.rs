@@ -203,6 +203,12 @@ impl HomeScreen {
         if self.selected_server_encrypted() && self.channel_mls_id.is_none() {
             self.maybe_join_pending_channel_welcome();
         }
+        if self.selected_server_encrypted() && self.channel_mls_id.is_some() {
+            if let Some(server_id) = self.selected_server_id.clone() {
+                let channel_id = channel_id.clone();
+                self.sync_encrypted_channel(&server_id, &channel_id);
+            }
+        }
         self.load_messages();
         self.start_realtime_listener(cx);
         cx.notify();
@@ -1802,6 +1808,131 @@ impl HomeScreen {
         self.load_group_messages();
         self.status = "Member removed".to_string();
         cx.notify();
+    }
+
+    fn sync_encrypted_channel(&mut self, server_id: &str, channel_id: &str) {
+        let Some(group_mls_id) = self.channel_mls_id.clone() else {
+            return;
+        };
+        let members =
+            match auth_api::list_server_members(&self.server_url, &self.access_token, server_id) {
+                Ok(members) => members,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            };
+        let desired: Vec<String> = members
+            .iter()
+            .map(|member| member.user_id.clone())
+            .collect();
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    return;
+                }
+            };
+
+        let mut key_packages = std::collections::HashMap::new();
+        for member in &members {
+            if member.user_id == self.current_user_id {
+                continue;
+            }
+            if crate::mls_session::member_leaf_index(
+                &provider,
+                &group_mls_id,
+                member.user_id.as_bytes(),
+            )
+            .is_ok()
+            {
+                continue;
+            }
+            let devices = match auth_api::list_user_devices(
+                &self.server_url,
+                &self.access_token,
+                &member.user_id,
+            ) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            };
+            let Some(device) = devices.iter().find(|device| !device.revoked) else {
+                continue;
+            };
+            match auth_api::fetch_next_key_package(&self.server_url, &self.access_token, &device.id)
+            {
+                Ok(response) => {
+                    if let Ok(bytes) = STANDARD.decode(&response.key_package_b64) {
+                        key_packages.insert(member.user_id.clone(), bytes);
+                    }
+                }
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
+        }
+
+        let Some(keys) = self.device_keys_or_status() else {
+            return;
+        };
+        let (_credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            };
+        let outcome = match crate::mls_session::sync_group_membership(
+            &provider,
+            &group_mls_id,
+            &signer,
+            &desired,
+            &key_packages,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+
+        let last_commit: &[u8] = outcome.commits.last().map(Vec::as_slice).unwrap_or(&[]);
+        for (user_id, welcome_bytes) in &outcome.welcomes {
+            if let Err(error) = auth_api::store_channel_welcome(
+                &self.server_url,
+                &self.access_token,
+                server_id,
+                channel_id,
+                user_id,
+                welcome_bytes,
+                last_commit,
+            ) {
+                self.status = error;
+                return;
+            }
+        }
+        for commit in &outcome.commits {
+            if let Err(error) = auth_api::store_channel_commit(
+                &self.server_url,
+                &self.access_token,
+                server_id,
+                channel_id,
+                commit,
+            ) {
+                self.status = error;
+                return;
+            }
+        }
+        if !outcome.welcomes.is_empty() || !outcome.commits.is_empty() {
+            self.status = "Channel membership synchronized".to_string();
+        }
     }
 
     fn create_channel(&mut self, cx: &mut Context<Self>) {
