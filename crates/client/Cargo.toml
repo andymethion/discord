@@ -1,0 +1,15 @@
+[package]
+name = "discord-client"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+discord-core = { path = "../core" }
+gpui = "0.3"
+gpui_platform = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "0.3", features = ["font-kit"] }
