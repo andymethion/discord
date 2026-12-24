@@ -33,6 +33,7 @@ pub struct HomeScreen {
     encrypted_plaintext: std::collections::HashMap<String, String>,
     messages: Vec<MessageSummary>,
     attachment_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
+    attachment_thumbnails: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     show_new_server: bool,
     encrypted: bool,
     name_input: Entity<TextInput>,
@@ -98,6 +99,7 @@ impl HomeScreen {
             encrypted_plaintext: std::collections::HashMap::new(),
             messages: Vec::new(),
             attachment_images: std::collections::HashMap::new(),
+            attachment_thumbnails: std::collections::HashMap::new(),
             show_new_server: false,
             encrypted: true,
             name_input: cx.new(|cx| TextInput::new(cx, "Server name")),
@@ -607,11 +609,15 @@ impl HomeScreen {
             }
         }
         for file_id in missing {
-            let decoded = auth_api::download_url(&self.server_url, &self.access_token, &file_id)
-                .and_then(|response| auth_api::download_bytes(&response.download_url))
-                .and_then(|bytes| decode_image(&bytes));
-            if let Ok(image) = decoded {
-                self.attachment_images.insert(file_id, image);
+            let bytes = auth_api::download_url(&self.server_url, &self.access_token, &file_id)
+                .and_then(|response| auth_api::download_bytes(&response.download_url));
+            if let Ok(bytes) = bytes {
+                if let Ok(image) = decode_image(&bytes) {
+                    self.attachment_images.insert(file_id.clone(), image);
+                }
+                if let Ok(thumbnail) = make_thumbnail(&bytes, 320) {
+                    self.attachment_thumbnails.insert(file_id, thumbnail);
+                }
             }
         }
     }
@@ -2148,6 +2154,16 @@ impl HomeScreen {
     }
 }
 
+fn make_thumbnail(bytes: &[u8], max_dim: u32) -> Result<std::sync::Arc<gpui::RenderImage>, String> {
+    let decoded =
+        image::load_from_memory(bytes).map_err(|error| format!("invalid image: {error}"))?;
+    let thumb = decoded.thumbnail(max_dim, max_dim);
+    let frame = image::Frame::new(thumb.to_rgba8());
+    Ok(std::sync::Arc::new(gpui::RenderImage::new(
+        smallvec::SmallVec::from_elem(frame, 1),
+    )))
+}
+
 fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, String> {
     let decoded =
         image::load_from_memory(bytes).map_err(|error| format!("invalid image: {error}"))?;
@@ -3135,7 +3151,12 @@ impl Render for HomeScreen {
                                                     .child(div().child(message.body.clone()));
 
                                                 for file_id in &message.attachment_ids {
-                                                    match screen.attachment_images.get(file_id) {
+                                                    match screen
+                                                        .attachment_thumbnails
+                                                        .get(file_id)
+                                                        .or_else(|| {
+                                                            screen.attachment_images.get(file_id)
+                                                        }) {
                                                         Some(image) => {
                                                             item = item.child(
                                                                 gpui::img(
@@ -3331,6 +3352,25 @@ mod tests {
         assert_eq!(image.frame_count(), 1);
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (1, 1));
+    }
+
+    #[test]
+    fn builds_a_thumbnail_preserving_aspect_ratio() {
+        use std::io::Cursor;
+
+        let source = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_pixel(
+            800,
+            400,
+            image::Rgba([255, 0, 0, 255]),
+        ));
+        let mut png = Vec::new();
+        source
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+
+        let thumbnail = super::make_thumbnail(&png, 320).unwrap();
+        let size = thumbnail.size(0);
+        assert_eq!((size.width.0, size.height.0), (320, 160));
     }
 
     #[test]
