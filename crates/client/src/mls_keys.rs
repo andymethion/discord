@@ -104,6 +104,39 @@ pub fn credential_and_signer(
     Ok((credential, signature_keys))
 }
 
+/// Generates a KeyPackage with a fresh MLS signing key for this device. A
+/// second device of the same user must not reuse the first device's MLS
+/// signing key: MLS rejects duplicate signature keys within one group.
+pub fn generate_key_package_with_fresh_signer(
+    provider: &MlsProvider,
+    user_id: &str,
+) -> Result<(Vec<u8>, Vec<u8>, SignatureKeyPair), String> {
+    let signature_keys = SignatureKeyPair::new(CIPHERSUITE.signature_algorithm())
+        .map_err(|error| format!("generate MLS signature key: {error}"))?;
+    signature_keys
+        .store(provider.storage())
+        .map_err(|error| format!("store MLS signature key: {error}"))?;
+
+    let credential = CredentialWithKey {
+        credential: BasicCredential::new(user_id.as_bytes().to_vec()).into(),
+        signature_key: signature_keys.to_public_vec().into(),
+    };
+    let bundle = KeyPackage::builder()
+        .build(CIPHERSUITE, provider, &signature_keys, credential)
+        .map_err(|error| format!("build key package: {error}"))?;
+    let key_package = bundle
+        .key_package()
+        .tls_serialize_detached()
+        .map_err(|error| format!("serialize key package: {error}"))?;
+    let hash_ref = bundle
+        .key_package()
+        .hash_ref(provider.crypto())
+        .map_err(|error| format!("hash key package: {error}"))?
+        .tls_serialize_detached()
+        .map_err(|error| format!("serialize key package hash: {error}"))?;
+    Ok((key_package, hash_ref, signature_keys))
+}
+
 pub fn generate_key_package(
     provider: &MlsProvider,
     user_id: &str,

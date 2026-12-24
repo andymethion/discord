@@ -1,4 +1,5 @@
 use crate::conversations::DirectMessageSummary;
+use crate::groups::GroupMessageSummary;
 use crate::messages::MessageSummary;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,8 @@ pub struct RealtimeEvent {
     pub message: Option<MessageSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_message: Option<DirectMessageSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_message: Option<GroupMessageSummary>,
 }
 
 impl RealtimeEvent {
@@ -23,6 +26,7 @@ impl RealtimeEvent {
             author_id: Some(message.author_id.clone()),
             message: Some(message),
             direct_message: None,
+            group_message: None,
         }
     }
 
@@ -33,6 +37,7 @@ impl RealtimeEvent {
             author_id: Some(message.author_id.clone()),
             message: Some(message),
             direct_message: None,
+            group_message: None,
         }
     }
 
@@ -43,6 +48,7 @@ impl RealtimeEvent {
             author_id: Some(message.author_id.clone()),
             message: Some(message),
             direct_message: None,
+            group_message: None,
         }
     }
 
@@ -53,6 +59,7 @@ impl RealtimeEvent {
             author_id: Some(user_id.to_string()),
             message: None,
             direct_message: None,
+            group_message: None,
         }
     }
 
@@ -63,6 +70,7 @@ impl RealtimeEvent {
             author_id: Some(user_id.to_string()),
             message: None,
             direct_message: None,
+            group_message: None,
         }
     }
 
@@ -73,6 +81,18 @@ impl RealtimeEvent {
             author_id: Some(message.sender_user_id.clone()),
             message: None,
             direct_message: Some(message),
+            group_message: None,
+        }
+    }
+
+    pub fn group_message_created(message: GroupMessageSummary) -> Self {
+        Self {
+            event_type: "group_message.created".to_string(),
+            channel_id: message.conversation_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: None,
+            group_message: Some(message),
         }
     }
 
@@ -83,6 +103,7 @@ impl RealtimeEvent {
             author_id: Some(author_id.to_string()),
             message: None,
             direct_message: None,
+            group_message: None,
         }
     }
 }

@@ -3,6 +3,8 @@ pub mod config;
 pub mod conversations;
 pub mod conversations_api;
 pub mod db;
+pub mod groups;
+pub mod groups_api;
 pub mod messages;
 pub mod messages_api;
 pub mod realtime;
@@ -115,6 +117,39 @@ pub fn app(state: AppState) -> Router {
             "/conversations/direct/{id}/messages",
             axum::routing::post(conversations_api::send_direct_message_handler)
                 .get(conversations_api::list_direct_messages_handler),
+        )
+        .route(
+            "/groups",
+            axum::routing::post(groups_api::create_group).get(groups_api::list_groups),
+        )
+        .route(
+            "/groups/pending-welcomes",
+            get(groups_api::list_pending_welcomes),
+        )
+        .route(
+            "/groups/welcomes/{id}/consumed",
+            axum::routing::post(groups_api::mark_welcome_consumed),
+        )
+        .route(
+            "/groups/{id}/members",
+            axum::routing::post(groups_api::add_member).get(groups_api::list_members),
+        )
+        .route(
+            "/groups/{id}/members/{user_id}",
+            axum::routing::delete(groups_api::remove_member),
+        )
+        .route(
+            "/groups/{id}/welcomes",
+            axum::routing::post(groups_api::store_welcome),
+        )
+        .route(
+            "/groups/{id}/commits",
+            axum::routing::post(groups_api::store_commit).get(groups_api::list_commits),
+        )
+        .route(
+            "/groups/{id}/messages",
+            axum::routing::post(groups_api::send_group_message)
+                .get(groups_api::list_group_messages),
         )
         .with_state(state)
 }
