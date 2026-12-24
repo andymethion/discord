@@ -1,6 +1,6 @@
 use discord_server::auth::users::{register_user, NewUser};
 use discord_server::db::{connect_pool, run_migrations};
-use discord_server::servers::{create_server, EncryptionMode};
+use discord_server::servers::{create_channel, create_server, EncryptionMode, ServerError};
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
@@ -46,4 +46,69 @@ async fn create_server_records_mode_and_owner_membership() {
             .await
             .unwrap();
     assert_eq!(role, "owner");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn owner_creates_text_channels_with_increasing_positions() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "judy@example.com".to_string(),
+            username: "judy".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let member = register_user(
+        &pool,
+        NewUser {
+            email: "ken@example.com".to_string(),
+            username: "ken".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let server = create_server(
+        &pool,
+        owner.id,
+        "Judy's community",
+        EncryptionMode::Encrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(server.id)
+        .bind(member.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let general = create_channel(&pool, server.id, owner.id, "General")
+        .await
+        .unwrap();
+    assert_eq!(general.name, "general");
+    assert_eq!(general.kind, "text");
+    assert_eq!(general.position, 0);
+
+    let random = create_channel(&pool, server.id, owner.id, "random")
+        .await
+        .unwrap();
+    assert_eq!(random.position, 1);
+
+    let forbidden = create_channel(&pool, server.id, member.id, "members-only").await;
+    assert!(matches!(forbidden, Err(ServerError::Forbidden)));
 }
