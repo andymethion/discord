@@ -32,7 +32,7 @@ services:
 
   scylla:
     image: docker.io/scylladb/scylla:2026.4
-    command: ["--developer-mode", "1", "--smp", "1"]
+    command: ["--developer-mode", "1", "--smp", "1", "--broadcast-address", "127.0.0.1", "--broadcast-rpc-address", "127.0.0.1"]
     ports:
       - "127.0.0.1:9042:9042"
     volumes:

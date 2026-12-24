@@ -111,6 +111,9 @@ async fn list_and_revoke_devices_over_http() {
     let state = AppState {
         pool,
         config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
     };
 
     let (status, body) = call(

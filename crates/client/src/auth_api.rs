@@ -2,6 +2,7 @@ use discord_core::auth::{
     AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RecoveryVaultResponse,
     RefreshRequest, RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
+use discord_core::messages::{CreateMessageRequest, MessageSummary};
 use discord_core::servers::{
     ChannelSummary, CreateChannelRequest, CreateInviteRequest, CreateServerRequest, InviteSummary,
     JoinServerRequest, ServerSummary,
@@ -216,6 +217,82 @@ pub fn create_invite(
     )
 }
 
+pub fn send_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    body: &str,
+) -> Result<MessageSummary, String> {
+    let request = CreateMessageRequest {
+        body: body.to_string(),
+    };
+    let payload = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages"),
+        Some(&payload),
+        Some(access_token),
+    )
+}
+
+pub fn list_messages(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<MessageSummary>, String> {
+    let mut path = format!("/servers/{server_id}/channels/{channel_id}/messages?limit={limit}");
+    if let Some(before_ms) = before_ms {
+        path.push_str(&format!("&before={before_ms}"));
+    }
+    request_json(base_url, "GET", &path, None, Some(access_token))
+}
+
+pub fn edit_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+    body: &str,
+) -> Result<MessageSummary, String> {
+    let request = CreateMessageRequest {
+        body: body.to_string(),
+    };
+    let payload = to_json(&request)?;
+    request_json(
+        base_url,
+        "PUT",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages/{message_id}"),
+        Some(&payload),
+        Some(access_token),
+    )
+}
+
+pub fn delete_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -305,7 +382,10 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_channel, create_server, login};
+    use super::{
+        create_channel, create_server, delete_message, edit_message, list_messages, login,
+        send_message,
+    };
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -368,6 +448,53 @@ mod tests {
         assert_eq!(created.id, "chan1");
         assert_eq!(created.name, "general");
         assert_eq!(created.position, 0);
+    }
+
+    #[test]
+    fn send_message_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"msg1","channel_id":"chan1","author_id":"user1","body":"hello","created_at_ms":123,"edited_at_ms":null}"#,
+        );
+
+        let sent = send_message(&base, "token", "srv1", "chan1", "hello").unwrap();
+
+        assert_eq!(sent.id, "msg1");
+        assert_eq!(sent.body, "hello");
+        assert_eq!(sent.created_at_ms, 123);
+    }
+
+    #[test]
+    fn list_messages_parses_newest_first_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"msg2","channel_id":"chan1","author_id":"user1","body":"second","created_at_ms":200,"edited_at_ms":null},{"id":"msg1","channel_id":"chan1","author_id":"user1","body":"first","created_at_ms":100,"edited_at_ms":null}]"#,
+        );
+
+        let messages = list_messages(&base, "token", "srv1", "chan1", 50, None).unwrap();
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].body, "second");
+    }
+
+    #[test]
+    fn edit_message_parses_the_updated_summary() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"id":"msg1","channel_id":"chan1","author_id":"user1","body":"edited","created_at_ms":123,"edited_at_ms":456}"#,
+        );
+
+        let edited = edit_message(&base, "token", "srv1", "chan1", "msg1", "edited").unwrap();
+
+        assert_eq!(edited.body, "edited");
+        assert_eq!(edited.edited_at_ms, Some(456));
+    }
+
+    #[test]
+    fn delete_message_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        delete_message(&base, "token", "srv1", "chan1", "msg1").unwrap();
     }
 
     #[test]

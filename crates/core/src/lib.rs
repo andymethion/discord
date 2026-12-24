@@ -2,5 +2,7 @@
 
 pub mod auth;
 pub mod health;
+pub mod messages;
+pub mod realtime;
 pub mod servers;
 pub mod validation;

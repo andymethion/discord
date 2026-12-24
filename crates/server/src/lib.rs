@@ -1,6 +1,9 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod messages;
+pub mod messages_api;
+pub mod realtime;
 pub mod servers;
 pub mod servers_api;
 
@@ -13,6 +16,9 @@ use sqlx::PgPool;
 pub struct AppState {
     pub pool: PgPool,
     pub config: Config,
+    pub scylla: Option<std::sync::Arc<scylla::client::session::Session>>,
+    pub events_tx: tokio::sync::broadcast::Sender<realtime::RealtimeEvent>,
+    pub valkey: Option<redis::aio::MultiplexedConnection>,
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -24,6 +30,7 @@ async fn health() -> Json<HealthResponse> {
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/ws", get(realtime::websocket_handler))
         .route("/auth/register", axum::routing::post(auth::api::register))
         .route("/auth/login", axum::routing::post(auth::api::login))
         .route("/auth/refresh", axum::routing::post(auth::api::refresh))
@@ -58,6 +65,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/servers/{id}/invites",
             axum::routing::post(servers_api::create_invite_handler),
+        )
+        .route(
+            "/servers/{server_id}/channels/{channel_id}/messages",
+            axum::routing::post(messages_api::send_message).get(messages_api::list_messages),
+        )
+        .route(
+            "/servers/{server_id}/channels/{channel_id}/messages/{message_id}",
+            axum::routing::put(messages_api::edit_message).delete(messages_api::delete_message),
         )
         .with_state(state)
 }
