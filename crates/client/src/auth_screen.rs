@@ -1,5 +1,6 @@
 use crate::auth_api;
 use crate::auth_form::{validate_sign_in, validate_sign_up};
+use crate::session_store::{default_store, SessionStore, StoredSession};
 use crate::text_input::TextInput;
 use discord_core::auth::{RegisterRequest, UserSummary};
 use gpui::{
@@ -21,21 +22,73 @@ pub struct AuthScreen {
     confirm_password: Entity<TextInput>,
     status: String,
     user: Option<UserSummary>,
+    session: Option<StoredSession>,
+    store: Box<dyn SessionStore>,
     server_url: String,
 }
 
 impl AuthScreen {
     pub fn new(cx: &mut Context<Self>, server_url: String, initial_status: String) -> Self {
-        Self {
+        let mut screen = Self {
             mode: AuthMode::SignIn,
             email: cx.new(|cx| TextInput::new(cx, "Email")),
             username: cx.new(|cx| TextInput::new(cx, "Username")),
             password: cx.new(|cx| TextInput::new(cx, "Password")),
             confirm_password: cx.new(|cx| TextInput::new(cx, "Confirm password")),
-            status: initial_status,
+            status: initial_status.clone(),
             user: None,
+            session: None,
+            store: default_store(),
             server_url,
+        };
+        screen.restore_session(initial_status);
+        screen
+    }
+
+    fn restore_session(&mut self, fallback_status: String) {
+        let stored = match self.store.load() {
+            Ok(Some(stored)) => stored,
+            _ => {
+                self.status = fallback_status;
+                return;
+            }
+        };
+
+        if let Ok(user) = auth_api::me(&self.server_url, &stored.access_token) {
+            self.status = format!("Signed in as {}", user.display_name);
+            self.user = Some(user);
+            self.session = Some(stored);
+            return;
         }
+
+        match auth_api::refresh(&self.server_url, &stored.refresh_token) {
+            Ok(pair) => {
+                let restored = StoredSession {
+                    access_token: pair.access_token,
+                    refresh_token: pair.refresh_token,
+                    user: pair.user.clone(),
+                };
+                let _ = self.store.save(&restored);
+                self.status = format!("Signed in as {}", pair.user.display_name);
+                self.user = Some(pair.user);
+                self.session = Some(restored);
+            }
+            Err(_) => {
+                let _ = self.store.clear();
+                self.status = fallback_status;
+            }
+        }
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            let _ = auth_api::logout(&self.server_url, &session.refresh_token);
+        }
+        let _ = self.store.clear();
+        self.session = None;
+        self.user = None;
+        self.status = "Signed out".to_string();
+        cx.notify();
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -81,6 +134,13 @@ impl AuthScreen {
 
         match result {
             Ok(response) => {
+                let stored = StoredSession {
+                    access_token: response.access_token,
+                    refresh_token: response.refresh_token,
+                    user: response.user.clone(),
+                };
+                let _ = self.store.save(&stored);
+                self.session = Some(stored);
                 self.status = format!("Signed in as {}", response.user.display_name);
                 self.user = Some(response.user);
             }
@@ -122,6 +182,17 @@ impl Render for AuthScreen {
                         .text_sm()
                         .text_color(rgba(0xa6adc8))
                         .child(self.status.clone()),
+                )
+                .child(
+                    div()
+                        .id("sign-out")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0x5865f2))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
+                        .child("Sign out"),
                 );
         }
 
