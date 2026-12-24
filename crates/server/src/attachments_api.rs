@@ -130,6 +130,13 @@ async fn channel_server_mode(
             "channel not found",
         ));
     }
+    let accessible =
+        crate::servers::channel_accessible_by(&state.pool, channel_id, actor_id, &membership.role)
+            .await
+            .map_err(map_server_error)?;
+    if !accessible {
+        return Err(error(StatusCode::FORBIDDEN, "forbidden", "forbidden"));
+    }
     Ok(membership.encryption_mode)
 }
 

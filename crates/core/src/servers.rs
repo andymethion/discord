@@ -19,6 +19,13 @@ pub struct ServerSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateChannelRequest {
     pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddChannelMemberRequest {
+    pub user_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +37,8 @@ pub struct ChannelSummary {
     pub position: i32,
     #[serde(default)]
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub is_private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

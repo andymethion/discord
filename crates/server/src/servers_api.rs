@@ -100,6 +100,7 @@ fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
         kind: channel.kind.clone(),
         position: channel.position,
         category_id: channel.category_id.map(|id| id.to_string()),
+        is_private: channel.is_private,
     }
 }
 
@@ -240,15 +241,79 @@ pub async fn assign_channel_category_handler(
     Ok(Json(channel_summary(&record)))
 }
 
+pub async fn add_channel_member_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AddChannelMemberRequest>,
+) -> ApiResult<StatusCode> {
+    let target = Uuid::parse_str(&request.user_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "user_id must be a UUID",
+        )
+    })?;
+    crate::servers::add_channel_member(&state.pool, server_id, channel_id, user.user_id, target)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn remove_channel_member_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, target_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::remove_channel_member(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        target_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_channel_members_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<MemberSummary>>> {
+    let members =
+        crate::servers::list_channel_members(&state.pool, server_id, channel_id, user.user_id)
+            .await
+            .map_err(map_server_error)?;
+    Ok(Json(
+        members
+            .into_iter()
+            .map(|member| MemberSummary {
+                user_id: member.user_id.to_string(),
+                username: member.username,
+                display_name: member.display_name,
+                role: member.role,
+            })
+            .collect(),
+    ))
+}
+
 pub async fn create_channel_handler(
     State(state): State<AppState>,
     user: AuthUser,
     Path(server_id): Path<Uuid>,
     Json(request): Json<CreateChannelRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let channel = create_channel(&state.pool, server_id, user.user_id, &request.name)
-        .await
-        .map_err(map_server_error)?;
+    let channel = crate::servers::create_channel_with_visibility(
+        &state.pool,
+        server_id,
+        user.user_id,
+        &request.name,
+        request.is_private,
+    )
+    .await
+    .map_err(map_server_error)?;
     Ok((StatusCode::CREATED, Json(channel_summary(&channel))))
 }
 

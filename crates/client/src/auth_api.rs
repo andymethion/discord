@@ -180,8 +180,19 @@ pub fn create_channel(
     server_id: &str,
     name: &str,
 ) -> Result<ChannelSummary, String> {
+    create_channel_with_visibility(base_url, access_token, server_id, name, false)
+}
+
+pub fn create_channel_with_visibility(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    name: &str,
+    is_private: bool,
+) -> Result<ChannelSummary, String> {
     let request = CreateChannelRequest {
         name: name.to_string(),
+        is_private,
     };
     let body = to_json(&request)?;
     request_json(
@@ -1371,6 +1382,45 @@ pub fn assign_channel_category(
     )
 }
 
+pub fn add_channel_member(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let request = discord_core::servers::AddChannelMemberRequest {
+        user_id: user_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/members"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_channel_members(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<Vec<MemberSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/members"),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1461,13 +1511,14 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        add_reaction, assign_channel_category, complete_attachment, create_category,
-        create_channel, create_group, create_server, delete_message, download_url, edit_message,
-        list_categories, list_direct_conversations, list_encrypted_channel_messages,
-        list_group_messages, list_messages, list_pending_channel_welcomes, list_reactions,
-        list_server_members, list_unread_counters, list_user_devices, login, mark_read,
-        presign_attachment, presign_direct_attachment, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
+        add_channel_member, add_reaction, assign_channel_category, complete_attachment,
+        create_category, create_channel, create_group, create_server, delete_message, download_url,
+        edit_message, list_categories, list_channel_members, list_direct_conversations,
+        list_encrypted_channel_messages, list_group_messages, list_messages,
+        list_pending_channel_welcomes, list_reactions, list_server_members, list_unread_counters,
+        list_user_devices, login, mark_read, presign_attachment, presign_direct_attachment,
+        search_users, send_encrypted_channel_message, send_group_message, send_message,
+        store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1846,6 +1897,19 @@ mod tests {
 
         assert_eq!(categories.len(), 1);
         assert_eq!(categories[0].position, 0);
+    }
+
+    #[test]
+    fn list_channel_members_parses_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"user_id":"user1","username":"olga","display_name":"Olga","role":"owner"}]"#,
+        );
+
+        let members = list_channel_members(&base, "token", "srv1", "chan1").unwrap();
+
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].username, "olga");
     }
 
     #[test]

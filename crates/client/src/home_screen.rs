@@ -29,6 +29,8 @@ pub struct HomeScreen {
     channels: Vec<ChannelSummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
     show_new_category: bool,
+    private_channel: bool,
+    channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
     channel_mls_id: Option<String>,
@@ -103,6 +105,8 @@ impl HomeScreen {
             channels: Vec::new(),
             categories: Vec::new(),
             show_new_category: false,
+            private_channel: false,
+            channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
             channel_mls_id: None,
@@ -2448,7 +2452,13 @@ impl HomeScreen {
         let name = self
             .new_channel_name
             .read_with(cx, |input, _| input.content().to_string());
-        match auth_api::create_channel(&self.server_url, &self.access_token, &server_id, &name) {
+        match auth_api::create_channel_with_visibility(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &name,
+            self.private_channel,
+        ) {
             Ok(created) => {
                 self.new_channel_name.update(cx, |input, _| input.clear());
                 self.show_new_channel = false;
@@ -2460,6 +2470,35 @@ impl HomeScreen {
                 }
                 self.load_channels();
                 self.status = format!("Created #{}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn grant_channel_access(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let user_id = self
+            .channel_member_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::add_channel_member(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            user_id.trim(),
+        ) {
+            Ok(()) => {
+                self.channel_member_input
+                    .update(cx, |input, _| input.clear());
+                self.status = "Access granted".to_string();
             }
             Err(error) => self.status = error,
         }
@@ -2746,10 +2785,11 @@ impl Render for HomeScreen {
                     }))
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
+                        let lock = if channel.is_private { "🔒 " } else { "" };
                         if unread > 0 {
-                            format!("# {} ({})", channel.name, unread)
+                            format!("{lock}# {} ({})", channel.name, unread)
                         } else {
-                            format!("# {}", channel.name)
+                            format!("{lock}# {}", channel.name)
                         }
                     }),
             );
@@ -2791,6 +2831,24 @@ impl Render for HomeScreen {
                     .child(labelled_field("Name", self.new_channel_name.clone()))
                     .child(
                         div()
+                            .id("toggle-private-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.private_channel = !screen.private_channel;
+                                cx.notify();
+                            }))
+                            .child(if self.private_channel {
+                                "Private: On"
+                            } else {
+                                "Private: Off"
+                            }),
+                    )
+                    .child(
+                        div()
                             .id("create-channel")
                             .px_3()
                             .py_2()
@@ -2830,6 +2888,22 @@ impl Render for HomeScreen {
                             .child("Create category"),
                     );
             }
+            channel_column = channel_column
+                .child(labelled_field(
+                    "Grant access",
+                    self.channel_member_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("grant-channel-access")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)))
+                        .child("Grant access to selected channel"),
+                );
             channel_column = channel_column.child(
                 div()
                     .id("create-invite")

@@ -108,6 +108,7 @@ pub struct ChannelRecord {
     pub kind: String,
     pub position: i32,
     pub category_id: Option<Uuid>,
+    pub is_private: bool,
 }
 
 pub fn validate_channel_name(name: &str) -> Result<String, ServerError> {
@@ -134,6 +135,16 @@ pub async fn create_channel(
     server_id: Uuid,
     actor_id: Uuid,
     name: &str,
+) -> Result<ChannelRecord, ServerError> {
+    create_channel_with_visibility(pool, server_id, actor_id, name, false).await
+}
+
+pub async fn create_channel_with_visibility(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+    is_private: bool,
 ) -> Result<ChannelRecord, ServerError> {
     let name = validate_channel_name(name)?;
     let mut tx = pool.begin().await?;
@@ -167,13 +178,24 @@ pub async fn create_channel(
     .await?;
 
     let channel = sqlx::query_as::<_, ChannelRecord>(
-        "INSERT INTO channels (server_id, name, kind, position) VALUES ($1, $2, 'text', $3) RETURNING id, server_id, name, kind, position, category_id",
+        "INSERT INTO channels (server_id, name, kind, position, is_private) VALUES ($1, $2, 'text', $3, $4) RETURNING id, server_id, name, kind, position, category_id, is_private",
     )
     .bind(server_id)
     .bind(name)
     .bind(position)
+    .bind(is_private)
     .fetch_one(&mut *tx)
     .await?;
+
+    if is_private {
+        sqlx::query(
+            "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(channel.id)
+        .bind(actor_id)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     tx.commit().await?;
     Ok(channel)
@@ -363,14 +385,21 @@ pub async fn list_channels_for_member(
     server_id: Uuid,
     user_id: Uuid,
 ) -> Result<Vec<ChannelRecord>, ServerError> {
-    get_server_with_role(pool, server_id, user_id).await?;
+    let membership = get_server_with_role(pool, server_id, user_id).await?;
     let channels = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position, category_id FROM channels WHERE server_id = $1 ORDER BY position, id",
+        "SELECT id, server_id, name, kind, position, category_id, is_private FROM channels WHERE server_id = $1 ORDER BY position, id",
     )
     .bind(server_id)
     .fetch_all(pool)
     .await?;
-    Ok(channels)
+
+    let mut visible = Vec::new();
+    for channel in channels {
+        if channel_accessible_by(pool, channel.id, user_id, &membership.role).await? {
+            visible.push(channel);
+        }
+    }
+    Ok(visible)
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -450,7 +479,10 @@ pub async fn require_encrypted_channel_member(
         });
     }
 
-    get_server_with_role(pool, server_id, actor_id).await?;
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if !channel_accessible_by(pool, channel_id, actor_id, &membership.role).await? {
+        return Err(ServerError::Forbidden);
+    }
     Ok(())
 }
 
@@ -916,7 +948,7 @@ pub async fn assign_channel_category(
         }
     }
     let record = sqlx::query_as::<_, ChannelRecord>(
-        "UPDATE channels SET category_id = $3 WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, kind, position, category_id",
+        "UPDATE channels SET category_id = $3 WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, kind, position, category_id, is_private",
     )
     .bind(channel_id)
     .bind(server_id)
@@ -927,6 +959,139 @@ pub async fn assign_channel_category(
         Some(record) => Ok(record),
         None => Err(ServerError::ChannelNotFound),
     }
+}
+
+/// Decides whether a server member with the given role may see a channel:
+/// public channels are visible to every member, private ones only to
+/// owner/admins and explicitly listed users.
+pub async fn channel_accessible_by(
+    pool: &PgPool,
+    channel_id: Uuid,
+    user_id: Uuid,
+    server_role: &str,
+) -> Result<bool, ServerError> {
+    if server_role == "owner" || server_role == "admin" {
+        return Ok(true);
+    }
+    let is_private: Option<bool> =
+        sqlx::query_scalar("SELECT is_private FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    match is_private {
+        None => Ok(false),
+        Some(false) => Ok(true),
+        Some(true) => {
+            let listed: Option<Uuid> = sqlx::query_scalar(
+                "SELECT user_id FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+            )
+            .bind(channel_id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+            Ok(listed.is_some())
+        }
+    }
+}
+
+/// Resolves the channel's server and checks membership plus private-channel
+/// access. Returns the server id on success.
+pub async fn require_channel_access(
+    pool: &PgPool,
+    channel_id: Uuid,
+    user_id: Uuid,
+) -> Result<Uuid, ServerError> {
+    let server_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(server_id) = server_id else {
+        return Err(ServerError::ChannelNotFound);
+    };
+    let membership = get_server_with_role(pool, server_id, user_id).await?;
+    if channel_accessible_by(pool, channel_id, user_id, &membership.role).await? {
+        Ok(server_id)
+    } else {
+        Err(ServerError::Forbidden)
+    }
+}
+
+pub async fn add_channel_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    target_user_id: Uuid,
+) -> Result<(), ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let channel_server: Option<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    if channel_server != Some(server_id) {
+        return Err(ServerError::ChannelNotFound);
+    }
+    // The target must belong to the server.
+    get_server_with_role(pool, server_id, target_user_id).await?;
+    sqlx::query(
+        "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(channel_id)
+    .bind(target_user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn remove_channel_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    target_user_id: Uuid,
+) -> Result<(), ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let channel_server: Option<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    if channel_server != Some(server_id) {
+        return Err(ServerError::ChannelNotFound);
+    }
+    sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2")
+        .bind(channel_id)
+        .bind(target_user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn list_channel_members(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<MemberRecord>, ServerError> {
+    require_channel_access(pool, channel_id, actor_id).await?;
+    let channel_server: Option<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    if channel_server != Some(server_id) {
+        return Err(ServerError::ChannelNotFound);
+    }
+    let members = sqlx::query_as::<_, MemberRecord>(
+        "SELECT cm.user_id, u.username, u.display_name, sm.role FROM channel_members cm JOIN users u ON u.id = cm.user_id JOIN server_members sm ON sm.server_id = $2 AND sm.user_id = cm.user_id WHERE cm.channel_id = $1 ORDER BY u.username",
+    )
+    .bind(channel_id)
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(members)
 }
 
 #[cfg(test)]

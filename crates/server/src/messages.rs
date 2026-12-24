@@ -229,7 +229,7 @@ async fn require_channel_member(
         return Err(MessageError::ChannelNotFound);
     };
 
-    get_server_with_role(pool, server_id, actor_id)
+    let membership = get_server_with_role(pool, server_id, actor_id)
         .await
         .map_err(|error| match error {
             ServerError::Forbidden => MessageError::Forbidden,
@@ -239,6 +239,17 @@ async fn require_channel_member(
                 message: other.to_string(),
             },
         })?;
+
+    let accessible =
+        crate::servers::channel_accessible_by(pool, channel_id, actor_id, &membership.role)
+            .await
+            .map_err(|error| match error {
+                ServerError::Database(db_error) => MessageError::Database(db_error),
+                other => MessageError::Store(other.to_string()),
+            })?;
+    if !accessible {
+        return Err(MessageError::Forbidden);
+    }
 
     Ok(server_id)
 }
