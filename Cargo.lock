@@ -1227,6 +1227,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -5085,6 +5086,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
+ "uuid",
  "webpki-roots",
 ]
 
@@ -5151,6 +5153,7 @@ dependencies = [
  "sqlx-core",
  "thiserror 2.0.24",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -5185,6 +5188,7 @@ dependencies = [
  "stringprep",
  "thiserror 2.0.24",
  "tracing",
+ "uuid",
  "whoami",
 ]
 
@@ -5210,6 +5214,7 @@ dependencies = [
  "thiserror 2.0.24",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
