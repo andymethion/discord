@@ -49,6 +49,7 @@ pub struct HomeScreen {
     voice_camera_on: bool,
     show_server_tools: bool,
     show_emoji_picker: bool,
+    history_exhausted: bool,
     attach_path_input: Entity<TextInput>,
     show_new_group: bool,
     voice_screen_on: bool,
@@ -147,6 +148,7 @@ impl HomeScreen {
             voice_camera_on: false,
             show_server_tools: false,
             show_emoji_picker: false,
+            history_exhausted: false,
             attach_path_input: cx.new(|cx| TextInput::new(cx, "File path to attach (optional)")),
             show_new_group: false,
             voice_screen_on: false,
@@ -842,6 +844,301 @@ impl HomeScreen {
             .text_sm()
             .text_color(rgba(0xa6adc8))
             .child(format!("↩ {preview}"))
+    }
+
+    fn older_messages_button(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .w_full()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .child(
+                div()
+                    .id("load-older-messages")
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_RAISED))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.load_older_messages();
+                        cx.notify();
+                    }))
+                    .child("Load older messages"),
+            )
+    }
+
+    fn load_older_messages(&mut self) {
+        match self.mode {
+            HomeMode::Servers => {
+                if self.selected_server_encrypted() {
+                    self.load_older_encrypted_channel_messages();
+                } else {
+                    self.load_older_plain_messages();
+                }
+            }
+            HomeMode::Direct => self.load_older_direct_messages(),
+            HomeMode::Groups => self.load_older_group_messages(),
+        }
+    }
+
+    fn load_older_plain_messages(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        let Some(before) = oldest_created_ms(&self.messages, |m| m.created_at_ms) else {
+            return;
+        };
+        match auth_api::list_messages(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            50,
+            Some(before),
+        ) {
+            Ok(page) => {
+                let added =
+                    append_older_page(&mut self.messages, page, |m: &MessageSummary| m.id.as_str());
+                self.history_exhausted = added == 0;
+                self.status = if added == 0 {
+                    "No older messages".to_string()
+                } else {
+                    format!("Loaded {added} older message(s)")
+                };
+                if added > 0 {
+                    self.load_attachment_images();
+                    self.load_reactions_for("channel", &channel_id);
+                }
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn load_older_encrypted_channel_messages(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        let Some(before) = oldest_created_ms(&self.encrypted_messages, |m| m.created_at_ms) else {
+            return;
+        };
+        let page = match auth_api::list_encrypted_channel_messages(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            50,
+            Some(before),
+        ) {
+            Ok(page) => page,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        if let Some(group_mls_id) = self.channel_mls_id.clone() {
+            if let Ok(provider) =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+            {
+                if let Ok(commits) = auth_api::list_channel_commits(
+                    &self.server_url,
+                    &self.access_token,
+                    &server_id,
+                    &channel_id,
+                ) {
+                    for commit in &commits {
+                        if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                            let _ = crate::mls_session::apply_commit(
+                                &provider,
+                                &group_mls_id,
+                                &commit_bytes,
+                            );
+                        }
+                    }
+                }
+                let pairs: Vec<(&str, &str)> = page
+                    .iter()
+                    .map(|m| (m.id.as_str(), m.ciphertext_b64.as_str()))
+                    .collect();
+                self.encrypted_plaintext
+                    .extend(decrypt_page(&provider, &group_mls_id, &pairs));
+            }
+        }
+        let added = append_older_page(
+            &mut self.encrypted_messages,
+            page,
+            |m: &discord_core::servers::EncryptedChannelMessageSummary| m.id.as_str(),
+        );
+        self.history_exhausted = added == 0;
+        self.status = if added == 0 {
+            "No older messages".to_string()
+        } else {
+            format!("Loaded {added} older message(s)")
+        };
+        if added > 0 {
+            let provider =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
+            let ids: Vec<String> = self
+                .encrypted_messages
+                .iter()
+                .flat_map(|m| m.attachment_ids.iter().cloned())
+                .collect();
+            let group_id = self.channel_mls_id.clone();
+            for file_id in ids {
+                self.fetch_attachment_image(provider.as_ref(), group_id.as_deref(), &file_id);
+            }
+            self.load_reactions_for("channel", &channel_id);
+        }
+    }
+
+    fn load_older_direct_messages(&mut self) {
+        let Some(conversation_id) = self.selected_conversation_id.clone() else {
+            return;
+        };
+        let Some(before) = oldest_created_ms(&self.direct_messages, |m| m.created_at_ms) else {
+            return;
+        };
+        let page = match auth_api::list_direct_messages(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+            50,
+            Some(before),
+        ) {
+            Ok(page) => page,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        if let Some(group_id) = self.direct_group_id.clone() {
+            if let Ok(provider) =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+            {
+                if let Ok(commits) =
+                    auth_api::list_commits(&self.server_url, &self.access_token, &conversation_id)
+                {
+                    for commit in &commits {
+                        if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                            let _ = crate::mls_session::apply_commit(
+                                &provider,
+                                &group_id,
+                                &commit_bytes,
+                            );
+                        }
+                    }
+                }
+                let pairs: Vec<(&str, &str)> = page
+                    .iter()
+                    .map(|m| (m.id.as_str(), m.ciphertext_b64.as_str()))
+                    .collect();
+                self.direct_plaintext
+                    .extend(decrypt_page(&provider, &group_id, &pairs));
+            }
+        }
+        let added = append_older_page(
+            &mut self.direct_messages,
+            page,
+            |m: &DirectMessageSummary| m.id.as_str(),
+        );
+        self.history_exhausted = added == 0;
+        self.status = if added == 0 {
+            "No older messages".to_string()
+        } else {
+            format!("Loaded {added} older message(s)")
+        };
+        if added > 0 {
+            let provider =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
+            let ids: Vec<String> = self
+                .direct_messages
+                .iter()
+                .flat_map(|m| m.attachment_ids.iter().cloned())
+                .collect();
+            let group_id = self.direct_group_id.clone();
+            for file_id in ids {
+                self.fetch_attachment_image(provider.as_ref(), group_id.as_deref(), &file_id);
+            }
+            self.load_reactions_for("direct", &conversation_id);
+        }
+    }
+
+    fn load_older_group_messages(&mut self) {
+        let Some(group_id) = self.selected_group_id.clone() else {
+            return;
+        };
+        let Some(before) = oldest_created_ms(&self.group_messages, |m| m.created_at_ms) else {
+            return;
+        };
+        let page = match auth_api::list_group_messages(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            50,
+            Some(before),
+        ) {
+            Ok(page) => page,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        if let Some(group_mls_id) = self.group_mls_id.clone() {
+            if let Ok(provider) =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+            {
+                if let Ok(commits) =
+                    auth_api::list_group_commits(&self.server_url, &self.access_token, &group_id)
+                {
+                    for commit in &commits {
+                        if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                            let _ = crate::mls_session::apply_commit(
+                                &provider,
+                                &group_mls_id,
+                                &commit_bytes,
+                            );
+                        }
+                    }
+                }
+                let pairs: Vec<(&str, &str)> = page
+                    .iter()
+                    .map(|m| (m.id.as_str(), m.ciphertext_b64.as_str()))
+                    .collect();
+                self.group_plaintext
+                    .extend(decrypt_page(&provider, &group_mls_id, &pairs));
+            }
+        }
+        let added = append_older_page(&mut self.group_messages, page, |m: &GroupMessageSummary| {
+            m.id.as_str()
+        });
+        self.history_exhausted = added == 0;
+        self.status = if added == 0 {
+            "No older messages".to_string()
+        } else {
+            format!("Loaded {added} older message(s)")
+        };
+        if added > 0 {
+            let provider =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
+            let ids: Vec<String> = self
+                .group_messages
+                .iter()
+                .flat_map(|m| m.attachment_ids.iter().cloned())
+                .collect();
+            let mls_id = self.group_mls_id.clone();
+            for file_id in ids {
+                self.fetch_attachment_image(provider.as_ref(), mls_id.as_deref(), &file_id);
+            }
+            self.load_reactions_for("group", &group_id);
+        }
     }
 
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
@@ -1553,6 +1850,7 @@ impl HomeScreen {
             Ok(messages) => {
                 self.status = format!("{} message(s)", messages.len());
                 self.messages = messages;
+                self.history_exhausted = false;
                 self.load_attachment_images();
                 let latest = self
                     .messages
@@ -1639,6 +1937,7 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.encrypted_messages = summaries;
+        self.history_exhausted = false;
         {
             let provider =
                 crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
@@ -2193,6 +2492,7 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.direct_messages = summaries;
+        self.history_exhausted = false;
         {
             let provider =
                 crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
@@ -2667,6 +2967,7 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.group_messages = summaries;
+        self.history_exhausted = false;
         {
             let provider =
                 crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()).ok();
@@ -3469,6 +3770,41 @@ fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, Strin
     Ok(std::sync::Arc::new(gpui::RenderImage::new(
         smallvec::SmallVec::from_elem(frame, 1),
     )))
+}
+
+/// Appends a page of older messages (storage is newest-first) skipping
+/// ids already present; returns how many were added.
+fn append_older_page<T>(existing: &mut Vec<T>, page: Vec<T>, id_of: impl Fn(&T) -> &str) -> usize {
+    let known: std::collections::HashSet<String> = existing
+        .iter()
+        .map(|item| id_of(item).to_string())
+        .collect();
+    let before = existing.len();
+    existing.extend(page.into_iter().filter(|item| !known.contains(id_of(item))));
+    existing.len() - before
+}
+
+fn oldest_created_ms<T>(items: &[T], created_of: impl Fn(&T) -> i64) -> Option<i64> {
+    items.iter().map(|item| created_of(item)).min()
+}
+
+/// Decrypts one page of MLS summaries into id -> plaintext.
+fn decrypt_page(
+    provider: &crate::mls_keys::MlsProvider,
+    group_id: &str,
+    pairs: &[(&str, &str)],
+) -> std::collections::HashMap<String, String> {
+    let mut plaintext = std::collections::HashMap::new();
+    for (id, ciphertext_b64) in pairs {
+        let text = STANDARD
+            .decode(ciphertext_b64)
+            .ok()
+            .and_then(|bytes| crate::mls_session::decrypt_direct(provider, group_id, &bytes).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_else(|| "[undecryptable message]".to_string());
+        plaintext.insert((*id).to_string(), text);
+    }
+    plaintext
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -4587,6 +4923,13 @@ impl Render for HomeScreen {
             .child(group_left)
             .child(
                 group_main
+                    .child(
+                        if !self.history_exhausted && !self.group_messages.is_empty() {
+                            self.older_messages_button(cx).into_any_element()
+                        } else {
+                            div().into_any_element()
+                        },
+                    )
                     .child(div().flex_1().child(if self.group_messages.is_empty() {
                         div()
                             .px_4()
@@ -4747,6 +5090,13 @@ impl Render for HomeScreen {
                                 Some(name) => name.clone(),
                                 None => "Select a conversation".to_string(),
                             })),
+                    )
+                    .child(
+                        if !self.history_exhausted && !self.direct_messages.is_empty() {
+                            self.older_messages_button(cx).into_any_element()
+                        } else {
+                            div().into_any_element()
+                        },
                     )
                     .child(div().flex_1().child(if self.direct_messages.is_empty() {
                         div()
@@ -4962,6 +5312,17 @@ impl Render for HomeScreen {
                                             ),
                                         ),
                                 )
+                                .child(if !self.history_exhausted
+                                    && if self.selected_server_encrypted() {
+                                        !self.encrypted_messages.is_empty()
+                                    } else {
+                                        !self.messages.is_empty()
+                                    }
+                                {
+                                    self.older_messages_button(cx).into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
                                 .child(div().flex_1().child(if self.selected_server_encrypted() {
                                     if self.encrypted_messages.is_empty() {
                                         div()
@@ -5400,9 +5761,31 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_image, format_time_ms, group_reactions, guess_content_type, is_continuation,
-        token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
+        append_older_page, decode_image, format_time_ms, group_reactions, guess_content_type,
+        is_continuation, oldest_created_ms, token_expiry_ms, token_refresh_due, typing_due,
+        HomeMode, HomeScreen,
     };
+
+    #[test]
+    fn older_page_merge_rules() {
+        let mut existing = vec!["m3".to_string(), "m2".to_string()];
+        let added = append_older_page(
+            &mut existing,
+            vec!["m2".to_string(), "m1".to_string()],
+            |id: &String| id.as_str(),
+        );
+        assert_eq!(added, 1);
+        assert_eq!(existing, vec!["m3", "m2", "m1"]);
+        assert_eq!(
+            append_older_page(&mut existing, Vec::new(), |id: &String| id.as_str()),
+            0
+        );
+
+        let stamps = vec![("new".to_string(), 300), ("old".to_string(), 100)];
+        assert_eq!(oldest_created_ms(&stamps, |item| item.1), Some(100));
+        let empty: Vec<(String, i64)> = Vec::new();
+        assert_eq!(oldest_created_ms(&empty, |item| item.1), None);
+    }
 
     #[test]
     fn token_refresh_rules() {
