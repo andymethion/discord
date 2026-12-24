@@ -70,6 +70,20 @@ pub(crate) async fn require_context_access(
                         internal("internal server error")
                     }
                 })?;
+            let membership = crate::servers::get_server_with_role(&state.pool, server_id, user_id)
+                .await
+                .map_err(|_| internal("internal server error"))?;
+            let accessible = crate::servers::channel_accessible_by(
+                &state.pool,
+                context_id,
+                user_id,
+                &membership.role,
+            )
+            .await
+            .map_err(|_| internal("internal server error"))?;
+            if !accessible {
+                return Err(error(StatusCode::FORBIDDEN, "forbidden", "forbidden"));
+            }
             Ok(())
         }
         "direct" => {

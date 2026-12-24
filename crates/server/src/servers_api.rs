@@ -99,6 +99,21 @@ fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
         name: channel.name.clone(),
         kind: channel.kind.clone(),
         position: channel.position,
+        category_id: channel.category_id.map(|id| id.to_string()),
+        is_private: channel.is_private,
+        parent_id: channel.parent_id.map(|id| id.to_string()),
+        thread_root_message_id: channel.thread_root_message_id.map(|id| id.to_string()),
+    }
+}
+
+fn category_summary(
+    category: &crate::servers::CategoryRecord,
+) -> discord_core::servers::CategorySummary {
+    discord_core::servers::CategorySummary {
+        id: category.id.to_string(),
+        server_id: category.server_id.to_string(),
+        name: category.name.clone(),
+        position: category.position,
     }
 }
 
@@ -141,15 +156,430 @@ pub async fn join_server(
     Ok(Json(server_summary(&with_role)))
 }
 
+pub async fn create_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(request): Json<discord_core::servers::CreateCategoryRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let record = crate::servers::create_category(
+        &state.pool,
+        server_id,
+        user.user_id,
+        &request.name,
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(category_summary(&record))))
+}
+
+pub async fn list_categories_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::CategorySummary>>> {
+    let records = crate::servers::list_categories(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(category_summary).collect()))
+}
+
+pub async fn update_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, category_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::UpdateCategoryRequest>,
+) -> ApiResult<Json<discord_core::servers::CategorySummary>> {
+    let record = crate::servers::update_category(
+        &state.pool,
+        server_id,
+        category_id,
+        user.user_id,
+        request.name.as_deref(),
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(category_summary(&record)))
+}
+
+pub async fn delete_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, category_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::delete_category(&state.pool, server_id, category_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn assign_channel_category_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignCategoryRequest>,
+) -> ApiResult<Json<ChannelSummary>> {
+    let category_id = match &request.category_id {
+        None => None,
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                "category_id must be a UUID",
+            )
+        })?),
+    };
+    let record = crate::servers::assign_channel_category(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        category_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(channel_summary(&record)))
+}
+
+pub async fn add_channel_member_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AddChannelMemberRequest>,
+) -> ApiResult<StatusCode> {
+    let target = Uuid::parse_str(&request.user_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "user_id must be a UUID",
+        )
+    })?;
+    crate::servers::add_channel_member(&state.pool, server_id, channel_id, user.user_id, target)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn remove_channel_member_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, target_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::remove_channel_member(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        target_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_channel_members_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<MemberSummary>>> {
+    let members =
+        crate::servers::list_channel_members(&state.pool, server_id, channel_id, user.user_id)
+            .await
+            .map_err(map_server_error)?;
+    Ok(Json(
+        members
+            .into_iter()
+            .map(|member| MemberSummary {
+                user_id: member.user_id.to_string(),
+                username: member.username,
+                display_name: member.display_name,
+                role: member.role,
+            })
+            .collect(),
+    ))
+}
+
+fn role_summary(role: &crate::servers::RoleRecord) -> discord_core::servers::RoleSummary {
+    discord_core::servers::RoleSummary {
+        id: role.id.to_string(),
+        server_id: role.server_id.to_string(),
+        name: role.name.clone(),
+        permissions: role.permissions,
+        position: role.position,
+        is_default: role.is_default,
+    }
+}
+
+pub async fn create_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(request): Json<discord_core::servers::CreateRoleRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let record = crate::servers::create_role(
+        &state.pool,
+        server_id,
+        user.user_id,
+        &request.name,
+        request.permissions,
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(role_summary(&record))))
+}
+
+pub async fn list_roles_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::RoleSummary>>> {
+    let records = crate::servers::list_roles(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(role_summary).collect()))
+}
+
+pub async fn update_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, role_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::UpdateRoleRequest>,
+) -> ApiResult<Json<discord_core::servers::RoleSummary>> {
+    let record = crate::servers::update_role(
+        &state.pool,
+        server_id,
+        role_id,
+        user.user_id,
+        request.name.as_deref(),
+        request.permissions,
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(role_summary(&record)))
+}
+
+pub async fn delete_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, role_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::delete_role(&state.pool, server_id, role_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn assign_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignRoleRequest>,
+) -> ApiResult<StatusCode> {
+    let role_id = Uuid::parse_str(&request.role_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "role_id must be a UUID",
+        )
+    })?;
+    crate::servers::assign_role_to_member(&state.pool, server_id, target_id, user.user_id, role_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn remove_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_id, role_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::remove_role_from_member(
+        &state.pool,
+        server_id,
+        target_id,
+        user.user_id,
+        role_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn grant_channel_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignRoleRequest>,
+) -> ApiResult<StatusCode> {
+    let role_id = Uuid::parse_str(&request.role_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "role_id must be a UUID",
+        )
+    })?;
+    crate::servers::grant_channel_role(&state.pool, server_id, channel_id, user.user_id, role_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn revoke_channel_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, role_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::revoke_channel_role(&state.pool, server_id, channel_id, user.user_id, role_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn forum_tag_summary(
+    tag: &crate::servers::ForumTagRecord,
+) -> discord_core::servers::ForumTagSummary {
+    discord_core::servers::ForumTagSummary {
+        id: tag.id.to_string(),
+        forum_id: tag.forum_id.to_string(),
+        name: tag.name.clone(),
+    }
+}
+
+pub async fn create_forum_tag_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::CreateForumTagRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let record = crate::servers::create_forum_tag(
+        &state.pool,
+        server_id,
+        forum_id,
+        user.user_id,
+        &request.name,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(forum_tag_summary(&record))))
+}
+
+pub async fn list_forum_tags_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<discord_core::servers::ForumTagSummary>>> {
+    let records = crate::servers::list_forum_tags(&state.pool, server_id, forum_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(forum_tag_summary).collect()))
+}
+
+pub async fn assign_forum_tag_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id, topic_id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignTagRequest>,
+) -> ApiResult<StatusCode> {
+    let tag_id = Uuid::parse_str(&request.tag_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "tag_id must be a UUID",
+        )
+    })?;
+    crate::servers::assign_tag_to_topic(
+        &state.pool,
+        server_id,
+        forum_id,
+        topic_id,
+        user.user_id,
+        tag_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn list_forum_topics_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<discord_core::servers::ForumTopicSummary>>> {
+    let topics = crate::servers::list_forum_topics(&state.pool, server_id, forum_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        topics
+            .into_iter()
+            .map(|(topic, tags)| discord_core::servers::ForumTopicSummary {
+                topic: channel_summary(&topic),
+                tags,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn create_thread_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::CreateThreadRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let root_message_id = match &request.root_message_id {
+        None => None,
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                "root_message_id must be a UUID",
+            )
+        })?),
+    };
+    let record = crate::servers::create_thread(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        &request.title,
+        root_message_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(channel_summary(&record))))
+}
+
+pub async fn list_threads_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<ChannelSummary>>> {
+    let records = crate::servers::list_threads(&state.pool, server_id, channel_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(channel_summary).collect()))
+}
+
 pub async fn create_channel_handler(
     State(state): State<AppState>,
     user: AuthUser,
     Path(server_id): Path<Uuid>,
     Json(request): Json<CreateChannelRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let channel = create_channel(&state.pool, server_id, user.user_id, &request.name)
-        .await
-        .map_err(map_server_error)?;
+    let kind = request.kind.as_deref().unwrap_or("text");
+    let channel = crate::servers::create_channel_full(
+        &state.pool,
+        server_id,
+        user.user_id,
+        &request.name,
+        request.is_private,
+        kind,
+    )
+    .await
+    .map_err(map_server_error)?;
     Ok((StatusCode::CREATED, Json(channel_summary(&channel))))
 }
 

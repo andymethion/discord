@@ -19,6 +19,45 @@ pub struct ServerSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateChannelRequest {
     pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForumTagSummary {
+    pub id: String,
+    pub forum_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateForumTagRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssignTagRequest {
+    pub tag_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForumTopicSummary {
+    pub topic: ChannelSummary,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateThreadRequest {
+    pub title: String,
+    #[serde(default)]
+    pub root_message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddChannelMemberRequest {
+    pub user_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +67,83 @@ pub struct ChannelSummary {
     pub name: String,
     pub kind: String,
     pub position: i32,
+    #[serde(default)]
+    pub category_id: Option<String>,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub thread_root_message_id: Option<String>,
+}
+
+pub const PERM_VIEW_CHANNELS: i64 = 1;
+pub const PERM_SEND_MESSAGES: i64 = 2;
+pub const PERM_MANAGE_CHANNELS: i64 = 4;
+pub const PERM_MANAGE_ROLES: i64 = 8;
+pub const PERM_MANAGE_MEMBERS: i64 = 16;
+pub const PERM_ALL: i64 = 31;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoleSummary {
+    pub id: String,
+    pub server_id: String,
+    pub name: String,
+    pub permissions: i64,
+    pub position: i32,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateRoleRequest {
+    pub name: String,
+    pub permissions: i64,
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UpdateRoleRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub permissions: Option<i64>,
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssignRoleRequest {
+    pub role_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CategorySummary {
+    pub id: String,
+    pub server_id: String,
+    pub name: String,
+    pub position: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateCategoryRequest {
+    pub name: String,
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UpdateCategoryRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssignCategoryRequest {
+    #[serde(default)]
+    pub category_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

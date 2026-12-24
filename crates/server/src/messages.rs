@@ -69,7 +69,19 @@ pub async fn send_message_with_attachments(
 ) -> Result<MessageRecord, MessageError> {
     let body = validate_message_body(body)?;
 
-    require_channel_member(pool, channel_id, author_id).await?;
+    let server_id = require_channel_member(pool, channel_id, author_id).await?;
+    crate::servers::require_permission(
+        pool,
+        server_id,
+        author_id,
+        discord_core::servers::PERM_SEND_MESSAGES,
+    )
+    .await
+    .map_err(|error| match error {
+        crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+        crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+        other => MessageError::Store(other.to_string()),
+    })?;
 
     for file_id in attachment_ids {
         let file = crate::files::get_file(pool, *file_id).await?;
@@ -229,7 +241,7 @@ async fn require_channel_member(
         return Err(MessageError::ChannelNotFound);
     };
 
-    get_server_with_role(pool, server_id, actor_id)
+    let membership = get_server_with_role(pool, server_id, actor_id)
         .await
         .map_err(|error| match error {
             ServerError::Forbidden => MessageError::Forbidden,
@@ -239,6 +251,17 @@ async fn require_channel_member(
                 message: other.to_string(),
             },
         })?;
+
+    let accessible =
+        crate::servers::channel_accessible_by(pool, channel_id, actor_id, &membership.role)
+            .await
+            .map_err(|error| match error {
+                ServerError::Database(db_error) => MessageError::Database(db_error),
+                other => MessageError::Store(other.to_string()),
+            })?;
+    if !accessible {
+        return Err(MessageError::Forbidden);
+    }
 
     Ok(server_id)
 }

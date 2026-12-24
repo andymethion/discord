@@ -163,6 +163,73 @@ pub fn app(state: AppState) -> Router {
                 .get(groups_api::list_group_messages),
         )
         .route(
+            "/servers/{id}/categories",
+            axum::routing::post(servers_api::create_category_handler)
+                .get(servers_api::list_categories_handler),
+        )
+        .route(
+            "/servers/{id}/categories/{category_id}",
+            axum::routing::patch(servers_api::update_category_handler)
+                .delete(servers_api::delete_category_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/category",
+            axum::routing::post(servers_api::assign_channel_category_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/members",
+            axum::routing::post(servers_api::add_channel_member_handler)
+                .get(servers_api::list_channel_members_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/members/{user_id}",
+            axum::routing::delete(servers_api::remove_channel_member_handler),
+        )
+        .route(
+            "/servers/{id}/roles",
+            axum::routing::post(servers_api::create_role_handler)
+                .get(servers_api::list_roles_handler),
+        )
+        .route(
+            "/servers/{id}/roles/{role_id}",
+            axum::routing::patch(servers_api::update_role_handler)
+                .delete(servers_api::delete_role_handler),
+        )
+        .route(
+            "/servers/{id}/members/{user_id}/roles",
+            axum::routing::post(servers_api::assign_role_handler),
+        )
+        .route(
+            "/servers/{id}/members/{user_id}/roles/{role_id}",
+            axum::routing::delete(servers_api::remove_role_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/tags",
+            axum::routing::post(servers_api::create_forum_tag_handler)
+                .get(servers_api::list_forum_tags_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/topics",
+            axum::routing::get(servers_api::list_forum_topics_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/topics/{topic_id}/tags",
+            axum::routing::post(servers_api::assign_forum_tag_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/threads",
+            axum::routing::post(servers_api::create_thread_handler)
+                .get(servers_api::list_threads_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/roles",
+            axum::routing::post(servers_api::grant_channel_role_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/roles/{role_id}",
+            axum::routing::delete(servers_api::revoke_channel_role_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/welcomes",
             axum::routing::post(servers_api::store_channel_welcome_handler),
         )

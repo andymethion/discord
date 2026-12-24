@@ -27,6 +27,19 @@ pub struct HomeScreen {
     servers: Vec<ServerSummary>,
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
+    categories: Vec<discord_core::servers::CategorySummary>,
+    roles: Vec<discord_core::servers::RoleSummary>,
+    threads: Vec<ChannelSummary>,
+    thread_title_input: Entity<TextInput>,
+    role_name_input: Entity<TextInput>,
+    role_id_input: Entity<TextInput>,
+    show_new_category: bool,
+    private_channel: bool,
+    forum_channel: bool,
+    forum_tag_input: Entity<TextInput>,
+    forum_topics: Vec<discord_core::servers::ForumTopicSummary>,
+    channel_member_input: Entity<TextInput>,
+    new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
     channel_mls_id: Option<String>,
     encrypted_messages: Vec<discord_core::servers::EncryptedChannelMessageSummary>,
@@ -98,6 +111,19 @@ impl HomeScreen {
             servers: Vec::new(),
             selected_server_id: None,
             channels: Vec::new(),
+            categories: Vec::new(),
+            roles: Vec::new(),
+            threads: Vec::new(),
+            thread_title_input: cx.new(|cx| TextInput::new(cx, "Thread title")),
+            role_name_input: cx.new(|cx| TextInput::new(cx, "Role name")),
+            role_id_input: cx.new(|cx| TextInput::new(cx, "Role ID")),
+            show_new_category: false,
+            private_channel: false,
+            forum_channel: false,
+            forum_tag_input: cx.new(|cx| TextInput::new(cx, "Tag name")),
+            forum_topics: Vec::new(),
+            channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
+            new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
             channel_mls_id: None,
             encrypted_messages: Vec::new(),
@@ -197,6 +223,16 @@ impl HomeScreen {
                 }
                 self.status = format!("{} channel(s)", channels.len());
                 self.channels = channels;
+                if let Ok(categories) =
+                    auth_api::list_categories(&self.server_url, &self.access_token, &server_id)
+                {
+                    self.categories = categories;
+                }
+                if let Ok(roles) =
+                    auth_api::list_roles(&self.server_url, &self.access_token, &server_id)
+                {
+                    self.roles = roles;
+                }
             }
             Err(error) => self.status = error,
         }
@@ -891,7 +927,102 @@ impl HomeScreen {
         }
     }
 
+    fn load_threads(&mut self) {
+        self.threads.clear();
+        if self.selected_server_encrypted() {
+            return;
+        }
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        if let Ok(threads) = auth_api::list_threads(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            self.threads = threads;
+        }
+        self.forum_topics.clear();
+        let selected_is_forum = self
+            .channels
+            .iter()
+            .any(|channel| channel.id == channel_id && channel.kind == "forum");
+        if selected_is_forum {
+            if let Ok(topics) = auth_api::list_forum_topics(
+                &self.server_url,
+                &self.access_token,
+                &server_id,
+                &channel_id,
+            ) {
+                self.forum_topics = topics;
+            }
+        }
+    }
+
+    fn create_forum_tag(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(forum_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a forum first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .forum_tag_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_forum_tag(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &forum_id,
+            name.trim(),
+        ) {
+            Ok(created) => {
+                self.forum_tag_input.update(cx, |input, _| input.clear());
+                self.status = format!("Created tag {}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn create_thread(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let title = self
+            .thread_title_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_thread(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            title.trim(),
+            None,
+        ) {
+            Ok(created) => {
+                self.thread_title_input.update(cx, |input, _| input.clear());
+                self.load_threads();
+                self.status = format!("Created thread {}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_messages(&mut self) {
+        self.load_threads();
         if self.selected_server_encrypted() {
             self.load_encrypted_channel_messages();
             return;
@@ -2437,7 +2568,14 @@ impl HomeScreen {
         let name = self
             .new_channel_name
             .read_with(cx, |input, _| input.content().to_string());
-        match auth_api::create_channel(&self.server_url, &self.access_token, &server_id, &name) {
+        match auth_api::create_channel_full(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &name,
+            self.private_channel,
+            if self.forum_channel { "forum" } else { "text" },
+        ) {
             Ok(created) => {
                 self.new_channel_name.update(cx, |input, _| input.clear());
                 self.show_new_channel = false;
@@ -2449,6 +2587,132 @@ impl HomeScreen {
                 }
                 self.load_channels();
                 self.status = format!("Created #{}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn grant_channel_access(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let user_id = self
+            .channel_member_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::add_channel_member(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            user_id.trim(),
+        ) {
+            Ok(()) => {
+                self.channel_member_input
+                    .update(cx, |input, _| input.clear());
+                self.status = "Access granted".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn create_role_with_permissions(&mut self, permissions: i64, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .role_name_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            name.trim(),
+            permissions,
+        ) {
+            Ok(created) => {
+                self.role_name_input.update(cx, |input, _| input.clear());
+                self.load_channels();
+                self.status = format!("Created role {}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn assign_role_to_member(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let user_id = self
+            .channel_member_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let role_id = self
+            .role_id_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::assign_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            user_id.trim(),
+            role_id.trim(),
+        ) {
+            Ok(()) => self.status = "Role assigned".to_string(),
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn grant_role_to_channel(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let role_id = self
+            .role_id_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::grant_channel_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            role_id.trim(),
+        ) {
+            Ok(()) => self.status = "Role granted to channel".to_string(),
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn create_category(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .new_category_name
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_category(&self.server_url, &self.access_token, &server_id, &name) {
+            Ok(created) => {
+                self.new_category_name.update(cx, |input, _| input.clear());
+                self.show_new_category = false;
+                self.load_channels();
+                self.status = format!("Created category {}", created.name);
             }
             Err(error) => self.status = error,
         }
@@ -2669,7 +2933,32 @@ impl Render for HomeScreen {
             .map(|server| server.name.clone());
 
         let mut channel_list = div().flex().flex_col().gap_1();
-        for channel in &self.channels {
+        let mut grouped_channels: Vec<(&ChannelSummary, Option<String>)> = Vec::new();
+        for category in &self.categories {
+            channel_list = channel_list.child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .text_sm()
+                    .text_color(rgba(0xa6adc8))
+                    .child(category.name.to_uppercase()),
+            );
+            for channel in self
+                .channels
+                .iter()
+                .filter(|channel| channel.category_id.as_deref() == Some(category.id.as_str()))
+            {
+                grouped_channels.push((channel, Some(category.id.clone())));
+            }
+        }
+        for channel in self
+            .channels
+            .iter()
+            .filter(|channel| channel.category_id.is_none())
+        {
+            grouped_channels.push((channel, None));
+        }
+        for (channel, _category_id) in grouped_channels {
             let channel_id = channel.id.clone();
             let selected = self.selected_channel_id.as_deref() == Some(channel.id.as_str());
             channel_list = channel_list.child(
@@ -2689,10 +2978,11 @@ impl Render for HomeScreen {
                     }))
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
+                        let lock = if channel.is_private { "🔒 " } else { "" };
                         if unread > 0 {
-                            format!("# {} ({})", channel.name, unread)
+                            format!("{lock}# {} ({})", channel.name, unread)
                         } else {
-                            format!("# {}", channel.name)
+                            format!("{lock}# {}", channel.name)
                         }
                     }),
             );
@@ -2734,6 +3024,42 @@ impl Render for HomeScreen {
                     .child(labelled_field("Name", self.new_channel_name.clone()))
                     .child(
                         div()
+                            .id("toggle-private-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.private_channel = !screen.private_channel;
+                                cx.notify();
+                            }))
+                            .child(if self.private_channel {
+                                "Private: On"
+                            } else {
+                                "Private: Off"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-forum-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.forum_channel = !screen.forum_channel;
+                                cx.notify();
+                            }))
+                            .child(if self.forum_channel {
+                                "Forum: On"
+                            } else {
+                                "Forum: Off"
+                            }),
+                    )
+                    .child(
+                        div()
                             .id("create-channel")
                             .px_3()
                             .py_2()
@@ -2744,6 +3070,179 @@ impl Render for HomeScreen {
                             .child("Create channel"),
                     );
             }
+            channel_column = channel_column.child(
+                div()
+                    .id("new-category-toggle")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_new_category = !screen.show_new_category;
+                        cx.notify();
+                    }))
+                    .child("New category"),
+            );
+            if self.show_new_category {
+                channel_column = channel_column
+                    .child(labelled_field("Name", self.new_category_name.clone()))
+                    .child(
+                        div()
+                            .id("create-category")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(cx.listener(|screen, _, _, cx| screen.create_category(cx)))
+                            .child("Create category"),
+                    );
+            }
+            channel_column = channel_column
+                .child(labelled_field(
+                    "Grant access",
+                    self.channel_member_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("grant-channel-access")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)))
+                        .child("Grant access to selected channel"),
+                );
+            for role in &self.roles {
+                channel_column = channel_column.child(
+                    div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
+                        "@{} · {} · {}",
+                        role.name,
+                        role.id.chars().take(8).collect::<String>(),
+                        role.permissions
+                    )),
+                );
+            }
+            channel_column = channel_column
+                .child(labelled_field("Role name", self.role_name_input.clone()))
+                .child(
+                    div()
+                        .id("create-role-member")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.create_role_with_permissions(
+                                discord_core::servers::PERM_VIEW_CHANNELS
+                                    | discord_core::servers::PERM_SEND_MESSAGES,
+                                cx,
+                            )
+                        }))
+                        .child("Create member role"),
+                )
+                .child(
+                    div()
+                        .id("create-role-moderator")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.create_role_with_permissions(
+                                discord_core::servers::PERM_VIEW_CHANNELS
+                                    | discord_core::servers::PERM_SEND_MESSAGES
+                                    | discord_core::servers::PERM_MANAGE_CHANNELS
+                                    | discord_core::servers::PERM_MANAGE_MEMBERS,
+                                cx,
+                            )
+                        }))
+                        .child("Create moderator role"),
+                )
+                .child(labelled_field("Role ID", self.role_id_input.clone()))
+                .child(
+                    div()
+                        .id("assign-role")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.assign_role_to_member(cx)))
+                        .child("Assign role to member (user ID above)"),
+                )
+                .child(
+                    div()
+                        .id("grant-role-channel")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)))
+                        .child("Grant role to selected channel"),
+                );
+            for thread in &self.threads {
+                let thread_id = thread.id.clone();
+                channel_column = channel_column.child(
+                    div()
+                        .id(format!("thread-{}", thread.id))
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff11))
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.select_channel(thread_id.clone(), cx)
+                        }))
+                        .child({
+                            let tags = self
+                                .forum_topics
+                                .iter()
+                                .find(|entry| entry.topic.id == thread.id)
+                                .map(|entry| entry.tags.join(", "))
+                                .unwrap_or_default();
+                            if tags.is_empty() {
+                                format!("🧵 {}", thread.name)
+                            } else {
+                                format!("🧵 {} [{}]", thread.name, tags)
+                            }
+                        }),
+                );
+            }
+            channel_column = channel_column
+                .child(labelled_field(
+                    "Thread title",
+                    self.thread_title_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("create-thread")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.create_thread(cx)))
+                        .child("New thread in selected channel"),
+                );
+            channel_column = channel_column
+                .child(labelled_field("Tag name", self.forum_tag_input.clone()))
+                .child(
+                    div()
+                        .id("create-forum-tag")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.create_forum_tag(cx)))
+                        .child("New tag in selected forum"),
+                );
             channel_column = channel_column.child(
                 div()
                     .id("create-invite")
