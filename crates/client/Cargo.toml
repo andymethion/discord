@@ -18,6 +18,7 @@ gpui_platform = "0.3"
 image = "0.25.10"
 keyring = "4.2.0"
 livekit = "0.15.0"
+nokhwa = "0.10.11"
 notify-rust = "4.19.1"
 openmls = "0.10.0"
 openmls_basic_credential = "0.7.0"
@@ -28,11 +29,16 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 smallvec = "1.16.7"
 tokio = { version = "1.55.0", features = ["rt", "net", "time", "macros", "sync"] }
+tokio-stream = "0.1.19"
 tokio-tungstenite = "0.30.0"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+xcap = { version = "0.11.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+
+[features]
+capture = ["dep:xcap"]

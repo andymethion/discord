@@ -43,6 +43,8 @@ pub struct HomeScreen {
     voice_participants: Vec<discord_core::voice::VoiceParticipantSummary>,
     joined_voice_channel_id: Option<String>,
     voice_client: Option<crate::voice_client::VoiceClient>,
+    voice_camera_on: bool,
+    voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
@@ -132,6 +134,8 @@ impl HomeScreen {
             voice_participants: Vec::new(),
             joined_voice_channel_id: None,
             voice_client: None,
+            voice_camera_on: false,
+            voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
@@ -1023,6 +1027,8 @@ impl HomeScreen {
                     &joined.livekit_url,
                     &joined.token,
                     true,
+                    self.voice_camera_on,
+                    self.voice_screen_on,
                 ) {
                     Ok(client) => {
                         self.voice_client = Some(client);
@@ -3526,6 +3532,44 @@ impl Render for HomeScreen {
                                 "Join voice"
                             }),
                     )
+                    .child(
+                        div()
+                            .id("toggle-voice-camera")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.voice_camera_on = !screen.voice_camera_on;
+                                screen.status = "Camera applies on next join".to_string();
+                                cx.notify();
+                            }))
+                            .child(if self.voice_camera_on {
+                                "Camera: On"
+                            } else {
+                                "Camera: Off"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-voice-screen")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.voice_screen_on = !screen.voice_screen_on;
+                                screen.status = "Screen share applies on next join".to_string();
+                                cx.notify();
+                            }))
+                            .child(if self.voice_screen_on {
+                                "Screen: On"
+                            } else {
+                                "Screen: Off"
+                            }),
+                    )
                     .child(div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
                                 "In voice: {}",
                                 self.voice_participants
@@ -4202,6 +4246,35 @@ impl Render for HomeScreen {
                                                 .into_any_element()
                                         } else {
                                             div().into_any_element()
+                                        })
+                                        .child({
+                                            let mut row =
+                                                div().flex().flex_row().gap_2().px_4();
+                                            if let Some(client) = &self.voice_client {
+                                                for (identity, frame) in client.video_frames() {
+                                                    row = row.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1()
+                                                            .child(
+                                                                gpui::img(
+                                                                    gpui::ImageSource::Render(
+                                                                        frame,
+                                                                    ),
+                                                                )
+                                                                .max_h(gpui::px(180.0)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .text_color(rgba(0xa6adc8))
+                                                                    .child(identity),
+                                                            ),
+                                                    );
+                                                }
+                                            }
+                                            row.into_any_element()
                                         })
                                         .child(
                                             div().text_sm().text_color(rgba(0xa6adc8)).child(

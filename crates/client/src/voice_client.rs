@@ -1,6 +1,86 @@
 use livekit::prelude::*;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::prelude::*;
+use livekit::webrtc::video_frame::{I420Buffer, VideoFrame, VideoRotation};
+use livekit::webrtc::video_source::native::NativeVideoSource;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use tokio_stream::StreamExt;
+
+/// Latest decoded video frame per participant identity ("local" for ours).
+pub type VideoFrames = Arc<Mutex<HashMap<String, Arc<gpui::RenderImage>>>>;
+
+pub const CAMERA_WIDTH: u32 = 640;
+pub const CAMERA_HEIGHT: u32 = 360;
+pub const SCREEN_WIDTH: u32 = 1280;
+pub const SCREEN_HEIGHT: u32 = 720;
+
+/// Converts packed RGB24 into the planes of an I420 buffer (BT.601).
+pub fn rgb_to_i420_into(buffer: &mut I420Buffer, rgb: &[u8], width: u32, height: u32) {
+    let (stride_y, stride_u, stride_v) = buffer.strides();
+    let (data_y, data_u, data_v) = buffer.data_mut();
+    let at = |x: u32, y: u32| -> (i32, i32, i32) {
+        let i = ((y * width + x) * 3) as usize;
+        (rgb[i] as i32, rgb[i + 1] as i32, rgb[i + 2] as i32)
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let (r, g, b) = at(x, y);
+            let yy = (66 * r + 129 * g + 25 * b + 128) >> 8;
+            data_y[(y * stride_y + x) as usize] = yy.clamp(0, 255) as u8;
+            if x % 2 == 0 && y % 2 == 0 {
+                let uu = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                let cy = y / 2;
+                let cx = x / 2;
+                data_u[(cy * stride_u + cx) as usize] = uu.clamp(0, 255) as u8;
+                data_v[(cy * stride_v + cx) as usize] = vv.clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
+/// Converts I420 planes to packed RGBA8.
+pub fn i420_to_rgba(
+    y_plane: &[u8],
+    u_plane: &[u8],
+    v_plane: &[u8],
+    stride_y: u32,
+    stride_u: u32,
+    stride_v: u32,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let yy = y_plane[(y * stride_y + x) as usize] as i32;
+            let uu = u_plane[((y / 2) * stride_u + x / 2) as usize] as i32 - 128;
+            let vv = v_plane[((y / 2) * stride_v + x / 2) as usize] as i32 - 128;
+            let r = yy + ((359 * vv) >> 8);
+            let g = yy - ((88 * uu + 183 * vv) >> 8);
+            let b = yy + ((454 * uu) >> 8);
+            let i = ((y * width + x) * 4) as usize;
+            rgba[i] = r.clamp(0, 255) as u8;
+            rgba[i + 1] = g.clamp(0, 255) as u8;
+            rgba[i + 2] = b.clamp(0, 255) as u8;
+            rgba[i + 3] = 255;
+        }
+    }
+    rgba
+}
+
+fn render_image_from_rgba(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Option<Arc<gpui::RenderImage>> {
+    let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(width, height, rgba)?;
+    let frame = image::Frame::new(buffer);
+    Some(Arc::new(gpui::RenderImage::new(
+        smallvec::SmallVec::from_elem(frame, 1),
+    )))
+}
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -11,6 +91,7 @@ use std::time::Duration;
 pub struct VoiceClient {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+    frames: VideoFrames,
 }
 
 impl VoiceClient {
@@ -18,8 +99,16 @@ impl VoiceClient {
     /// `use_microphone` is set and a capture device is available; otherwise
     /// publishes a silent native track so the plumbing stays testable.
     /// Remote audio plays automatically through the platform audio device.
-    pub fn join(url: &str, token: &str, use_microphone: bool) -> Result<Self, String> {
+    pub fn join(
+        url: &str,
+        token: &str,
+        use_microphone: bool,
+        camera: bool,
+        screen: bool,
+    ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
+        let frames_for_thread = frames.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread_stop = stop.clone();
         let url = url.to_string();
@@ -36,8 +125,10 @@ impl VoiceClient {
                 }
             };
             let inner_tx = ready_tx.clone();
+            let frames = frames_for_thread.clone();
             let outcome = runtime.block_on(async move {
-                let mut session = connect_room(&url, &token, use_microphone).await?;
+                let mut session =
+                    connect_room(&url, &token, use_microphone, camera, screen, frames).await?;
                 let _ = inner_tx.send(Ok(()));
                 session.pump_until_stopped(&thread_stop).await;
                 Ok::<(), String>(())
@@ -50,6 +141,7 @@ impl VoiceClient {
             Ok(Ok(())) => Ok(Self {
                 stop,
                 handle: Some(handle),
+                frames,
             }),
             Ok(Err(error)) => {
                 stop.store(true, Ordering::SeqCst);
@@ -61,6 +153,18 @@ impl VoiceClient {
                 Err("voice connection timed out".to_string())
             }
         }
+    }
+
+    /// Snapshot of the latest video frame per participant.
+    pub fn video_frames(&self) -> Vec<(String, Arc<gpui::RenderImage>)> {
+        self.frames
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .map(|(id, frame)| (id.clone(), frame.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn stop(mut self) {
@@ -81,7 +185,9 @@ struct RoomSession {
     room: Room,
     _platform_audio: Option<PlatformAudio>,
     events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+    frames: VideoFrames,
     _silence_task: Option<tokio::task::JoinHandle<()>>,
+    _video_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl RoomSession {
@@ -91,6 +197,43 @@ impl RoomSession {
                 return;
             }
             match tokio::time::timeout(Duration::from_millis(200), self.events.recv()).await {
+                Ok(Some(RoomEvent::TrackSubscribed {
+                    track: RemoteTrack::Video(video_track),
+                    participant,
+                    ..
+                })) => {
+                    let frames = self.frames.clone();
+                    let identity = participant.identity().to_string();
+                    tokio::spawn(async move {
+                        let mut stream =
+                            livekit::webrtc::video_stream::native::NativeVideoStream::new(
+                                video_track.rtc_track(),
+                            );
+                        while let Some(frame) = stream.next().await {
+                            if let Some(i420) = frame.buffer.as_i420() {
+                                let (stride_y, stride_u, stride_v) = i420.strides();
+                                let (data_y, data_u, data_v) = i420.data();
+                                let rgba = i420_to_rgba(
+                                    data_y,
+                                    data_u,
+                                    data_v,
+                                    stride_y,
+                                    stride_u,
+                                    stride_v,
+                                    i420.width(),
+                                    i420.height(),
+                                );
+                                if let Some(image) =
+                                    render_image_from_rgba(rgba, i420.width(), i420.height())
+                                {
+                                    if let Ok(mut map) = frames.lock() {
+                                        map.insert(identity.clone(), image);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
                 Ok(Some(_event)) => {}
                 Ok(None) => return,
                 Err(_) => {}
@@ -99,7 +242,151 @@ impl RoomSession {
     }
 }
 
-async fn connect_room(url: &str, token: &str, use_microphone: bool) -> Result<RoomSession, String> {
+fn spawn_camera_capture(
+    source: NativeVideoSource,
+    frames: VideoFrames,
+    stop: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn(async move {
+        let capture = tokio::task::spawn_blocking(move || -> Option<mpsc::Receiver<Vec<u8>>> {
+            use nokhwa::pixel_format::RgbFormat;
+            use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            std::thread::spawn(move || {
+                let mut camera = match nokhwa::Camera::new(
+                    CameraIndex::Index(0),
+                    RequestedFormat::new::<RgbFormat>(
+                        RequestedFormatType::AbsoluteHighestResolution,
+                    ),
+                ) {
+                    Ok(camera) => camera,
+                    Err(_) => return,
+                };
+                while !stop.load(Ordering::SeqCst) {
+                    match camera.frame() {
+                        Ok(buffer) => {
+                            if let Ok(image) = buffer.decode_image::<RgbFormat>() {
+                                let resized = image::imageops::resize(
+                                    &image,
+                                    CAMERA_WIDTH,
+                                    CAMERA_HEIGHT,
+                                    image::imageops::FilterType::Triangle,
+                                );
+                                if tx.send(resized.into_raw()).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Some(rx)
+        })
+        .await;
+        let rx = match capture {
+            Ok(Some(rx)) => rx,
+            _ => return,
+        };
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(rgb) => {
+                    let mut buffer = I420Buffer::new(CAMERA_WIDTH, CAMERA_HEIGHT);
+                    rgb_to_i420_into(&mut buffer, &rgb, CAMERA_WIDTH, CAMERA_HEIGHT);
+                    let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+                    source.capture_frame(&frame);
+                    let rgba: Vec<u8> = rgb
+                        .chunks_exact(3)
+                        .flat_map(|px| [px[0], px[1], px[2], 255])
+                        .collect();
+                    if let Some(image) = render_image_from_rgba(rgba, CAMERA_WIDTH, CAMERA_HEIGHT) {
+                        if let Ok(mut map) = frames.lock() {
+                            map.insert("local".to_string(), image);
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    })
+}
+
+#[cfg(feature = "capture")]
+fn spawn_screen_capture(
+    source: NativeVideoSource,
+    frames: VideoFrames,
+    stop: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn(async move {
+        let capture = tokio::task::spawn_blocking(move || -> Option<mpsc::Receiver<Vec<u8>>> {
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            std::thread::spawn(move || {
+                let monitor = match xcap::Monitor::all() {
+                    Ok(mut monitors) if !monitors.is_empty() => monitors.remove(0),
+                    _ => return,
+                };
+                while !stop.load(Ordering::SeqCst) {
+                    match monitor.capture_image() {
+                        Ok(image) => {
+                            let resized = image::imageops::resize(
+                                &image,
+                                SCREEN_WIDTH,
+                                SCREEN_HEIGHT,
+                                image::imageops::FilterType::Triangle,
+                            );
+                            let rgb: Vec<u8> = resized
+                                .pixels()
+                                .flat_map(|px| [px[0], px[1], px[2]])
+                                .collect();
+                            if tx.send(rgb).is_err() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(66));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Some(rx)
+        })
+        .await;
+        let rx = match capture {
+            Ok(Some(rx)) => rx,
+            _ => return,
+        };
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(rgb) => {
+                    let mut buffer = I420Buffer::new(SCREEN_WIDTH, SCREEN_HEIGHT);
+                    rgb_to_i420_into(&mut buffer, &rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
+                    let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+                    source.capture_frame(&frame);
+                    let rgba: Vec<u8> = rgb
+                        .chunks_exact(3)
+                        .flat_map(|px| [px[0], px[1], px[2], 255])
+                        .collect();
+                    if let Some(image) = render_image_from_rgba(rgba, SCREEN_WIDTH, SCREEN_HEIGHT) {
+                        if let Ok(mut map) = frames.lock() {
+                            map.insert("local-screen".to_string(), image);
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    })
+}
+
+async fn connect_room(
+    url: &str,
+    token: &str,
+    use_microphone: bool,
+    camera: bool,
+    screen: bool,
+    frames: VideoFrames,
+) -> Result<RoomSession, String> {
     let platform_audio = if use_microphone {
         PlatformAudio::new().ok()
     } else {
@@ -150,11 +437,73 @@ async fn connect_room(url: &str, token: &str, use_microphone: bool) -> Result<Ro
         }));
     }
 
+    let mut video_tasks = Vec::new();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    if camera {
+        let source = NativeVideoSource::new(
+            VideoResolution {
+                width: CAMERA_WIDTH,
+                height: CAMERA_HEIGHT,
+            },
+            false,
+        );
+        let track =
+            LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source.clone()));
+        room.local_participant()
+            .publish_track(
+                LocalTrack::Video(track),
+                TrackPublishOptions {
+                    source: TrackSource::Camera,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| format!("publish camera track: {error}"))?;
+        video_tasks.push(spawn_camera_capture(
+            source,
+            frames.clone(),
+            stop_flag.clone(),
+        ));
+    }
+    if screen {
+        #[cfg(feature = "capture")]
+        {
+            let source = NativeVideoSource::new(
+                VideoResolution {
+                    width: SCREEN_WIDTH,
+                    height: SCREEN_HEIGHT,
+                },
+                true,
+            );
+            let track = LocalVideoTrack::create_video_track(
+                "screen",
+                RtcVideoSource::Native(source.clone()),
+            );
+            room.local_participant()
+                .publish_track(
+                    LocalTrack::Video(track),
+                    TrackPublishOptions {
+                        source: TrackSource::ScreenShare,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|error| format!("publish screen track: {error}"))?;
+            video_tasks.push(spawn_screen_capture(
+                source,
+                frames.clone(),
+                stop_flag.clone(),
+            ));
+        }
+    }
+
     Ok(RoomSession {
         room,
         _platform_audio: platform_audio,
         events,
+        frames,
         _silence_task: silence_task,
+        _video_tasks: video_tasks,
     })
 }
 
@@ -201,6 +550,34 @@ mod tests {
         format!("{signing_input}.{signature}")
     }
 
+    #[test]
+    fn rgb_red_converts_to_expected_i420() {
+        let mut buffer = I420Buffer::new(2, 2);
+        rgb_to_i420_into(
+            &mut buffer,
+            &[255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0],
+            2,
+            2,
+        );
+        let (data_y, data_u, data_v) = buffer.data();
+        // BT.601 studio-range coefficients used by rgb_to_i420_into.
+        assert_eq!(data_y[0], 66);
+        assert_eq!(data_u[0], 90);
+        assert_eq!(data_v[0], 240);
+    }
+
+    #[test]
+    fn i420_round_trips_grey() {
+        let y = vec![128u8; 4];
+        let u = vec![128u8; 1];
+        let v = vec![128u8; 1];
+        let rgba = i420_to_rgba(&y, &u, &v, 2, 1, 1, 2, 2);
+        assert_eq!(
+            rgba,
+            vec![128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255]
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires a running LiveKit server (podman compose up -d livekit)"]
     async fn published_audio_is_received_by_another_participant() {
@@ -212,12 +589,27 @@ mod tests {
             .as_nanos();
         let room_name = format!("test-room-{nanos}");
 
-        let mut publisher = connect_room(&url, &mint_dev_token("publisher", &room_name), false)
-            .await
-            .unwrap();
-        let mut subscriber = connect_room(&url, &mint_dev_token("subscriber", &room_name), false)
-            .await
-            .unwrap();
+        let mut publisher = connect_room(
+            &url,
+            &mint_dev_token("publisher", &room_name),
+            false,
+            false,
+            false,
+            Arc::new(Mutex::new(HashMap::new())),
+        )
+        .await
+        .unwrap();
+        let subscriber_frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
+        let mut subscriber = connect_room(
+            &url,
+            &mint_dev_token("subscriber", &room_name),
+            false,
+            false,
+            false,
+            subscriber_frames.clone(),
+        )
+        .await
+        .unwrap();
 
         let mut heard_audio = false;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -235,5 +627,90 @@ mod tests {
             }
         }
         assert!(heard_audio, "subscriber never received an audio track");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running LiveKit server (podman compose up -d livekit)"]
+    async fn published_video_is_received_and_decoded() {
+        let url =
+            std::env::var("TEST_LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let room_name = format!("test-video-room-{nanos}");
+
+        // Publisher: connect manually and push red I420 frames.
+        let (pub_room, _pub_events) = Room::connect(
+            &url,
+            &mint_dev_token("video-publisher", &room_name),
+            RoomOptions::default(),
+        )
+        .await
+        .unwrap();
+        let source = NativeVideoSource::new(
+            VideoResolution {
+                width: 160,
+                height: 90,
+            },
+            false,
+        );
+        let track =
+            LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source.clone()));
+        pub_room
+            .local_participant()
+            .publish_track(
+                LocalTrack::Video(track),
+                TrackPublishOptions {
+                    source: TrackSource::Camera,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let feeder = tokio::spawn(async move {
+            loop {
+                let mut buffer = I420Buffer::new_black(160, 90);
+                let (data_y, _, _) = buffer.data_mut();
+                for byte in data_y.iter_mut() {
+                    *byte = 76;
+                }
+                let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+                source.capture_frame(&frame);
+                tokio::time::sleep(Duration::from_millis(33)).await;
+            }
+        });
+
+        // Subscriber: our connect_room pump decodes remote video into frames.
+        let frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
+        let mut subscriber = connect_room(
+            &url,
+            &mint_dev_token("video-subscriber", &room_name),
+            false,
+            false,
+            false,
+            frames.clone(),
+        )
+        .await
+        .unwrap();
+
+        let pump_stop = Arc::new(AtomicBool::new(false));
+        let pump_flag = pump_stop.clone();
+        let pump_task = tokio::spawn(async move {
+            subscriber.pump_until_stopped(&pump_flag).await;
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut received = false;
+        while tokio::time::Instant::now() < deadline && !received {
+            if frames.lock().map(|map| !map.is_empty()).unwrap_or(false) {
+                received = true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        pump_stop.store(true, Ordering::SeqCst);
+        let _ = pump_task.await;
+        feeder.abort();
+        assert!(received, "subscriber never decoded a video frame");
     }
 }
