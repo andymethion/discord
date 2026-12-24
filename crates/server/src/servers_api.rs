@@ -439,6 +439,90 @@ pub async fn revoke_channel_role_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn forum_tag_summary(
+    tag: &crate::servers::ForumTagRecord,
+) -> discord_core::servers::ForumTagSummary {
+    discord_core::servers::ForumTagSummary {
+        id: tag.id.to_string(),
+        forum_id: tag.forum_id.to_string(),
+        name: tag.name.clone(),
+    }
+}
+
+pub async fn create_forum_tag_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::CreateForumTagRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let record = crate::servers::create_forum_tag(
+        &state.pool,
+        server_id,
+        forum_id,
+        user.user_id,
+        &request.name,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(forum_tag_summary(&record))))
+}
+
+pub async fn list_forum_tags_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<discord_core::servers::ForumTagSummary>>> {
+    let records = crate::servers::list_forum_tags(&state.pool, server_id, forum_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(forum_tag_summary).collect()))
+}
+
+pub async fn assign_forum_tag_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id, topic_id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignTagRequest>,
+) -> ApiResult<StatusCode> {
+    let tag_id = Uuid::parse_str(&request.tag_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "tag_id must be a UUID",
+        )
+    })?;
+    crate::servers::assign_tag_to_topic(
+        &state.pool,
+        server_id,
+        forum_id,
+        topic_id,
+        user.user_id,
+        tag_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn list_forum_topics_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, forum_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<discord_core::servers::ForumTopicSummary>>> {
+    let topics = crate::servers::list_forum_topics(&state.pool, server_id, forum_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        topics
+            .into_iter()
+            .map(|(topic, tags)| discord_core::servers::ForumTopicSummary {
+                topic: channel_summary(&topic),
+                tags,
+            })
+            .collect(),
+    ))
+}
+
 pub async fn create_thread_handler(
     State(state): State<AppState>,
     user: AuthUser,
@@ -485,12 +569,14 @@ pub async fn create_channel_handler(
     Path(server_id): Path<Uuid>,
     Json(request): Json<CreateChannelRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let channel = crate::servers::create_channel_with_visibility(
+    let kind = request.kind.as_deref().unwrap_or("text");
+    let channel = crate::servers::create_channel_full(
         &state.pool,
         server_id,
         user.user_id,
         &request.name,
         request.is_private,
+        kind,
     )
     .await
     .map_err(map_server_error)?;

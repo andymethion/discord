@@ -169,6 +169,23 @@ pub async fn create_channel_with_visibility(
     name: &str,
     is_private: bool,
 ) -> Result<ChannelRecord, ServerError> {
+    create_channel_full(pool, server_id, actor_id, name, is_private, "text").await
+}
+
+pub async fn create_channel_full(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+    is_private: bool,
+    kind: &str,
+) -> Result<ChannelRecord, ServerError> {
+    if kind != "text" && kind != "forum" {
+        return Err(ServerError::Validation {
+            field: "kind",
+            message: "must be text or forum".to_string(),
+        });
+    }
     let name = validate_channel_name(name)?;
     let mut tx = pool.begin().await?;
 
@@ -230,12 +247,13 @@ pub async fn create_channel_with_visibility(
     .await?;
 
     let channel = sqlx::query_as::<_, ChannelRecord>(
-        "INSERT INTO channels (server_id, name, kind, position, is_private) VALUES ($1, $2, 'text', $3, $4) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
+        "INSERT INTO channels (server_id, name, kind, is_private, position) VALUES ($1, $2, $3, $4, $5) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
     )
     .bind(server_id)
     .bind(name)
-    .bind(position)
+    .bind(kind)
     .bind(is_private)
+    .bind(position)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -439,7 +457,7 @@ pub async fn list_channels_for_member(
 ) -> Result<Vec<ChannelRecord>, ServerError> {
     let membership = get_server_with_role(pool, server_id, user_id).await?;
     let channels = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND kind = 'text' ORDER BY position, id",
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND kind IN ('text', 'forum') ORDER BY position, id",
     )
     .bind(server_id)
     .fetch_all(pool)
@@ -1539,7 +1557,7 @@ pub async fn create_thread(
     let Some((_, parent_server_id, parent_kind, encryption_mode)) = parent else {
         return Err(ServerError::ChannelNotFound);
     };
-    if parent_server_id != server_id || parent_kind != "text" {
+    if parent_server_id != server_id || (parent_kind != "text" && parent_kind != "forum") {
         return Err(ServerError::ChannelNotFound);
     }
     if encryption_mode == "encrypted" {
@@ -1589,6 +1607,154 @@ pub async fn list_threads(
     .fetch_all(pool)
     .await?;
     Ok(records)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ForumTagRecord {
+    pub id: Uuid,
+    pub forum_id: Uuid,
+    pub name: String,
+}
+
+async fn require_forum(
+    pool: &PgPool,
+    server_id: Uuid,
+    forum_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_channel_access(pool, forum_id, actor_id).await?;
+    let row: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT server_id, kind FROM channels WHERE id = $1")
+            .bind(forum_id)
+            .fetch_optional(pool)
+            .await?;
+    match row {
+        Some((row_server_id, kind)) if row_server_id == server_id && kind == "forum" => Ok(()),
+        _ => Err(ServerError::ChannelNotFound),
+    }
+}
+
+pub async fn create_forum_tag(
+    pool: &PgPool,
+    server_id: Uuid,
+    forum_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+) -> Result<ForumTagRecord, ServerError> {
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_CHANNELS,
+    )
+    .await?;
+    require_forum(pool, server_id, forum_id, actor_id).await?;
+    let trimmed = name.trim();
+    if !(1..=50).contains(&trimmed.chars().count()) {
+        return Err(ServerError::Validation {
+            field: "name",
+            message: "must be 1-50 characters".to_string(),
+        });
+    }
+    let record = sqlx::query_as::<_, ForumTagRecord>(
+        "INSERT INTO forum_tags (forum_id, name) VALUES ($1, $2) RETURNING id, forum_id, name",
+    )
+    .bind(forum_id)
+    .bind(trimmed)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| match error {
+        sqlx::Error::Database(db_error) if db_error.is_unique_violation() => {
+            ServerError::Validation {
+                field: "name",
+                message: "a tag with this name already exists in this forum".to_string(),
+            }
+        }
+        other => ServerError::Database(other),
+    })?;
+    Ok(record)
+}
+
+pub async fn list_forum_tags(
+    pool: &PgPool,
+    server_id: Uuid,
+    forum_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<ForumTagRecord>, ServerError> {
+    require_forum(pool, server_id, forum_id, actor_id).await?;
+    let records = sqlx::query_as::<_, ForumTagRecord>(
+        "SELECT id, forum_id, name FROM forum_tags WHERE forum_id = $1 ORDER BY name",
+    )
+    .bind(forum_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(records)
+}
+
+pub async fn assign_tag_to_topic(
+    pool: &PgPool,
+    server_id: Uuid,
+    forum_id: Uuid,
+    topic_id: Uuid,
+    actor_id: Uuid,
+    tag_id: Uuid,
+) -> Result<(), ServerError> {
+    require_forum(pool, server_id, forum_id, actor_id).await?;
+    let topic: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT server_id, kind FROM channels WHERE id = $1")
+            .bind(topic_id)
+            .fetch_optional(pool)
+            .await?;
+    let tag_forum: Option<Uuid> =
+        sqlx::query_scalar("SELECT forum_id FROM forum_tags WHERE id = $1")
+            .bind(tag_id)
+            .fetch_optional(pool)
+            .await?;
+    match (topic, tag_forum) {
+        (Some((topic_server_id, kind)), Some(tag_forum_id))
+            if topic_server_id == server_id && kind == "thread" && tag_forum_id == forum_id =>
+        {
+            sqlx::query(
+                "INSERT INTO thread_tags (thread_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(topic_id)
+            .bind(tag_id)
+            .execute(pool)
+            .await?;
+            Ok(())
+        }
+        _ => Err(ServerError::Validation {
+            field: "tag_id",
+            message: "must reference a tag of this forum and a topic of this forum".to_string(),
+        }),
+    }
+}
+
+pub async fn list_forum_topics(
+    pool: &PgPool,
+    server_id: Uuid,
+    forum_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<(ChannelRecord, Vec<String>)>, ServerError> {
+    require_forum(pool, server_id, forum_id, actor_id).await?;
+    let topics = sqlx::query_as::<_, ChannelRecord>(
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND parent_id = $2 AND kind = 'thread' ORDER BY created_at, id",
+    )
+    .bind(server_id)
+    .bind(forum_id)
+    .fetch_all(pool)
+    .await?;
+    let mut result = Vec::new();
+    for topic in topics {
+        let tags: Vec<String> = sqlx::query_scalar(
+            "SELECT ft.name FROM thread_tags tt JOIN forum_tags ft ON ft.id = tt.tag_id WHERE tt.thread_id = $1 ORDER BY ft.name",
+        )
+        .bind(topic.id)
+        .fetch_all(pool)
+        .await?;
+        result.push((topic, tags));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

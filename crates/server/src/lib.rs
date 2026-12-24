@@ -204,6 +204,19 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(servers_api::remove_role_handler),
         )
         .route(
+            "/servers/{id}/channels/{channel_id}/tags",
+            axum::routing::post(servers_api::create_forum_tag_handler)
+                .get(servers_api::list_forum_tags_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/topics",
+            axum::routing::get(servers_api::list_forum_topics_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/topics/{topic_id}/tags",
+            axum::routing::post(servers_api::assign_forum_tag_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/threads",
             axum::routing::post(servers_api::create_thread_handler)
                 .get(servers_api::list_threads_handler),

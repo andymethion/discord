@@ -35,6 +35,9 @@ pub struct HomeScreen {
     role_id_input: Entity<TextInput>,
     show_new_category: bool,
     private_channel: bool,
+    forum_channel: bool,
+    forum_tag_input: Entity<TextInput>,
+    forum_topics: Vec<discord_core::servers::ForumTopicSummary>,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
@@ -116,6 +119,9 @@ impl HomeScreen {
             role_id_input: cx.new(|cx| TextInput::new(cx, "Role ID")),
             show_new_category: false,
             private_channel: false,
+            forum_channel: false,
+            forum_tag_input: cx.new(|cx| TextInput::new(cx, "Tag name")),
+            forum_topics: Vec::new(),
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
@@ -940,6 +946,49 @@ impl HomeScreen {
         ) {
             self.threads = threads;
         }
+        self.forum_topics.clear();
+        let selected_is_forum = self
+            .channels
+            .iter()
+            .any(|channel| channel.id == channel_id && channel.kind == "forum");
+        if selected_is_forum {
+            if let Ok(topics) = auth_api::list_forum_topics(
+                &self.server_url,
+                &self.access_token,
+                &server_id,
+                &channel_id,
+            ) {
+                self.forum_topics = topics;
+            }
+        }
+    }
+
+    fn create_forum_tag(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(forum_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a forum first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .forum_tag_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_forum_tag(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &forum_id,
+            name.trim(),
+        ) {
+            Ok(created) => {
+                self.forum_tag_input.update(cx, |input, _| input.clear());
+                self.status = format!("Created tag {}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn create_thread(&mut self, cx: &mut Context<Self>) {
@@ -2519,12 +2568,13 @@ impl HomeScreen {
         let name = self
             .new_channel_name
             .read_with(cx, |input, _| input.content().to_string());
-        match auth_api::create_channel_with_visibility(
+        match auth_api::create_channel_full(
             &self.server_url,
             &self.access_token,
             &server_id,
             &name,
             self.private_channel,
+            if self.forum_channel { "forum" } else { "text" },
         ) {
             Ok(created) => {
                 self.new_channel_name.update(cx, |input, _| input.clear());
@@ -2992,6 +3042,24 @@ impl Render for HomeScreen {
                     )
                     .child(
                         div()
+                            .id("toggle-forum-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.forum_channel = !screen.forum_channel;
+                                cx.notify();
+                            }))
+                            .child(if self.forum_channel {
+                                "Forum: On"
+                            } else {
+                                "Forum: Off"
+                            }),
+                    )
+                    .child(
+                        div()
                             .id("create-channel")
                             .px_3()
                             .py_2()
@@ -3131,7 +3199,19 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.select_channel(thread_id.clone(), cx)
                         }))
-                        .child(format!("🧵 {}", thread.name)),
+                        .child({
+                            let tags = self
+                                .forum_topics
+                                .iter()
+                                .find(|entry| entry.topic.id == thread.id)
+                                .map(|entry| entry.tags.join(", "))
+                                .unwrap_or_default();
+                            if tags.is_empty() {
+                                format!("🧵 {}", thread.name)
+                            } else {
+                                format!("🧵 {} [{}]", thread.name, tags)
+                            }
+                        }),
                 );
             }
             channel_column = channel_column
@@ -3149,6 +3229,19 @@ impl Render for HomeScreen {
                         .bg(rgba(0xffffff22))
                         .on_click(cx.listener(|screen, _, _, cx| screen.create_thread(cx)))
                         .child("New thread in selected channel"),
+                );
+            channel_column = channel_column
+                .child(labelled_field("Tag name", self.forum_tag_input.clone()))
+                .child(
+                    div()
+                        .id("create-forum-tag")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.create_forum_tag(cx)))
+                        .child("New tag in selected forum"),
                 );
             channel_column = channel_column.child(
                 div()

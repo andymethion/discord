@@ -190,9 +190,21 @@ pub fn create_channel_with_visibility(
     name: &str,
     is_private: bool,
 ) -> Result<ChannelSummary, String> {
+    create_channel_full(base_url, access_token, server_id, name, is_private, "text")
+}
+
+pub fn create_channel_full(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    name: &str,
+    is_private: bool,
+    kind: &str,
+) -> Result<ChannelSummary, String> {
     let request = CreateChannelRequest {
         name: name.to_string(),
         is_private,
+        kind: Some(kind.to_string()),
     };
     let body = to_json(&request)?;
     request_json(
@@ -1537,6 +1549,41 @@ pub fn list_threads(
         base_url,
         "GET",
         &format!("/servers/{server_id}/channels/{channel_id}/threads"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn create_forum_tag(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    forum_id: &str,
+    name: &str,
+) -> Result<discord_core::servers::ForumTagSummary, String> {
+    let request = discord_core::servers::CreateForumTagRequest {
+        name: name.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{forum_id}/tags"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_forum_topics(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    forum_id: &str,
+) -> Result<Vec<discord_core::servers::ForumTopicSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{forum_id}/topics"),
         None,
         Some(access_token),
     )
