@@ -10,7 +10,9 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Clone sources
+        shell: bash
+        run: git clone --depth 1 --branch "${{ github.ref_name }}" "https://github.com/${{ github.repository }}.git" .
       - name: Install GPUI system libraries
         run: |
           sudo apt-get update
@@ -32,7 +34,9 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Clone sources
+        shell: bash
+        run: git clone --depth 1 --branch "${{ github.ref_name }}" "https://github.com/${{ github.repository }}.git" .
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Windows package
         shell: bash
@@ -45,7 +49,9 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Clone sources
+        shell: bash
+        run: git clone --depth 1 --branch "${{ github.ref_name }}" "https://github.com/${{ github.repository }}.git" .
       - uses: dtolnay/rust-toolchain@stable
       - name: Build macOS package
         run: ./scripts/build-macos-package.sh
