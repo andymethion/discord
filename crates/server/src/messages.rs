@@ -69,7 +69,19 @@ pub async fn send_message_with_attachments(
 ) -> Result<MessageRecord, MessageError> {
     let body = validate_message_body(body)?;
 
-    require_channel_member(pool, channel_id, author_id).await?;
+    let server_id = require_channel_member(pool, channel_id, author_id).await?;
+    crate::servers::require_permission(
+        pool,
+        server_id,
+        author_id,
+        discord_core::servers::PERM_SEND_MESSAGES,
+    )
+    .await
+    .map_err(|error| match error {
+        crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+        crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+        other => MessageError::Store(other.to_string()),
+    })?;
 
     for file_id in attachment_ids {
         let file = crate::files::get_file(pool, *file_id).await?;

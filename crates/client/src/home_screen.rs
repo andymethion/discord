@@ -28,6 +28,9 @@ pub struct HomeScreen {
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
+    roles: Vec<discord_core::servers::RoleSummary>,
+    role_name_input: Entity<TextInput>,
+    role_id_input: Entity<TextInput>,
     show_new_category: bool,
     private_channel: bool,
     channel_member_input: Entity<TextInput>,
@@ -104,6 +107,9 @@ impl HomeScreen {
             selected_server_id: None,
             channels: Vec::new(),
             categories: Vec::new(),
+            roles: Vec::new(),
+            role_name_input: cx.new(|cx| TextInput::new(cx, "Role name")),
+            role_id_input: cx.new(|cx| TextInput::new(cx, "Role ID")),
             show_new_category: false,
             private_channel: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
@@ -211,6 +217,11 @@ impl HomeScreen {
                     auth_api::list_categories(&self.server_url, &self.access_token, &server_id)
                 {
                     self.categories = categories;
+                }
+                if let Ok(roles) =
+                    auth_api::list_roles(&self.server_url, &self.access_token, &server_id)
+                {
+                    self.roles = roles;
                 }
             }
             Err(error) => self.status = error,
@@ -2505,6 +2516,82 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn create_role_with_permissions(&mut self, permissions: i64, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .role_name_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            name.trim(),
+            permissions,
+        ) {
+            Ok(created) => {
+                self.role_name_input.update(cx, |input, _| input.clear());
+                self.load_channels();
+                self.status = format!("Created role {}", created.name);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn assign_role_to_member(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let user_id = self
+            .channel_member_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let role_id = self
+            .role_id_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::assign_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            user_id.trim(),
+            role_id.trim(),
+        ) {
+            Ok(()) => self.status = "Role assigned".to_string(),
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn grant_role_to_channel(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let role_id = self
+            .role_id_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::grant_channel_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            role_id.trim(),
+        ) {
+            Ok(()) => self.status = "Role granted to channel".to_string(),
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn create_category(&mut self, cx: &mut Context<Self>) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.status = "select a server first".to_string();
@@ -2903,6 +2990,77 @@ impl Render for HomeScreen {
                         .bg(rgba(0xffffff22))
                         .on_click(cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)))
                         .child("Grant access to selected channel"),
+                );
+            for role in &self.roles {
+                channel_column = channel_column.child(
+                    div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
+                        "@{} · {} · {}",
+                        role.name,
+                        role.id.chars().take(8).collect::<String>(),
+                        role.permissions
+                    )),
+                );
+            }
+            channel_column = channel_column
+                .child(labelled_field("Role name", self.role_name_input.clone()))
+                .child(
+                    div()
+                        .id("create-role-member")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.create_role_with_permissions(
+                                discord_core::servers::PERM_VIEW_CHANNELS
+                                    | discord_core::servers::PERM_SEND_MESSAGES,
+                                cx,
+                            )
+                        }))
+                        .child("Create member role"),
+                )
+                .child(
+                    div()
+                        .id("create-role-moderator")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.create_role_with_permissions(
+                                discord_core::servers::PERM_VIEW_CHANNELS
+                                    | discord_core::servers::PERM_SEND_MESSAGES
+                                    | discord_core::servers::PERM_MANAGE_CHANNELS
+                                    | discord_core::servers::PERM_MANAGE_MEMBERS,
+                                cx,
+                            )
+                        }))
+                        .child("Create moderator role"),
+                )
+                .child(labelled_field("Role ID", self.role_id_input.clone()))
+                .child(
+                    div()
+                        .id("assign-role")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.assign_role_to_member(cx)))
+                        .child("Assign role to member (user ID above)"),
+                )
+                .child(
+                    div()
+                        .id("grant-role-channel")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)))
+                        .child("Grant role to selected channel"),
                 );
             channel_column = channel_column.child(
                 div()

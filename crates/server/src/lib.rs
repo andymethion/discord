@@ -186,6 +186,32 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(servers_api::remove_channel_member_handler),
         )
         .route(
+            "/servers/{id}/roles",
+            axum::routing::post(servers_api::create_role_handler)
+                .get(servers_api::list_roles_handler),
+        )
+        .route(
+            "/servers/{id}/roles/{role_id}",
+            axum::routing::patch(servers_api::update_role_handler)
+                .delete(servers_api::delete_role_handler),
+        )
+        .route(
+            "/servers/{id}/members/{user_id}/roles",
+            axum::routing::post(servers_api::assign_role_handler),
+        )
+        .route(
+            "/servers/{id}/members/{user_id}/roles/{role_id}",
+            axum::routing::delete(servers_api::remove_role_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/roles",
+            axum::routing::post(servers_api::grant_channel_role_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/roles/{role_id}",
+            axum::routing::delete(servers_api::revoke_channel_role_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/welcomes",
             axum::routing::post(servers_api::store_channel_welcome_handler),
         )

@@ -41,6 +41,46 @@ pub struct ChannelSummary {
     pub is_private: bool,
 }
 
+pub const PERM_VIEW_CHANNELS: i64 = 1;
+pub const PERM_SEND_MESSAGES: i64 = 2;
+pub const PERM_MANAGE_CHANNELS: i64 = 4;
+pub const PERM_MANAGE_ROLES: i64 = 8;
+pub const PERM_MANAGE_MEMBERS: i64 = 16;
+pub const PERM_ALL: i64 = 31;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoleSummary {
+    pub id: String,
+    pub server_id: String,
+    pub name: String,
+    pub permissions: i64,
+    pub position: i32,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateRoleRequest {
+    pub name: String,
+    pub permissions: i64,
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UpdateRoleRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub permissions: Option<i64>,
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssignRoleRequest {
+    pub role_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CategorySummary {
     pub id: String,

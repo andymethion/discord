@@ -299,6 +299,144 @@ pub async fn list_channel_members_handler(
     ))
 }
 
+fn role_summary(role: &crate::servers::RoleRecord) -> discord_core::servers::RoleSummary {
+    discord_core::servers::RoleSummary {
+        id: role.id.to_string(),
+        server_id: role.server_id.to_string(),
+        name: role.name.clone(),
+        permissions: role.permissions,
+        position: role.position,
+        is_default: role.is_default,
+    }
+}
+
+pub async fn create_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(request): Json<discord_core::servers::CreateRoleRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let record = crate::servers::create_role(
+        &state.pool,
+        server_id,
+        user.user_id,
+        &request.name,
+        request.permissions,
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((StatusCode::CREATED, Json(role_summary(&record))))
+}
+
+pub async fn list_roles_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::RoleSummary>>> {
+    let records = crate::servers::list_roles(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(role_summary).collect()))
+}
+
+pub async fn update_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, role_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::UpdateRoleRequest>,
+) -> ApiResult<Json<discord_core::servers::RoleSummary>> {
+    let record = crate::servers::update_role(
+        &state.pool,
+        server_id,
+        role_id,
+        user.user_id,
+        request.name.as_deref(),
+        request.permissions,
+        request.position,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(role_summary(&record)))
+}
+
+pub async fn delete_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, role_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::delete_role(&state.pool, server_id, role_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn assign_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignRoleRequest>,
+) -> ApiResult<StatusCode> {
+    let role_id = Uuid::parse_str(&request.role_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "role_id must be a UUID",
+        )
+    })?;
+    crate::servers::assign_role_to_member(&state.pool, server_id, target_id, user.user_id, role_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn remove_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_id, role_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::remove_role_from_member(
+        &state.pool,
+        server_id,
+        target_id,
+        user.user_id,
+        role_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn grant_channel_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::AssignRoleRequest>,
+) -> ApiResult<StatusCode> {
+    let role_id = Uuid::parse_str(&request.role_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "role_id must be a UUID",
+        )
+    })?;
+    crate::servers::grant_channel_role(&state.pool, server_id, channel_id, user.user_id, role_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn revoke_channel_role_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, role_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::revoke_channel_role(&state.pool, server_id, channel_id, user.user_id, role_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn create_channel_handler(
     State(state): State<AppState>,
     user: AuthUser,

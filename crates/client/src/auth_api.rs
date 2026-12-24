@@ -1421,6 +1421,90 @@ pub fn list_channel_members(
     )
 }
 
+pub fn list_roles(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+) -> Result<Vec<discord_core::servers::RoleSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/roles"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn create_role(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    name: &str,
+    permissions: i64,
+) -> Result<discord_core::servers::RoleSummary, String> {
+    let request = discord_core::servers::CreateRoleRequest {
+        name: name.to_string(),
+        permissions,
+        position: None,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/roles"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn assign_role(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    user_id: &str,
+    role_id: &str,
+) -> Result<(), String> {
+    let request = discord_core::servers::AssignRoleRequest {
+        role_id: role_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/members/{user_id}/roles"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn grant_channel_role(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    role_id: &str,
+) -> Result<(), String> {
+    let request = discord_core::servers::AssignRoleRequest {
+        role_id: role_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/roles"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1512,13 +1596,13 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         add_channel_member, add_reaction, assign_channel_category, complete_attachment,
-        create_category, create_channel, create_group, create_server, delete_message, download_url,
-        edit_message, list_categories, list_channel_members, list_direct_conversations,
-        list_encrypted_channel_messages, list_group_messages, list_messages,
-        list_pending_channel_welcomes, list_reactions, list_server_members, list_unread_counters,
-        list_user_devices, login, mark_read, presign_attachment, presign_direct_attachment,
-        search_users, send_encrypted_channel_message, send_group_message, send_message,
-        store_channel_welcome,
+        create_category, create_channel, create_group, create_role, create_server, delete_message,
+        download_url, edit_message, list_categories, list_channel_members,
+        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
+        list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
+        list_server_members, list_unread_counters, list_user_devices, login, mark_read,
+        presign_attachment, presign_direct_attachment, search_users,
+        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1910,6 +1994,20 @@ mod tests {
 
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].username, "olga");
+    }
+
+    #[test]
+    fn list_roles_parses_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"role1","server_id":"srv1","name":"Member","permissions":3,"position":0,"is_default":true}]"#,
+        );
+
+        let roles = list_roles(&base, "token", "srv1").unwrap();
+
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles[0].permissions, 3);
+        assert!(roles[0].is_default);
     }
 
     #[test]
