@@ -92,6 +92,7 @@ pub struct VoiceClient {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
     frames: VideoFrames,
+    mic_muted: Arc<AtomicBool>,
 }
 
 impl VoiceClient {
@@ -108,8 +109,10 @@ impl VoiceClient {
         e2ee_key: Option<Vec<u8>>,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let mic_muted = Arc::new(AtomicBool::new(false));
         let frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
         let frames_for_thread = frames.clone();
+        let mic_muted_for_thread = mic_muted.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread_stop = stop.clone();
         let url = url.to_string();
@@ -139,7 +142,9 @@ impl VoiceClient {
                 )
                 .await?;
                 let _ = inner_tx.send(Ok(()));
-                session.pump_until_stopped(&thread_stop).await;
+                session
+                    .pump_until_stopped(&thread_stop, &mic_muted_for_thread)
+                    .await;
                 Ok::<(), String>(())
             });
             if let Err(error) = outcome {
@@ -151,6 +156,7 @@ impl VoiceClient {
                 stop,
                 handle: Some(handle),
                 frames,
+                mic_muted,
             }),
             Ok(Err(error)) => {
                 stop.store(true, Ordering::SeqCst);
@@ -162,6 +168,12 @@ impl VoiceClient {
                 Err("voice connection timed out".to_string())
             }
         }
+    }
+
+    /// Mutes or unmutes the local microphone track in real time; the
+    /// session thread applies it on its next loop iteration.
+    pub fn set_mic_muted(&self, muted: bool) {
+        self.mic_muted.store(muted, Ordering::SeqCst);
     }
 
     /// Snapshot of the latest video frame per participant.
@@ -199,11 +211,37 @@ struct RoomSession {
     _video_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+/// The mute state to apply now, given what was last applied: `None`
+/// means the desired state is already in effect.
+fn mic_mute_to_apply(applied: Option<bool>, desired: bool) -> Option<bool> {
+    if applied == Some(desired) {
+        None
+    } else {
+        Some(desired)
+    }
+}
+
 impl RoomSession {
-    async fn pump_until_stopped(&mut self, stop: &AtomicBool) {
+    async fn pump_until_stopped(&mut self, stop: &AtomicBool, mic_muted: &AtomicBool) {
+        let mut applied_mute: Option<bool> = None;
         loop {
             if stop.load(Ordering::SeqCst) {
                 return;
+            }
+            if let Some(muted) = mic_mute_to_apply(applied_mute, mic_muted.load(Ordering::SeqCst)) {
+                for publication in self.room.local_participant().track_publications().values() {
+                    let is_audio = publication
+                        .track()
+                        .is_some_and(|track| matches!(track, LocalTrack::Audio(_)));
+                    if is_audio {
+                        if muted {
+                            publication.mute();
+                        } else {
+                            publication.unmute();
+                        }
+                    }
+                }
+                applied_mute = Some(muted);
             }
             match tokio::time::timeout(Duration::from_millis(200), self.events.recv()).await {
                 Ok(Some(RoomEvent::TrackSubscribed {
@@ -541,6 +579,19 @@ mod tests {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use sha2::{Digest, Sha256};
 
+    #[test]
+    fn mic_mute_application_rules() {
+        // Never applied yet: always apply the current desire.
+        assert_eq!(mic_mute_to_apply(None, false), Some(false));
+        assert_eq!(mic_mute_to_apply(None, true), Some(true));
+        // Already applied: nothing to do.
+        assert_eq!(mic_mute_to_apply(Some(true), true), None);
+        assert_eq!(mic_mute_to_apply(Some(false), false), None);
+        // Changed: apply the new desire.
+        assert_eq!(mic_mute_to_apply(Some(false), true), Some(true));
+        assert_eq!(mic_mute_to_apply(Some(true), false), Some(false));
+    }
+
     fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
         let mut key_block = [0u8; 64];
         if key.len() > 64 {
@@ -661,6 +712,93 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a running LiveKit server (podman compose up -d livekit)"]
+    async fn microphone_mute_propagates_to_other_participants() {
+        fn remote_audio_muted(room: &Room) -> Option<bool> {
+            for participant in room.remote_participants().values() {
+                for publication in participant.track_publications().values() {
+                    if publication.kind() == TrackKind::Audio {
+                        return Some(publication.is_muted());
+                    }
+                }
+            }
+            None
+        }
+
+        async fn wait_for_mute(
+            room: &Room,
+            events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+            want: bool,
+        ) -> bool {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while tokio::time::Instant::now() < deadline {
+                if remote_audio_muted(room) == Some(want) {
+                    return true;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+            }
+            false
+        }
+
+        let url =
+            std::env::var("TEST_LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let room_name = format!("test-mute-room-{nanos}");
+
+        let mut publisher = connect_room(
+            &url,
+            &mint_dev_token("publisher", &room_name),
+            false,
+            false,
+            false,
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut subscriber = connect_room(
+            &url,
+            &mint_dev_token("subscriber", &room_name),
+            false,
+            false,
+            false,
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mic_muted = Arc::new(AtomicBool::new(false));
+        let pump_muted = mic_muted.clone();
+        let pump_stop = Arc::new(AtomicBool::new(false));
+        let pump_flag = pump_stop.clone();
+        let pump_task = tokio::spawn(async move {
+            publisher.pump_until_stopped(&pump_flag, &pump_muted).await;
+        });
+
+        assert!(
+            wait_for_mute(&subscriber.room, &mut subscriber.events, false).await,
+            "subscriber never saw the publisher audio unmuted"
+        );
+        mic_muted.store(true, Ordering::SeqCst);
+        assert!(
+            wait_for_mute(&subscriber.room, &mut subscriber.events, true).await,
+            "mute did not propagate to the subscriber"
+        );
+        mic_muted.store(false, Ordering::SeqCst);
+        assert!(
+            wait_for_mute(&subscriber.room, &mut subscriber.events, false).await,
+            "unmute did not propagate to the subscriber"
+        );
+
+        pump_stop.store(true, Ordering::SeqCst);
+        let _ = pump_task.await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running LiveKit server (podman compose up -d livekit)"]
     async fn published_video_is_received_and_decoded() {
         let url =
             std::env::var("TEST_LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
@@ -728,7 +866,8 @@ mod tests {
         let pump_stop = Arc::new(AtomicBool::new(false));
         let pump_flag = pump_stop.clone();
         let pump_task = tokio::spawn(async move {
-            subscriber.pump_until_stopped(&pump_flag).await;
+            let not_muted = AtomicBool::new(false);
+            subscriber.pump_until_stopped(&pump_flag, &not_muted).await;
         });
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);

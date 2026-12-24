@@ -1654,12 +1654,13 @@ impl HomeScreen {
                 match crate::voice_client::VoiceClient::join(
                     &joined.livekit_url,
                     &joined.token,
-                    self.voice_mic_on,
+                    true,
                     self.voice_camera_on,
                     self.voice_screen_on,
                     e2ee_key,
                 ) {
                     Ok(client) => {
+                        client.set_mic_muted(!self.voice_mic_on);
                         self.voice_client = Some(client);
                         self.joined_voice_channel_id = Some(channel_id.clone());
                         self.refresh_voice_participants();
@@ -4755,7 +4756,16 @@ impl Render for HomeScreen {
                             .bg(rgba(0xffffff22))
                             .on_click(cx.listener(|screen, _, _, cx| {
                                 screen.voice_mic_on = !screen.voice_mic_on;
-                                screen.status = "Microphone applies on next join".to_string();
+                                if let Some(client) = &screen.voice_client {
+                                    client.set_mic_muted(!screen.voice_mic_on);
+                                    screen.status = if screen.voice_mic_on {
+                                        "Microphone unmuted".to_string()
+                                    } else {
+                                        "Microphone muted".to_string()
+                                    };
+                                } else {
+                                    screen.status = "Microphone applies on next join".to_string();
+                                }
                                 cx.notify();
                             }))
                             .child(if self.voice_mic_on {
