@@ -52,7 +52,31 @@ pub async fn send_message(
     let body = validate_message_body(body)?;
 
     require_channel_member(pool, channel_id, author_id).await?;
+    insert_message_record(scylla, channel_id, author_id, body).await
+}
 
+pub async fn send_message_in_server(
+    pool: &PgPool,
+    scylla: &Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    author_id: Uuid,
+    body: &str,
+) -> Result<MessageRecord, MessageError> {
+    let body = validate_message_body(body)?;
+    let owner_server_id = require_channel_member(pool, channel_id, author_id).await?;
+    if owner_server_id != server_id {
+        return Err(MessageError::ChannelNotFound);
+    }
+    insert_message_record(scylla, channel_id, author_id, body).await
+}
+
+async fn insert_message_record(
+    scylla: &Session,
+    channel_id: Uuid,
+    author_id: Uuid,
+    body: String,
+) -> Result<MessageRecord, MessageError> {
     let created_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| MessageError::Validation {
@@ -164,6 +188,22 @@ pub async fn list_messages(
         });
     }
     Ok(messages)
+}
+
+pub async fn list_messages_in_server(
+    pool: &PgPool,
+    scylla: &Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<MessageRecord>, MessageError> {
+    let owner_server_id = require_channel_member(pool, channel_id, actor_id).await?;
+    if owner_server_id != server_id {
+        return Err(MessageError::ChannelNotFound);
+    }
+    list_messages(pool, scylla, channel_id, actor_id, limit, before_ms).await
 }
 
 #[cfg(test)]

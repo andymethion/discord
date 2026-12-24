@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod messages;
+pub mod messages_api;
 pub mod servers;
 pub mod servers_api;
 
@@ -14,6 +15,7 @@ use sqlx::PgPool;
 pub struct AppState {
     pub pool: PgPool,
     pub config: Config,
+    pub scylla: Option<std::sync::Arc<scylla::client::session::Session>>,
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -59,6 +61,10 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/servers/{id}/invites",
             axum::routing::post(servers_api::create_invite_handler),
+        )
+        .route(
+            "/servers/{server_id}/channels/{channel_id}/messages",
+            axum::routing::post(messages_api::send_message).get(messages_api::list_messages),
         )
         .with_state(state)
 }

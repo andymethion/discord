@@ -59,6 +59,7 @@ async fn register_login_me_refresh_and_logout_over_http() {
     let state = AppState {
         pool,
         config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
     };
 
     let (status, body) = call(
@@ -141,6 +142,7 @@ async fn recovery_vault_round_trips_over_http() {
     let state = AppState {
         pool,
         config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
     };
 
     let (status, body) = call(

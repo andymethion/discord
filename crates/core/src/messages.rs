@@ -1,0 +1,16 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateMessageRequest {
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub author_id: String,
+    pub body: String,
+    pub created_at_ms: i64,
+    pub edited_at_ms: Option<i64>,
+}

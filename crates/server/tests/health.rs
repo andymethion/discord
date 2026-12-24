@@ -13,7 +13,11 @@ async fn health_endpoint_returns_ok_status() {
     let pool = PgPoolOptions::new()
         .connect_lazy(&config.database_url)
         .unwrap();
-    let app = discord_server::app(AppState { pool, config });
+    let app = discord_server::app(AppState {
+        pool,
+        config,
+        scylla: None,
+    });
 
     let response = app
         .oneshot(

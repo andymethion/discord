@@ -1,0 +1,129 @@
+use crate::auth::api::{AuthUser, ErrorBody, ErrorDetail};
+use crate::messages::{
+    list_messages_in_server, send_message_in_server, MessageError, MessageRecord,
+};
+use crate::AppState;
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::IntoResponse,
+    Json,
+};
+use discord_core::messages::{CreateMessageRequest, MessageSummary};
+use serde::Deserialize;
+use uuid::Uuid;
+
+type ApiResult<T> = Result<T, (StatusCode, Json<ErrorBody>)>;
+
+fn error(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> (StatusCode, Json<ErrorBody>) {
+    (
+        status,
+        Json(ErrorBody {
+            error: ErrorDetail {
+                code: code.to_string(),
+                message: message.into(),
+            },
+        }),
+    )
+}
+
+fn map_message_error(message_error: MessageError) -> (StatusCode, Json<ErrorBody>) {
+    match message_error {
+        MessageError::Validation { message, .. } => {
+            error(StatusCode::BAD_REQUEST, "validation_failed", message)
+        }
+        MessageError::ChannelNotFound => {
+            error(StatusCode::NOT_FOUND, "not_found", "channel not found")
+        }
+        MessageError::Forbidden => error(StatusCode::FORBIDDEN, "forbidden", "forbidden"),
+        MessageError::Database(db_error) => {
+            tracing::error!(error = %db_error, "message request failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        }
+        MessageError::Store(store_error) => {
+            tracing::error!(error = %store_error, "message store request failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        }
+    }
+}
+
+fn summary(message: &MessageRecord) -> MessageSummary {
+    MessageSummary {
+        id: message.id.to_string(),
+        channel_id: message.channel_id.to_string(),
+        author_id: message.author_id.to_string(),
+        body: message.body.clone(),
+        created_at_ms: message.created_at_ms,
+        edited_at_ms: None,
+    }
+}
+
+fn require_scylla(state: &AppState) -> ApiResult<&scylla::client::session::Session> {
+    state.scylla.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        )
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryQuery {
+    pub limit: Option<u32>,
+    pub before: Option<i64>,
+}
+
+pub async fn send_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<CreateMessageRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let scylla = require_scylla(&state)?;
+    let message = send_message_in_server(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        &request.body,
+    )
+    .await
+    .map_err(map_message_error)?;
+    Ok((StatusCode::CREATED, Json(summary(&message))))
+}
+
+pub async fn list_messages(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Query(query): Query<HistoryQuery>,
+) -> ApiResult<Json<Vec<MessageSummary>>> {
+    let scylla = require_scylla(&state)?;
+    let limit = crate::messages::normalize_limit(query.limit).map_err(map_message_error)?;
+    let messages = list_messages_in_server(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        limit,
+        query.before,
+    )
+    .await
+    .map_err(map_message_error)?;
+    Ok(Json(messages.iter().map(summary).collect()))
+}
