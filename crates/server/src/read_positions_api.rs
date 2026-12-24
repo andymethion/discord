@@ -244,6 +244,7 @@ pub async fn unread_counters_handler(
             .map(|count| UnreadCountSummary {
                 context_kind: count.context_kind,
                 context_id: count.context_id.to_string(),
+                server_id: count.server_id.map(|id| id.to_string()),
                 unread_count: count.unread_count,
             })
             .collect(),

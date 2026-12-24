@@ -13,6 +13,7 @@ pub struct ReadPositionRecord {
 pub struct UnreadCount {
     pub context_kind: String,
     pub context_id: Uuid,
+    pub server_id: Option<Uuid>,
     pub unread_count: i64,
 }
 
@@ -118,15 +119,15 @@ pub async fn unread_counts(
 
     let mut counts = Vec::new();
 
-    let channels: Vec<(Uuid, String, i64)> = sqlx::query_as(
-        "SELECT c.id, s.encryption_mode, (extract(epoch from m.joined_at) * 1000)::bigint FROM channels c JOIN servers s ON s.id = c.server_id JOIN server_members m ON m.server_id = s.id WHERE m.user_id = $1 ORDER BY c.created_at, c.id",
+    let channels: Vec<(Uuid, String, i64, Uuid)> = sqlx::query_as(
+        "SELECT c.id, s.encryption_mode, (extract(epoch from m.joined_at) * 1000)::bigint, s.id FROM channels c JOIN servers s ON s.id = c.server_id JOIN server_members m ON m.server_id = s.id WHERE m.user_id = $1 ORDER BY c.created_at, c.id",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await
     .map_err(|error| error.to_string())?;
 
-    for (channel_id, mode, joined_at_ms) in channels {
+    for (channel_id, mode, joined_at_ms, server_id) in channels {
         let context = ChannelContext {
             channel_id,
             encrypted: mode == "encrypted",
@@ -155,6 +156,7 @@ pub async fn unread_counts(
         counts.push(UnreadCount {
             context_kind: "channel".to_string(),
             context_id: context.channel_id,
+            server_id: Some(server_id),
             unread_count: count,
         });
     }
@@ -181,6 +183,7 @@ pub async fn unread_counts(
         counts.push(UnreadCount {
             context_kind: "direct".to_string(),
             context_id: conversation_id,
+            server_id: None,
             unread_count: count,
         });
     }
@@ -203,6 +206,7 @@ pub async fn unread_counts(
         counts.push(UnreadCount {
             context_kind: "group".to_string(),
             context_id: group_id,
+            server_id: None,
             unread_count: count,
         });
     }

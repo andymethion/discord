@@ -71,6 +71,7 @@ pub struct HomeScreen {
     attachment_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     attachment_thumbnails: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     unread_counts: std::collections::HashMap<String, i64>,
+    server_unread_counts: std::collections::HashMap<String, i64>,
     reactions_by_message:
         std::collections::HashMap<String, Vec<discord_core::reactions::ReactionSummary>>,
     replying_to_id: Option<String>,
@@ -178,6 +179,7 @@ impl HomeScreen {
             attachment_images: std::collections::HashMap::new(),
             attachment_thumbnails: std::collections::HashMap::new(),
             unread_counts: std::collections::HashMap::new(),
+            server_unread_counts: std::collections::HashMap::new(),
             reactions_by_message: std::collections::HashMap::new(),
             replying_to_id: None,
             replying_to_preview: String::new(),
@@ -841,6 +843,7 @@ impl HomeScreen {
 
     fn refresh_unread_counters(&mut self) {
         if let Ok(counters) = auth_api::list_unread_counters(&self.server_url, &self.access_token) {
+            self.server_unread_counts = server_unread_totals(&counters);
             self.unread_counts = counters
                 .into_iter()
                 .map(|counter| {
@@ -4066,6 +4069,19 @@ fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, Strin
     )))
 }
 
+/// Per-server unread totals from channel counters (for rail badges).
+fn server_unread_totals(
+    counters: &[discord_core::read_positions::UnreadCountSummary],
+) -> std::collections::HashMap<String, i64> {
+    let mut totals: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for counter in counters {
+        if let Some(server_id) = &counter.server_id {
+            *totals.entry(server_id.clone()).or_insert(0) += counter.unread_count;
+        }
+    }
+    totals
+}
+
 /// Owners first, then admins, then members; alphabetical within a role.
 fn sort_members_by_role(members: &mut Vec<MemberSummary>) {
     fn rank(role: &str) -> u8 {
@@ -4296,6 +4312,7 @@ impl Render for HomeScreen {
         for (channel, _category_id) in grouped_channels {
             let channel_id = channel.id.clone();
             let selected = self.selected_channel_id.as_deref() == Some(channel.id.as_str());
+            let channel_unread = self.unread_for("channel", &channel.id);
             channel_list = channel_list.child(
                 div()
                     .id(channel.id.clone())
@@ -4303,6 +4320,11 @@ impl Render for HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
+                    .font_weight(if channel_unread > 0 {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
                     .bg(if selected {
                         rgba(0x5865f2)
                     } else {
@@ -4934,6 +4956,11 @@ impl Render for HomeScreen {
                         rgba(0x00000000)
                     }),
             );
+            if let Some(count) = self.server_unread_counts.get(&server.id) {
+                if *count > 0 {
+                    circle = circle.child(rail_badge(*count as usize));
+                }
+            }
             mode_column = mode_column.child(div().relative().child(circle));
         }
 
@@ -6167,9 +6194,30 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         append_older_page, decode_image, format_time_ms, group_reactions, guess_content_type,
-        is_continuation, newest_scroll_target, oldest_created_ms, sort_members_by_role,
-        token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
+        is_continuation, newest_scroll_target, oldest_created_ms, server_unread_totals,
+        sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
     };
+
+    #[test]
+    fn server_unread_totals_aggregate_channel_counters() {
+        use discord_core::read_positions::UnreadCountSummary;
+        let counter =
+            |kind: &str, id: &str, server: Option<&str>, unread: i64| UnreadCountSummary {
+                context_kind: kind.to_string(),
+                context_id: id.to_string(),
+                server_id: server.map(|s| s.to_string()),
+                unread_count: unread,
+            };
+        let totals = server_unread_totals(&[
+            counter("channel", "c1", Some("s1"), 3),
+            counter("channel", "c2", Some("s1"), 2),
+            counter("channel", "c3", Some("s2"), 7),
+            counter("direct", "d1", None, 5),
+        ]);
+        assert_eq!(totals.get("s1"), Some(&5));
+        assert_eq!(totals.get("s2"), Some(&7));
+        assert!(!totals.contains_key("d1"));
+    }
 
     #[test]
     fn member_sorting_by_role_then_name() {

@@ -18,5 +18,7 @@ pub struct ReadPositionSummary {
 pub struct UnreadCountSummary {
     pub context_kind: String,
     pub context_id: String,
+    #[serde(default)]
+    pub server_id: Option<String>,
     pub unread_count: i64,
 }
