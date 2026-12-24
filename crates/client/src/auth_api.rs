@@ -8,6 +8,10 @@ use discord_core::conversations::{
     CreateDirectConversationRequest, DirectConversationResponse, DirectMessageSummary,
     PendingWelcomeSummary, SendDirectMessageRequest, StoreWelcomeRequest, StoreWelcomeResponse,
 };
+use discord_core::groups::{
+    AddGroupMemberRequest, CreateGroupRequest, GroupSummary, GroupWelcomeSummary,
+    StoreGroupWelcomeRequest,
+};
 use discord_core::messages::{CreateMessageRequest, MessageSummary};
 use discord_core::servers::{
     ChannelSummary, CreateChannelRequest, CreateInviteRequest, CreateServerRequest, InviteSummary,
@@ -525,6 +529,164 @@ pub fn list_commits(
     )
 }
 
+pub fn create_group(
+    base_url: &str,
+    access_token: &str,
+    name: &str,
+    member_ids: &[String],
+) -> Result<GroupSummary, String> {
+    let request = CreateGroupRequest {
+        name: name.to_string(),
+        member_ids: member_ids.to_vec(),
+    };
+    let body = to_json(&request)?;
+    request_json(base_url, "POST", "/groups", Some(&body), Some(access_token))
+}
+
+pub fn list_groups(base_url: &str, access_token: &str) -> Result<Vec<GroupSummary>, String> {
+    request_json(base_url, "GET", "/groups", None, Some(access_token))
+}
+
+pub fn add_group_member(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let request = AddGroupMemberRequest {
+        user_id: user_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    let _: serde_json::Value = request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/members"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    Ok(())
+}
+
+pub fn remove_group_member(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/groups/{group_id}/members/{user_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_group_members(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+) -> Result<Vec<discord_core::servers::MemberSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/groups/{group_id}/members"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn store_group_welcome(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    recipient_user_id: &str,
+    welcome_bytes: &[u8],
+    commit_bytes: &[u8],
+) -> Result<GroupWelcomeSummary, String> {
+    let request = StoreGroupWelcomeRequest {
+        recipient_user_id: recipient_user_id.to_string(),
+        welcome_b64: STANDARD.encode(welcome_bytes),
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/welcomes"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_pending_group_welcomes(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<GroupWelcomeSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/groups/pending-welcomes",
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn mark_group_welcome_consumed(
+    base_url: &str,
+    access_token: &str,
+    welcome_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/groups/welcomes/{welcome_id}/consumed"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn store_group_commit(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    commit_bytes: &[u8],
+) -> Result<discord_core::conversations::CommitSummary, String> {
+    let request = discord_core::conversations::StoreCommitRequest {
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/commits"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_group_commits(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+) -> Result<Vec<discord_core::conversations::CommitSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/groups/{group_id}/commits"),
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -615,8 +777,9 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_channel, create_server, delete_message, edit_message, list_direct_conversations,
-        list_messages, list_user_devices, login, search_users, send_message,
+        create_channel, create_group, create_server, delete_message, edit_message,
+        list_direct_conversations, list_messages, list_user_devices, login, search_users,
+        send_message,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -720,6 +883,19 @@ mod tests {
 
         assert_eq!(edited.body, "edited");
         assert_eq!(edited.edited_at_ms, Some(456));
+    }
+
+    #[test]
+    fn create_group_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"grp1","name":"Weekend crew","created_by":"user1","participant_count":2}"#,
+        );
+
+        let created = create_group(&base, "token", "Weekend crew", &["user2".to_string()]).unwrap();
+
+        assert_eq!(created.id, "grp1");
+        assert_eq!(created.participant_count, 2);
     }
 
     #[test]
