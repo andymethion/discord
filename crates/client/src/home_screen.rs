@@ -22,6 +22,7 @@ pub struct HomeScreen {
     join_code_input: Entity<TextInput>,
     show_new_channel: bool,
     new_channel_name: Entity<TextInput>,
+    composer_input: Entity<TextInput>,
     invite_code: Option<String>,
     status: String,
 }
@@ -43,6 +44,7 @@ impl HomeScreen {
             join_code_input: cx.new(|cx| TextInput::new(cx, "Invite code")),
             show_new_channel: false,
             new_channel_name: cx.new(|cx| TextInput::new(cx, "Channel name")),
+            composer_input: cx.new(|cx| TextInput::new(cx, "Message")),
             invite_code: None,
             status: "Loading servers...".to_string(),
         };
@@ -167,6 +169,35 @@ impl HomeScreen {
                 self.join_code_input.update(cx, |input, _| input.clear());
                 self.show_join = false;
                 self.refresh_servers();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn send_current_message(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let body = self
+            .composer_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::send_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &body,
+        ) {
+            Ok(sent) => {
+                self.messages.insert(0, sent);
+                self.composer_input.update(cx, |input, _| input.clear());
+                self.status = "Message sent".to_string();
             }
             Err(error) => self.status = error,
         }
@@ -531,9 +562,24 @@ impl Render for HomeScreen {
                                 .py_3()
                                 .border_t_1()
                                 .border_color(rgba(0xffffff22))
-                                .text_sm()
-                                .text_color(rgba(0xa6adc8))
-                                .child("Composer is next"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().child(self.composer_input.clone()))
+                                .child(
+                                    div()
+                                        .id("send-message")
+                                        .px_4()
+                                        .py_2()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgba(0x5865f2))
+                                        .on_click(cx.listener(|screen, _, _, cx| {
+                                            screen.send_current_message(cx)
+                                        }))
+                                        .child("Send"),
+                                ),
                         )
                 }
                 None => div()
