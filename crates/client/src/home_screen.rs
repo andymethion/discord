@@ -28,6 +28,7 @@ pub struct HomeScreen {
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
     selected_channel_id: Option<String>,
+    channel_mls_id: Option<String>,
     messages: Vec<MessageSummary>,
     show_new_server: bool,
     encrypted: bool,
@@ -89,6 +90,7 @@ impl HomeScreen {
             selected_server_id: None,
             channels: Vec::new(),
             selected_channel_id: None,
+            channel_mls_id: None,
             messages: Vec::new(),
             show_new_server: false,
             encrypted: true,
@@ -193,10 +195,195 @@ impl HomeScreen {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
-        self.selected_channel_id = Some(channel_id);
+        self.selected_channel_id = Some(channel_id.clone());
+        self.channel_mls_id =
+            crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
+                .get(&channel_id)
+                .cloned();
+        if self.selected_server_encrypted() && self.channel_mls_id.is_none() {
+            self.maybe_join_pending_channel_welcome();
+        }
         self.load_messages();
         self.start_realtime_listener(cx);
         cx.notify();
+    }
+
+    fn selected_server_encrypted(&self) -> bool {
+        self.selected_server_id.as_ref().is_some_and(|server_id| {
+            self.servers
+                .iter()
+                .find(|server| &server.id == server_id)
+                .is_some_and(|server| server.encryption_mode == "encrypted")
+        })
+    }
+
+    fn maybe_join_pending_channel_welcome(&mut self) {
+        let Some(channel_id) = self.selected_channel_id.clone() else {
+            return;
+        };
+        let pending =
+            match auth_api::list_pending_channel_welcomes(&self.server_url, &self.access_token) {
+                Ok(pending) => pending,
+                Err(_) => return,
+            };
+        let Some(welcome) = pending
+            .into_iter()
+            .find(|welcome| welcome.channel_id == channel_id)
+        else {
+            return;
+        };
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    return;
+                }
+            };
+        let welcome_bytes = match STANDARD.decode(&welcome.welcome_b64) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("invalid welcome from server: {error}");
+                return;
+            }
+        };
+        let group_id = match crate::mls_session::join_direct(&provider, &welcome_bytes) {
+            Ok(group_id) => group_id,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        if let Err(error) = auth_api::mark_channel_welcome_consumed(
+            &self.server_url,
+            &self.access_token,
+            &welcome.id,
+        ) {
+            self.status = error;
+            return;
+        }
+
+        let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+        map.insert(channel_id, group_id.clone());
+        let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+        self.channel_mls_id = Some(group_id);
+    }
+
+    fn establish_encrypted_channel(&mut self, server_id: &str, channel_id: &str) -> bool {
+        let members =
+            match auth_api::list_server_members(&self.server_url, &self.access_token, server_id) {
+                Ok(members) => members,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+
+        let mut key_packages: Vec<(String, Vec<u8>)> = Vec::new();
+        for member in members
+            .iter()
+            .filter(|member| member.user_id != self.current_user_id)
+        {
+            let devices = match auth_api::list_user_devices(
+                &self.server_url,
+                &self.access_token,
+                &member.user_id,
+            ) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+            let Some(device) = devices.iter().find(|device| !device.revoked) else {
+                self.status = format!("user {} has no active device", member.username);
+                return false;
+            };
+            let package = match auth_api::fetch_next_key_package(
+                &self.server_url,
+                &self.access_token,
+                &device.id,
+            ) {
+                Ok(response) => match STANDARD.decode(&response.key_package_b64) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.status = format!("invalid key package from server: {error}");
+                        return false;
+                    }
+                },
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+            key_packages.push((member.user_id.clone(), package));
+        }
+
+        let Some(keys) = self.device_keys_or_status() else {
+            return false;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    return false;
+                }
+            };
+        let (credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+        let kp_refs: Vec<&[u8]> = key_packages
+            .iter()
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect();
+        let (group_id, welcome_bytes, commit_bytes) =
+            match crate::mls_session::establish_group(&provider, &credential, &signer, &kp_refs) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+
+        if !welcome_bytes.is_empty() {
+            for (member_id, _) in &key_packages {
+                if let Err(error) = auth_api::store_channel_welcome(
+                    &self.server_url,
+                    &self.access_token,
+                    server_id,
+                    channel_id,
+                    member_id,
+                    &welcome_bytes,
+                    &commit_bytes,
+                ) {
+                    self.status = error;
+                    return false;
+                }
+            }
+            if let Err(error) = auth_api::store_channel_commit(
+                &self.server_url,
+                &self.access_token,
+                server_id,
+                channel_id,
+                &commit_bytes,
+            ) {
+                self.status = error;
+                return false;
+            }
+        }
+
+        let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+        map.insert(channel_id.to_string(), group_id.clone());
+        let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+        self.channel_mls_id = Some(group_id);
+        true
     }
 
     pub fn stop_realtime(&mut self) {
@@ -1630,6 +1817,12 @@ impl HomeScreen {
             Ok(created) => {
                 self.new_channel_name.update(cx, |input, _| input.clear());
                 self.show_new_channel = false;
+                if self.selected_server_encrypted()
+                    && !self.establish_encrypted_channel(&server_id, &created.id)
+                {
+                    cx.notify();
+                    return;
+                }
                 self.load_channels();
                 self.status = format!("Created #{}", created.name);
             }

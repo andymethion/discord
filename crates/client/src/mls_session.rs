@@ -26,7 +26,7 @@ pub fn save_group_map(path: &Path, map: &HashMap<String, String>) -> Result<(), 
     )
     .map_err(|error| error.to_string())
 }
-use openmls::prelude::{*, tls_codec::*};
+use openmls::prelude::{tls_codec::*, *};
 use openmls_basic_credential::SignatureKeyPair;
 
 fn group_id_hex(group: &MlsGroup) -> String {
@@ -273,8 +273,8 @@ pub fn remove_member_from_group(
 mod tests {
     use super::{
         add_device_to_group, add_member_to_group, apply_commit, decrypt_direct, encrypt_direct,
-        establish_direct, join_direct, load_group_map, member_leaf_index, remove_member_from_group,
-        save_group_map,
+        establish_direct, establish_group, join_direct, load_group_map, member_leaf_index,
+        remove_member_from_group, save_group_map,
     };
     use crate::device_keys::generate_device_keys;
     use crate::mls_keys::{credential_and_signer, generate_key_package, MlsProvider};
@@ -317,6 +317,59 @@ mod tests {
 
         let _ = std::fs::remove_file(&alice_path);
         let _ = std::fs::remove_file(&bob_path);
+    }
+
+    #[test]
+    fn establish_group_adds_several_members_who_can_all_decrypt() {
+        let alice_path = temp_db_path("alice-multi");
+        let bob_path = temp_db_path("bob-multi");
+        let charlie_path = temp_db_path("charlie-multi");
+        for path in [&alice_path, &bob_path, &charlie_path] {
+            let _ = std::fs::remove_file(path);
+        }
+
+        let alice_provider = MlsProvider::open(&alice_path).unwrap();
+        let bob_provider = MlsProvider::open(&bob_path).unwrap();
+        let charlie_provider = MlsProvider::open(&charlie_path).unwrap();
+        let alice_keys = generate_device_keys();
+        let bob_keys = generate_device_keys();
+
+        let (bob_kp, _) = generate_key_package(&bob_provider, "user-bob", &bob_keys).unwrap();
+        let (charlie_kp, _, charlie_signer) =
+            crate::mls_keys::generate_key_package_with_fresh_signer(
+                &charlie_provider,
+                "user-charlie",
+            )
+            .unwrap();
+
+        let (alice_credential, alice_signer) =
+            credential_and_signer(&alice_provider, "user-alice", &alice_keys).unwrap();
+        let (group_id, welcome, _commit) = establish_group(
+            &alice_provider,
+            &alice_credential,
+            &alice_signer,
+            &[bob_kp.as_slice(), charlie_kp.as_slice()],
+        )
+        .unwrap();
+
+        assert_eq!(join_direct(&bob_provider, &welcome).unwrap(), group_id);
+        assert_eq!(join_direct(&charlie_provider, &welcome).unwrap(), group_id);
+
+        let encrypted =
+            encrypt_direct(&alice_provider, &group_id, &alice_signer, b"hello channel").unwrap();
+        assert_eq!(
+            decrypt_direct(&bob_provider, &group_id, &encrypted).unwrap(),
+            b"hello channel"
+        );
+        assert_eq!(
+            decrypt_direct(&charlie_provider, &group_id, &encrypted).unwrap(),
+            b"hello channel"
+        );
+        let _ = charlie_signer;
+
+        for path in [&alice_path, &bob_path, &charlie_path] {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]
