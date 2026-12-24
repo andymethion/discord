@@ -151,5 +151,22 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(groups_api::send_group_message)
                 .get(groups_api::list_group_messages),
         )
+        .route(
+            "/servers/{id}/channels/{channel_id}/welcomes",
+            axum::routing::post(servers_api::store_channel_welcome_handler),
+        )
+        .route(
+            "/channel-welcomes/pending",
+            get(servers_api::list_pending_channel_welcomes_handler),
+        )
+        .route(
+            "/channel-welcomes/{id}/consumed",
+            axum::routing::post(servers_api::mark_channel_welcome_consumed_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/commits",
+            axum::routing::post(servers_api::store_channel_commit_handler)
+                .get(servers_api::list_channel_commits_handler),
+        )
         .with_state(state)
 }

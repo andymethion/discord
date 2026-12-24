@@ -1,8 +1,10 @@
 use crate::auth::api::{AuthUser, ErrorBody, ErrorDetail};
 use crate::servers::{
     create_channel, create_invite, create_server, get_server_with_role, join_server_by_invite,
-    list_channels_for_member, list_members_for_member, list_servers_for_user, ChannelRecord,
-    EncryptionMode, ServerError, ServerRecord, ServerWithRole,
+    list_channel_commits, list_channels_for_member, list_members_for_member,
+    list_pending_channel_welcomes, list_servers_for_user, mark_channel_welcome_consumed,
+    store_channel_commit, store_channel_welcome, ChannelRecord, EncryptionMode, ServerError,
+    ServerRecord, ServerWithRole,
 };
 use crate::AppState;
 use axum::{
@@ -11,9 +13,11 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::servers::{
-    ChannelSummary, CreateChannelRequest, CreateInviteRequest, CreateServerRequest, InviteSummary,
-    JoinServerRequest, MemberSummary, ServerSummary,
+    ChannelCommitSummary, ChannelSummary, ChannelWelcomeSummary, CreateChannelRequest,
+    CreateInviteRequest, CreateServerRequest, InviteSummary, JoinServerRequest, MemberSummary,
+    ServerSummary, StoreChannelCommitRequest, StoreChannelWelcomeRequest,
 };
 use uuid::Uuid;
 
@@ -195,5 +199,142 @@ pub async fn create_invite_handler(
             server_id: invite.server_id.to_string(),
             code: invite.code,
         }),
+    ))
+}
+
+fn decode_b64(value: &str, field: &'static str) -> Result<Vec<u8>, (StatusCode, Json<ErrorBody>)> {
+    STANDARD.decode(value).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            format!("invalid {field}"),
+        )
+    })
+}
+
+pub async fn store_channel_welcome_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<StoreChannelWelcomeRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let recipient_user_id = Uuid::parse_str(&request.recipient_user_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "invalid recipient_user_id",
+        )
+    })?;
+    let welcome_bytes = decode_b64(&request.welcome_b64, "welcome_b64")?;
+    let commit_bytes = decode_b64(&request.commit_b64, "commit_b64")?;
+
+    let record = store_channel_welcome(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        recipient_user_id,
+        &welcome_bytes,
+        &commit_bytes,
+    )
+    .await
+    .map_err(map_server_error)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ChannelWelcomeSummary {
+            id: record.id.to_string(),
+            channel_id: record.channel_id.to_string(),
+            sender_user_id: record.sender_user_id.to_string(),
+            welcome_b64: STANDARD.encode(&record.welcome_bytes),
+            commit_b64: STANDARD.encode(&record.commit_bytes),
+        }),
+    ))
+}
+
+pub async fn list_pending_channel_welcomes_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<ChannelWelcomeSummary>>> {
+    let welcomes = list_pending_channel_welcomes(&state.pool, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        welcomes
+            .into_iter()
+            .map(|welcome| ChannelWelcomeSummary {
+                id: welcome.id.to_string(),
+                channel_id: welcome.channel_id.to_string(),
+                sender_user_id: welcome.sender_user_id.to_string(),
+                welcome_b64: STANDARD.encode(&welcome.welcome_bytes),
+                commit_b64: STANDARD.encode(&welcome.commit_bytes),
+            })
+            .collect(),
+    ))
+}
+
+pub async fn mark_channel_welcome_consumed_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(welcome_id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let consumed = mark_channel_welcome_consumed(&state.pool, welcome_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    if !consumed {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "welcome not found",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn store_channel_commit_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<StoreChannelCommitRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let commit_bytes = decode_b64(&request.commit_b64, "commit_b64")?;
+    let record = store_channel_commit(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        &commit_bytes,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ChannelCommitSummary {
+            id: record.id.to_string(),
+            channel_id: record.channel_id.to_string(),
+            sender_user_id: record.sender_user_id.to_string(),
+            commit_b64: STANDARD.encode(&record.commit_bytes),
+        }),
+    ))
+}
+
+pub async fn list_channel_commits_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<ChannelCommitSummary>>> {
+    let commits = list_channel_commits(&state.pool, server_id, channel_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        commits
+            .into_iter()
+            .map(|commit| ChannelCommitSummary {
+                id: commit.id.to_string(),
+                channel_id: commit.channel_id.to_string(),
+                sender_user_id: commit.sender_user_id.to_string(),
+                commit_b64: STANDARD.encode(&commit.commit_bytes),
+            })
+            .collect(),
     ))
 }

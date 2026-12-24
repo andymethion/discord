@@ -391,6 +391,149 @@ pub async fn list_members_for_member(
     Ok(members)
 }
 
+pub async fn require_encrypted_channel_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT c.server_id, s.encryption_mode FROM channels c JOIN servers s ON s.id = c.server_id WHERE c.id = $1",
+    )
+    .bind(channel_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((channel_server_id, encryption_mode)) = row else {
+        return Err(ServerError::ChannelNotFound);
+    };
+    if channel_server_id != server_id {
+        return Err(ServerError::ChannelNotFound);
+    }
+    if encryption_mode != "encrypted" {
+        return Err(ServerError::Validation {
+            field: "encryption_mode",
+            message: "channel belongs to an unencrypted server".to_string(),
+        });
+    }
+
+    get_server_with_role(pool, server_id, actor_id).await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ChannelWelcomeRecord {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub welcome_bytes: Vec<u8>,
+    pub commit_bytes: Vec<u8>,
+}
+
+pub async fn store_channel_welcome(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    sender_user_id: Uuid,
+    recipient_user_id: Uuid,
+    welcome_bytes: &[u8],
+    commit_bytes: &[u8],
+) -> Result<ChannelWelcomeRecord, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, sender_user_id).await?;
+    get_server_with_role(pool, server_id, recipient_user_id).await?;
+
+    let record = sqlx::query_as::<_, ChannelWelcomeRecord>(
+        "INSERT INTO channel_welcomes (channel_id, sender_user_id, recipient_user_id, welcome_bytes, commit_bytes) VALUES ($1, $2, $3, $4, $5) RETURNING id, channel_id, sender_user_id, welcome_bytes, commit_bytes",
+    )
+    .bind(channel_id)
+    .bind(sender_user_id)
+    .bind(recipient_user_id)
+    .bind(welcome_bytes)
+    .bind(commit_bytes)
+    .fetch_one(pool)
+    .await?;
+    Ok(record)
+}
+
+pub async fn list_pending_channel_welcomes(
+    pool: &PgPool,
+    recipient_user_id: Uuid,
+) -> Result<Vec<ChannelWelcomeRecord>, ServerError> {
+    let rows = sqlx::query_as::<_, ChannelWelcomeRecord>(
+        "SELECT id, channel_id, sender_user_id, welcome_bytes, commit_bytes FROM channel_welcomes WHERE recipient_user_id = $1 AND consumed_at IS NULL ORDER BY created_at",
+    )
+    .bind(recipient_user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn mark_channel_welcome_consumed(
+    pool: &PgPool,
+    welcome_id: Uuid,
+    recipient_user_id: Uuid,
+) -> Result<bool, ServerError> {
+    let result = sqlx::query(
+        "UPDATE channel_welcomes SET consumed_at = now() WHERE id = $1 AND recipient_user_id = $2 AND consumed_at IS NULL",
+    )
+    .bind(welcome_id)
+    .bind(recipient_user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ChannelCommitRecord {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub commit_bytes: Vec<u8>,
+}
+
+pub async fn store_channel_commit(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    sender_user_id: Uuid,
+    commit_bytes: &[u8],
+) -> Result<ChannelCommitRecord, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, sender_user_id).await?;
+    if commit_bytes.is_empty() {
+        return Err(ServerError::Validation {
+            field: "commit_b64",
+            message: "must not be empty".to_string(),
+        });
+    }
+
+    let record = sqlx::query_as::<_, ChannelCommitRecord>(
+        "INSERT INTO channel_commits (channel_id, sender_user_id, commit_bytes) VALUES ($1, $2, $3) RETURNING id, channel_id, sender_user_id, commit_bytes",
+    )
+    .bind(channel_id)
+    .bind(sender_user_id)
+    .bind(commit_bytes)
+    .fetch_one(pool)
+    .await?;
+    Ok(record)
+}
+
+pub async fn list_channel_commits(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+) -> Result<Vec<ChannelCommitRecord>, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
+
+    let rows = sqlx::query_as::<_, ChannelCommitRecord>(
+        "SELECT id, channel_id, sender_user_id, commit_bytes FROM channel_commits WHERE channel_id = $1 ORDER BY created_at, id",
+    )
+    .bind(channel_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

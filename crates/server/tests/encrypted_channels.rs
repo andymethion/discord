@@ -1,0 +1,197 @@
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use discord_server::auth::users::{register_user, NewUser};
+use discord_server::config::Config;
+use discord_server::db::{connect_pool, run_migrations};
+use discord_server::servers::{create_channel, create_server, EncryptionMode};
+use discord_server::AppState;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use tower::ServiceExt;
+
+async fn call(
+    state: AppState,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header("Authorization", format!("Bearer {token}"));
+    }
+    let response = discord_server::app(state)
+        .oneshot(
+            builder
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, value)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn encrypted_channel_welcome_delivery_and_unencrypted_rejection() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool: pool.clone(),
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+    };
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "olga@example.com".to_string(),
+            username: "olga".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let member = register_user(
+        &pool,
+        NewUser {
+            email: "pavel@example.com".to_string(),
+            username: "pavel".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/login",
+        None,
+        json!({"email":"olga@example.com","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let owner_token = body["access_token"].as_str().unwrap().to_string();
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/login",
+        None,
+        json!({"email":"pavel@example.com","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let member_token = body["access_token"].as_str().unwrap().to_string();
+
+    let encrypted_server = create_server(
+        &pool,
+        owner.id,
+        "Encrypted community",
+        EncryptionMode::Encrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(encrypted_server.id)
+        .bind(member.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let channel = create_channel(&pool, encrypted_server.id, owner.id, "general")
+        .await
+        .unwrap();
+
+    let welcomes_uri = format!(
+        "/servers/{}/channels/{}/welcomes",
+        encrypted_server.id, channel.id
+    );
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &welcomes_uri,
+        Some(&owner_token),
+        json!({"recipient_user_id": member.id, "welcome_b64":"d2VsY29tZQ==", "commit_b64":"Y29tbWl0"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let welcome_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/channel-welcomes/pending",
+        Some(&member_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pending = body.as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["welcome_b64"], "d2VsY29tZQ==");
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/channel-welcomes/{welcome_id}/consumed"),
+        Some(&member_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // The same flow is rejected for a channel of an unencrypted server.
+    let plain_server = create_server(
+        &pool,
+        owner.id,
+        "Plain community",
+        EncryptionMode::Unencrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(plain_server.id)
+        .bind(member.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let plain_channel = create_channel(&pool, plain_server.id, owner.id, "general")
+        .await
+        .unwrap();
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!(
+            "/servers/{}/channels/{}/welcomes",
+            plain_server.id, plain_channel.id
+        ),
+        Some(&owner_token),
+        json!({"recipient_user_id": member.id, "welcome_b64":"d2VsY29tZQ==", "commit_b64":"Y29tbWl0"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

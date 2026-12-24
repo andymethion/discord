@@ -51,6 +51,35 @@ pub struct InviteSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoreChannelWelcomeRequest {
+    pub recipient_user_id: String,
+    pub welcome_b64: String,
+    pub commit_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelWelcomeSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub sender_user_id: String,
+    pub welcome_b64: String,
+    pub commit_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoreChannelCommitRequest {
+    pub commit_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelCommitSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub sender_user_id: String,
+    pub commit_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberSummary {
     pub user_id: String,
     pub username: String,
