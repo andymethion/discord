@@ -5,6 +5,7 @@ pub mod client_notifications;
 pub mod crypto_vault;
 pub mod device_keys;
 pub mod home_screen;
+pub mod local_search;
 pub mod mls_keys;
 pub mod mls_proto;
 pub mod mls_session;
