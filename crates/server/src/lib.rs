@@ -10,6 +10,7 @@ pub mod groups_api;
 pub mod messages;
 pub mod messages_api;
 pub mod read_positions;
+pub mod read_positions_api;
 pub mod realtime;
 pub mod servers;
 pub mod servers_api;
@@ -208,6 +209,15 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/files/{file_id}/download-url",
             axum::routing::get(attachments_api::download_url),
+        )
+        .route(
+            "/read-positions",
+            axum::routing::post(read_positions_api::mark_read_handler)
+                .get(read_positions_api::list_read_positions_handler),
+        )
+        .route(
+            "/unread-counters",
+            axum::routing::get(read_positions_api::unread_counters_handler),
         )
         .with_state(state)
 }

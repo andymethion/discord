@@ -8,7 +8,10 @@ async fn read_positions_track_and_never_regress() {
     let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
     let pool = connect_pool(&database_url).await.unwrap();
     run_migrations(&pool).await.unwrap();
-    sqlx::query("DELETE FROM users").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (email, username, display_name, password_hash) VALUES ($1, $2, $3, $4) RETURNING id",

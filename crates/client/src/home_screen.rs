@@ -34,6 +34,7 @@ pub struct HomeScreen {
     messages: Vec<MessageSummary>,
     attachment_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     attachment_thumbnails: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
+    unread_counts: std::collections::HashMap<String, i64>,
     show_new_server: bool,
     encrypted: bool,
     name_input: Entity<TextInput>,
@@ -100,6 +101,7 @@ impl HomeScreen {
             messages: Vec::new(),
             attachment_images: std::collections::HashMap::new(),
             attachment_thumbnails: std::collections::HashMap::new(),
+            unread_counts: std::collections::HashMap::new(),
             show_new_server: false,
             encrypted: true,
             name_input: cx.new(|cx| TextInput::new(cx, "Server name")),
@@ -151,6 +153,7 @@ impl HomeScreen {
     }
 
     fn refresh_servers(&mut self) {
+        self.refresh_unread_counters();
         match auth_api::list_servers(&self.server_url, &self.access_token) {
             Ok(servers) => {
                 self.servers = servers;
@@ -516,11 +519,51 @@ impl HomeScreen {
         true
     }
 
+    fn unread_key(context_kind: &str, context_id: &str) -> String {
+        format!("{context_kind}:{context_id}")
+    }
+
+    fn unread_for(&self, context_kind: &str, context_id: &str) -> i64 {
+        self.unread_counts
+            .get(&Self::unread_key(context_kind, context_id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn refresh_unread_counters(&mut self) {
+        if let Ok(counters) = auth_api::list_unread_counters(&self.server_url, &self.access_token) {
+            self.unread_counts = counters
+                .into_iter()
+                .map(|counter| {
+                    (
+                        Self::unread_key(&counter.context_kind, &counter.context_id),
+                        counter.unread_count,
+                    )
+                })
+                .collect();
+        }
+    }
+
+    fn mark_context_read(&mut self, context_kind: &str, context_id: &str, last_read_at_ms: i64) {
+        if last_read_at_ms > 0 {
+            let _ = auth_api::mark_read(
+                &self.server_url,
+                &self.access_token,
+                context_kind,
+                context_id,
+                last_read_at_ms,
+            );
+        }
+        self.refresh_unread_counters();
+    }
+
     fn apply_realtime_event(&mut self, event: discord_core::realtime::RealtimeEvent) {
         match event.event_type.as_str() {
             "direct_message.created" => {
                 if self.selected_conversation_id.as_deref() == Some(event.channel_id.as_str()) {
                     self.load_direct_messages();
+                } else {
+                    self.refresh_unread_counters();
                 }
                 return;
             }
@@ -529,6 +572,8 @@ impl HomeScreen {
                     && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
                 {
                     self.load_encrypted_channel_messages();
+                } else {
+                    self.refresh_unread_counters();
                 }
                 return;
             }
@@ -537,6 +582,8 @@ impl HomeScreen {
                     && self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
                 {
                     self.load_group_messages();
+                } else {
+                    self.refresh_unread_counters();
                 }
                 return;
             }
@@ -555,6 +602,9 @@ impl HomeScreen {
             _ => {}
         }
         if self.selected_channel_id.as_deref() != Some(event.channel_id.as_str()) {
+            if event.event_type == "message.created" {
+                self.refresh_unread_counters();
+            }
             return;
         }
         match event.event_type.as_str() {
@@ -646,6 +696,14 @@ impl HomeScreen {
                 self.status = format!("{} message(s)", messages.len());
                 self.messages = messages;
                 self.load_attachment_images();
+                let latest = self
+                    .messages
+                    .iter()
+                    .map(|message| message.created_at_ms)
+                    .max()
+                    .unwrap_or(0);
+                let channel_id = channel_id.clone();
+                self.mark_context_read("channel", &channel_id, latest);
             }
             Err(error) => {
                 self.messages.clear();
@@ -716,7 +774,13 @@ impl HomeScreen {
             }
         }
         self.status = format!("{} encrypted message(s)", summaries.len());
+        let latest_encrypted = summaries
+            .iter()
+            .map(|message| message.created_at_ms)
+            .max()
+            .unwrap_or(0);
         self.encrypted_messages = summaries;
+        self.mark_context_read("channel", &channel_id, latest_encrypted);
         self.encrypted_plaintext = plaintext;
     }
 
@@ -1223,7 +1287,13 @@ impl HomeScreen {
             }
         }
         self.status = format!("{} encrypted message(s)", summaries.len());
+        let latest_direct = summaries
+            .iter()
+            .map(|message| message.created_at_ms)
+            .max()
+            .unwrap_or(0);
         self.direct_messages = summaries;
+        self.mark_context_read("direct", &conversation_id, latest_direct);
         self.direct_plaintext = plaintext;
     }
 
@@ -1662,7 +1732,13 @@ impl HomeScreen {
             }
         }
         self.status = format!("{} encrypted group message(s)", summaries.len());
+        let latest_group = summaries
+            .iter()
+            .map(|message| message.created_at_ms)
+            .max()
+            .unwrap_or(0);
         self.group_messages = summaries;
+        self.mark_context_read("group", &group_id, latest_group);
         self.group_plaintext = plaintext;
     }
 
@@ -2341,7 +2417,14 @@ impl Render for HomeScreen {
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_channel(channel_id.clone(), cx)
                     }))
-                    .child(format!("# {}", channel.name)),
+                    .child({
+                        let unread = self.unread_for("channel", &channel.id);
+                        if unread > 0 {
+                            format!("# {} ({})", channel.name, unread)
+                        } else {
+                            format!("# {}", channel.name)
+                        }
+                    }),
             );
         }
 

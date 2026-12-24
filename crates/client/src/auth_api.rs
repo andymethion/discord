@@ -1190,6 +1190,41 @@ fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub fn mark_read(
+    base_url: &str,
+    access_token: &str,
+    context_kind: &str,
+    context_id: &str,
+    last_read_at_ms: i64,
+) -> Result<discord_core::read_positions::ReadPositionSummary, String> {
+    let request = discord_core::read_positions::MarkReadRequest {
+        context_kind: context_kind.to_string(),
+        context_id: context_id.to_string(),
+        last_read_at_ms,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/read-positions",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_unread_counters(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<discord_core::read_positions::UnreadCountSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/unread-counters",
+        None,
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -1283,8 +1318,9 @@ mod tests {
         complete_attachment, create_channel, create_group, create_server, delete_message,
         download_url, edit_message, list_direct_conversations, list_encrypted_channel_messages,
         list_group_messages, list_messages, list_pending_channel_welcomes, list_server_members,
-        list_user_devices, login, presign_attachment, presign_direct_attachment, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
+        list_unread_counters, list_user_devices, login, mark_read, presign_attachment,
+        presign_direct_attachment, search_users, send_encrypted_channel_message,
+        send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1585,6 +1621,32 @@ mod tests {
 
         assert_eq!(presigned.file_id, "file1");
         assert_eq!(presigned.object_key, "uploads/file1/secret.bin");
+    }
+
+    #[test]
+    fn unread_counters_parse_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"context_kind":"channel","context_id":"chan1","unread_count":3},{"context_kind":"direct","context_id":"conv1","unread_count":0}]"#,
+        );
+
+        let counters = list_unread_counters(&base, "token").unwrap();
+
+        assert_eq!(counters.len(), 2);
+        assert_eq!(counters[0].unread_count, 3);
+        assert_eq!(counters[1].context_kind, "direct");
+    }
+
+    #[test]
+    fn mark_read_parses_the_position() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"context_kind":"channel","context_id":"chan1","last_read_at_ms":123}"#,
+        );
+
+        let position = mark_read(&base, "token", "channel", "chan1", 123).unwrap();
+
+        assert_eq!(position.last_read_at_ms, 123);
     }
 
     #[test]
