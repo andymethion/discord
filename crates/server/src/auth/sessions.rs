@@ -54,6 +54,14 @@ pub async fn sign_in(
     create_session(pool, config, user.id).await
 }
 
+pub async fn start_session(
+    pool: &PgPool,
+    config: &Config,
+    user_id: Uuid,
+) -> Result<TokenPair, AuthError> {
+    create_session(pool, config, user_id).await
+}
+
 pub async fn refresh(
     pool: &PgPool,
     config: &Config,

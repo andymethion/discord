@@ -2,11 +2,18 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
+use discord_server::{config::Config, AppState};
+use sqlx::postgres::PgPoolOptions;
+use std::collections::HashMap;
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn health_endpoint_returns_ok_status() {
-    let app = discord_server::app();
+    let config = Config::from_vars(HashMap::new()).unwrap();
+    let pool = PgPoolOptions::new()
+        .connect_lazy(&config.database_url)
+        .unwrap();
+    let app = discord_server::app(AppState { pool, config });
 
     let response = app
         .oneshot(

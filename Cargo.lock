@@ -1256,6 +1256,7 @@ dependencies = [
  "jsonwebtoken",
  "rand 0.10.5",
  "serde",
+ "serde_json",
  "sha2",
  "sqlx",
  "thiserror 2.0.24",

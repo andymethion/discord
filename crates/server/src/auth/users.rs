@@ -63,6 +63,33 @@ pub async fn register_user(pool: &PgPool, new_user: NewUser) -> Result<UserRecor
     Ok(record)
 }
 
+pub async fn find_user_summary(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Option<discord_core::auth::UserSummary>, AuthError> {
+    #[derive(sqlx::FromRow)]
+    struct UserRow {
+        id: Uuid,
+        email: String,
+        username: String,
+        display_name: String,
+    }
+
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, username, display_name FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|row| discord_core::auth::UserSummary {
+        id: row.id.to_string(),
+        email: row.email,
+        username: row.username,
+        display_name: row.display_name,
+    }))
+}
+
 fn map_insert_error(error: sqlx::Error) -> AuthError {
     if let Some(database_error) = error.as_database_error() {
         if database_error.code().as_deref() == Some("23505") {
