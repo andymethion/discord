@@ -14,6 +14,7 @@ pub mod reactions_api;
 pub mod read_positions;
 pub mod read_positions_api;
 pub mod realtime;
+pub mod search_index;
 pub mod servers;
 pub mod servers_api;
 
