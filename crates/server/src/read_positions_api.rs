@@ -31,7 +31,7 @@ fn internal(message: &str) -> (StatusCode, Json<ErrorBody>) {
     )
 }
 
-async fn require_context_access(
+pub(crate) async fn require_context_access(
     state: &AppState,
     user_id: Uuid,
     context_kind: &str,

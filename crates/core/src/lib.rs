@@ -5,6 +5,7 @@ pub mod conversations;
 pub mod groups;
 pub mod health;
 pub mod messages;
+pub mod reactions;
 pub mod read_positions;
 pub mod realtime;
 pub mod servers;

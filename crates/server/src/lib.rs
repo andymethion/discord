@@ -9,6 +9,8 @@ pub mod groups;
 pub mod groups_api;
 pub mod messages;
 pub mod messages_api;
+pub mod reactions;
+pub mod reactions_api;
 pub mod read_positions;
 pub mod read_positions_api;
 pub mod realtime;
@@ -218,6 +220,12 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/unread-counters",
             axum::routing::get(read_positions_api::unread_counters_handler),
+        )
+        .route(
+            "/reactions",
+            axum::routing::post(reactions_api::add_reaction_handler)
+                .delete(reactions_api::remove_reaction_handler)
+                .get(reactions_api::list_reactions_handler),
         )
         .with_state(state)
 }
