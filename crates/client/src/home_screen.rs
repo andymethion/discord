@@ -37,6 +37,8 @@ pub struct HomeScreen {
     unread_counts: std::collections::HashMap<String, i64>,
     reactions_by_message:
         std::collections::HashMap<String, Vec<discord_core::reactions::ReactionSummary>>,
+    replying_to_id: Option<String>,
+    replying_to_preview: String,
     show_new_server: bool,
     encrypted: bool,
     name_input: Entity<TextInput>,
@@ -105,6 +107,8 @@ impl HomeScreen {
             attachment_thumbnails: std::collections::HashMap::new(),
             unread_counts: std::collections::HashMap::new(),
             reactions_by_message: std::collections::HashMap::new(),
+            replying_to_id: None,
+            replying_to_preview: String::new(),
             show_new_server: false,
             encrypted: true,
             name_input: cx.new(|cx| TextInput::new(cx, "Server name")),
@@ -209,6 +213,8 @@ impl HomeScreen {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        self.replying_to_id = None;
+        self.replying_to_preview.clear();
         self.selected_channel_id = Some(channel_id.clone());
         self.channel_mls_id =
             crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
@@ -683,6 +689,45 @@ impl HomeScreen {
         }
     }
 
+    fn quoted_text(&self, context_kind: &str, target_id: &str) -> Option<String> {
+        match context_kind {
+            "direct" => self.direct_plaintext.get(target_id).cloned(),
+            "group" => self.group_plaintext.get(target_id).cloned(),
+            _ => self
+                .messages
+                .iter()
+                .find(|message| message.id == target_id)
+                .map(|message| message.body.clone())
+                .or_else(|| self.encrypted_plaintext.get(target_id).cloned()),
+        }
+    }
+
+    fn quote_element(&self, context_kind: &str, reply_to_id: Option<&str>) -> gpui::Div {
+        let Some(target_id) = reply_to_id else {
+            return div();
+        };
+        let Some(text) = self.quoted_text(context_kind, target_id) else {
+            return div()
+                .text_sm()
+                .text_color(rgba(0xa6adc8))
+                .child("[quoted message unavailable]");
+        };
+        let preview: String = if text.chars().count() > 80 {
+            let mut truncated: String = text.chars().take(80).collect();
+            truncated.push('…');
+            truncated
+        } else {
+            text
+        };
+        div()
+            .border_l_2()
+            .border_color(rgba(0x5865f2))
+            .px_2()
+            .text_sm()
+            .text_color(rgba(0xa6adc8))
+            .child(format!("↩ {preview}"))
+    }
+
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
         self.reactions_by_message.clear();
         if let Ok(reactions) = auth_api::list_reactions(
@@ -749,6 +794,7 @@ impl HomeScreen {
         context_kind: &str,
         context_id: &str,
         message_id: &str,
+        preview: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let mut row = div().flex().flex_row().gap_1();
@@ -800,6 +846,24 @@ impl HomeScreen {
                     )
                 }))
                 .child("👍＋"),
+        );
+        let reply_preview = preview.to_string();
+        let reply_message = message_id.to_string();
+        row = row.child(
+            div()
+                .id(format!("reply-{message_id}"))
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(rgba(0xa6adc8))
+                .on_click(cx.listener(move |screen, _, _, cx| {
+                    screen.replying_to_id = Some(reply_message.clone());
+                    screen.replying_to_preview = reply_preview.clone();
+                    screen.status = format!("Replying to: {}", reply_preview);
+                    cx.notify();
+                }))
+                .child("Reply"),
         );
         row
     }
@@ -983,14 +1047,18 @@ impl HomeScreen {
                 return;
             }
         };
-        match auth_api::send_encrypted_channel_message(
+        match auth_api::send_encrypted_channel_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &server_id,
             &channel_id,
             &ciphertext,
+            &[],
+            self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
+                self.replying_to_id = None;
+                self.replying_to_preview.clear();
                 self.encrypted_plaintext.insert(sent.id.clone(), body);
                 self.encrypted_messages.insert(0, sent);
                 self.composer_input.update(cx, |input, _| input.clear());
@@ -1056,14 +1124,18 @@ impl HomeScreen {
         let body = self
             .composer_input
             .read_with(cx, |input, _| input.content().to_string());
-        match auth_api::send_message(
+        match auth_api::send_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &server_id,
             &channel_id,
             &body,
+            &[],
+            self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
+                self.replying_to_id = None;
+                self.replying_to_preview.clear();
                 self.messages.insert(0, sent);
                 self.composer_input.update(cx, |input, _| input.clear());
                 self.status = "Message sent".to_string();
@@ -1380,6 +1452,8 @@ impl HomeScreen {
     }
 
     fn select_conversation(&mut self, item: DirectConversationListItem, cx: &mut Context<Self>) {
+        self.replying_to_id = None;
+        self.replying_to_preview.clear();
         self.selected_conversation_id = Some(item.conversation_id.clone());
         self.direct_group_id =
             crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
@@ -1505,13 +1579,17 @@ impl HomeScreen {
                 return;
             }
         };
-        match auth_api::send_direct_message(
+        match auth_api::send_direct_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &conversation_id,
             &ciphertext,
+            &[],
+            self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
+                self.replying_to_id = None;
+                self.replying_to_preview.clear();
                 self.direct_plaintext.insert(sent.id.clone(), body);
                 self.direct_messages.insert(0, sent);
                 self.dm_composer.update(cx, |input, _| input.clear());
@@ -1820,6 +1898,8 @@ impl HomeScreen {
     }
 
     fn select_group(&mut self, summary: GroupSummary, cx: &mut Context<Self>) {
+        self.replying_to_id = None;
+        self.replying_to_preview.clear();
         self.selected_group_id = Some(summary.id.clone());
         self.group_mls_id =
             crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
@@ -1941,13 +2021,17 @@ impl HomeScreen {
                 return;
             }
         };
-        match auth_api::send_group_message(
+        match auth_api::send_group_message_with_attachments(
             &self.server_url,
             &self.access_token,
             &group_id,
             &ciphertext,
+            &[],
+            self.replying_to_id.as_deref(),
         ) {
             Ok(sent) => {
+                self.replying_to_id = None;
+                self.replying_to_preview.clear();
                 self.group_plaintext.insert(sent.id.clone(), body);
                 self.group_messages.insert(0, sent);
                 self.group_composer.update(cx, |input, _| input.clear());
@@ -3080,10 +3164,13 @@ impl Render for HomeScreen {
                                         .get(&message.id)
                                         .cloned()
                                         .unwrap_or_else(|| "[encrypted message]".to_string());
+                                    let quote = screen
+                                        .quote_element("group", message.reply_to_id.as_deref());
                                     let chips = screen.reaction_row(
                                         "group",
                                         &message.conversation_id.clone(),
                                         &message.id.clone(),
+                                        &body.clone(),
                                         cx,
                                     );
                                     items.push(
@@ -3102,6 +3189,7 @@ impl Render for HomeScreen {
                                                     ),
                                                 ),
                                             )
+                                            .child(quote)
                                             .child(div().child(body))
                                             .child(chips),
                                     );
@@ -3208,10 +3296,13 @@ impl Render for HomeScreen {
                                         .get(&message.id)
                                         .cloned()
                                         .unwrap_or_else(|| "[encrypted message]".to_string());
+                                    let quote = screen
+                                        .quote_element("direct", message.reply_to_id.as_deref());
                                     let chips = screen.reaction_row(
                                         "direct",
                                         &message.conversation_id.clone(),
                                         &message.id.clone(),
+                                        &body.clone(),
                                         cx,
                                     );
                                     items.push(
@@ -3230,6 +3321,7 @@ impl Render for HomeScreen {
                                                     ),
                                                 ),
                                             )
+                                            .child(quote)
                                             .child(div().child(body))
                                             .child(chips),
                                     );
@@ -3363,10 +3455,12 @@ impl Render for HomeScreen {
                                                         .unwrap_or_else(|| {
                                                             "[encrypted message]".to_string()
                                                         });
+                                                                                                        let quote = screen.quote_element("channel", message.reply_to_id.as_deref());
                                                                                                         let chips = screen.reaction_row(
                                                         "channel",
                                                         &screen.selected_channel_id.clone().unwrap_or_default(),
                                                         &message.id.clone(),
+                                                        &body.clone(),
                                                         cx,
                                                     );
                                                     items.push(
@@ -3388,6 +3482,7 @@ impl Render for HomeScreen {
                                                                         )
                                                                     )),
                                                             )
+                                                            .child(quote)
                                                             .child(div().child(body))
                                             .child(chips),
                                                     );
@@ -3440,6 +3535,13 @@ impl Render for HomeScreen {
                                                     )
                                                     .child(div().child(message.body.clone()));
 
+                                                item = item.child(
+                                                    screen.quote_element(
+                                                        "channel",
+                                                        message.reply_to_id.as_deref(),
+                                                    ),
+                                                );
+
                                                 for file_id in &message.attachment_ids {
                                                     match screen
                                                         .attachment_thumbnails
@@ -3475,6 +3577,7 @@ impl Render for HomeScreen {
                                                         .clone()
                                                         .unwrap_or_default(),
                                                     &message.id.clone(),
+                                                    &message.body.clone(),
                                                     cx,
                                                 ));
 

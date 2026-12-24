@@ -290,6 +290,7 @@ fn group_message_summary(
             .iter()
             .map(|id| id.to_string())
             .collect(),
+        reply_to_id: record.reply_to_id.map(|id| id.to_string()),
     }
 }
 
@@ -309,6 +310,8 @@ pub async fn send_group_message(
     let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
     let attachment_ids = crate::files::parse_attachment_ids(&request.attachment_ids)
         .map_err(|message| error(StatusCode::BAD_REQUEST, "validation_failed", message))?;
+    let reply_to_id = crate::files::parse_optional_uuid(&request.reply_to_id, "reply_to_id")
+        .map_err(|message| error(StatusCode::BAD_REQUEST, "validation_failed", message))?;
     let record = crate::groups::send_group_message(
         &state.pool,
         scylla,
@@ -316,6 +319,7 @@ pub async fn send_group_message(
         user.user_id,
         &ciphertext,
         &attachment_ids,
+        reply_to_id,
     )
     .await
     .map_err(map_group_error)?;

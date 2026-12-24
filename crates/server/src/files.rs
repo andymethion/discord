@@ -122,3 +122,12 @@ pub fn parse_attachment_ids(raw_ids: &[String]) -> Result<Vec<Uuid>, String> {
     }
     Ok(parsed)
 }
+
+pub fn parse_optional_uuid(raw: &Option<String>, field: &str) -> Result<Option<Uuid>, String> {
+    match raw {
+        None => Ok(None),
+        Some(value) => Uuid::parse_str(value)
+            .map(Some)
+            .map_err(|_| format!("{field} must be a UUID")),
+    }
+}

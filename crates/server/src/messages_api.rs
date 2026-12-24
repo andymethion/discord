@@ -76,6 +76,7 @@ fn summary(message: &MessageRecord) -> MessageSummary {
             .iter()
             .map(|id| id.to_string())
             .collect(),
+        reply_to_id: message.reply_to_id.map(|id| id.to_string()),
     }
 }
 
@@ -166,6 +167,8 @@ pub async fn send_message(
             }
         }
     }
+    let reply_to_id = crate::files::parse_optional_uuid(&request.reply_to_id, "reply_to_id")
+        .map_err(|message| error(StatusCode::BAD_REQUEST, "validation_failed", message))?;
     let message = send_message_in_server(
         &state.pool,
         scylla,
@@ -174,6 +177,7 @@ pub async fn send_message(
         user.user_id,
         &request.body,
         &attachment_ids,
+        reply_to_id,
     )
     .await
     .map_err(map_message_error)?;

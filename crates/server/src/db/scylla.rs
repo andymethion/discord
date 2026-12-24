@@ -20,11 +20,23 @@ async fn add_attachment_ids_column(
     session: &Session,
     table: &str,
 ) -> Result<(), scylla::errors::ExecutionError> {
+    add_column_if_missing(session, table, "attachment_ids list<uuid>").await
+}
+
+async fn add_reply_to_column(
+    session: &Session,
+    table: &str,
+) -> Result<(), scylla::errors::ExecutionError> {
+    add_column_if_missing(session, table, "reply_to_id uuid").await
+}
+
+async fn add_column_if_missing(
+    session: &Session,
+    table: &str,
+    column_definition: &str,
+) -> Result<(), scylla::errors::ExecutionError> {
     match session
-        .query_unpaged(
-            format!("ALTER TABLE {table} ADD attachment_ids list<uuid>"),
-            (),
-        )
+        .query_unpaged(format!("ALTER TABLE {table} ADD {column_definition}"), ())
         .await
     {
         Ok(_) => Ok(()),
@@ -68,5 +80,8 @@ pub async fn run_scylla_schema(session: &Session) -> Result<(), scylla::errors::
         .await?;
     add_attachment_ids_column(session, "discord.direct_messages").await?;
     add_attachment_ids_column(session, "discord.group_messages").await?;
+    add_reply_to_column(session, "discord.messages").await?;
+    add_reply_to_column(session, "discord.direct_messages").await?;
+    add_reply_to_column(session, "discord.group_messages").await?;
     Ok(())
 }

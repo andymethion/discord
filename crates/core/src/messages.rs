@@ -5,6 +5,8 @@ pub struct CreateMessageRequest {
     pub body: String,
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17,4 +19,6 @@ pub struct MessageSummary {
     pub edited_at_ms: Option<i64>,
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
 }

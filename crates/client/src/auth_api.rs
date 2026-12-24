@@ -235,7 +235,15 @@ pub fn send_message(
     channel_id: &str,
     body: &str,
 ) -> Result<MessageSummary, String> {
-    send_message_with_attachments(base_url, access_token, server_id, channel_id, body, &[])
+    send_message_with_attachments(
+        base_url,
+        access_token,
+        server_id,
+        channel_id,
+        body,
+        &[],
+        None,
+    )
 }
 
 pub fn send_message_with_attachments(
@@ -245,10 +253,12 @@ pub fn send_message_with_attachments(
     channel_id: &str,
     body: &str,
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<MessageSummary, String> {
     let request = CreateMessageRequest {
         body: body.to_string(),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let payload = to_json(&request)?;
     request_json(
@@ -286,6 +296,7 @@ pub fn edit_message(
     let request = CreateMessageRequest {
         body: body.to_string(),
         attachment_ids: Vec::new(),
+        reply_to_id: None,
     };
     let payload = to_json(&request)?;
     request_json(
@@ -418,7 +429,14 @@ pub fn send_direct_message(
     conversation_id: &str,
     ciphertext: &[u8],
 ) -> Result<DirectMessageSummary, String> {
-    send_direct_message_with_attachments(base_url, access_token, conversation_id, ciphertext, &[])
+    send_direct_message_with_attachments(
+        base_url,
+        access_token,
+        conversation_id,
+        ciphertext,
+        &[],
+        None,
+    )
 }
 
 pub fn send_direct_message_with_attachments(
@@ -427,10 +445,12 @@ pub fn send_direct_message_with_attachments(
     conversation_id: &str,
     ciphertext: &[u8],
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<DirectMessageSummary, String> {
     let request = SendDirectMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let body = to_json(&request)?;
     request_json(
@@ -718,7 +738,7 @@ pub fn send_group_message(
     group_id: &str,
     ciphertext: &[u8],
 ) -> Result<discord_core::groups::GroupMessageSummary, String> {
-    send_group_message_with_attachments(base_url, access_token, group_id, ciphertext, &[])
+    send_group_message_with_attachments(base_url, access_token, group_id, ciphertext, &[], None)
 }
 
 pub fn send_group_message_with_attachments(
@@ -727,10 +747,12 @@ pub fn send_group_message_with_attachments(
     group_id: &str,
     ciphertext: &[u8],
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<discord_core::groups::GroupMessageSummary, String> {
     let request = discord_core::groups::SendGroupMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let body = to_json(&request)?;
     request_json(
@@ -893,6 +915,7 @@ pub fn send_encrypted_channel_message(
         channel_id,
         ciphertext,
         &[],
+        None,
     )
 }
 
@@ -903,10 +926,12 @@ pub fn send_encrypted_channel_message_with_attachments(
     channel_id: &str,
     ciphertext: &[u8],
     attachment_ids: &[String],
+    reply_to_id: Option<&str>,
 ) -> Result<discord_core::servers::EncryptedChannelMessageSummary, String> {
     let request = discord_core::servers::SendEncryptedChannelMessageRequest {
         ciphertext_b64: STANDARD.encode(ciphertext),
         attachment_ids: attachment_ids.to_vec(),
+        reply_to_id: reply_to_id.map(str::to_string),
     };
     let body = to_json(&request)?;
     request_json(

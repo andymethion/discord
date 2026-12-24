@@ -283,6 +283,7 @@ mod tests {
             created_at_ms: 123,
             edited_at_ms: None,
             attachment_ids: Vec::new(),
+            reply_to_id: None,
         });
 
         let json = serde_json::to_string(&event).unwrap();
