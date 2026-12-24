@@ -16,6 +16,9 @@ case "$(uname -s)" in
         rustc --version || true
         cargo --version || true
         which fxc || true
+        # LiveKit's libwebrtc is built against the static MSVC runtime
+        # (/MT); match it or the link fails with LNK2038 mismatches.
+        export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
         cargo build --release -p discord-client
         BIN="target/release/discord-client.exe"
         ;;
