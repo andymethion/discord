@@ -22,6 +22,8 @@ pub enum ServerError {
     Forbidden,
     #[error("invalid or expired invitation")]
     InvalidInvite,
+    #[error("message store error: {0}")]
+    Store(String),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -562,6 +564,108 @@ pub async fn list_channel_commits(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncryptedChannelMessageRecord {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub ciphertext: Vec<u8>,
+    pub created_at_ms: i64,
+}
+
+pub async fn send_encrypted_channel_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    sender_user_id: Uuid,
+    ciphertext: &[u8],
+) -> Result<EncryptedChannelMessageRecord, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, sender_user_id).await?;
+    if ciphertext.is_empty() || ciphertext.len() > 65_536 {
+        return Err(ServerError::Validation {
+            field: "ciphertext",
+            message: "must be 1-65536 bytes".to_string(),
+        });
+    }
+
+    let id = Uuid::now_v7();
+    let created_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+
+    scylla
+        .query_unpaged(
+            "INSERT INTO discord.group_messages (conversation_id, created_at_ms, id, sender_id, ciphertext) VALUES (?, ?, ?, ?, ?)",
+            (channel_id, created_at_ms, id, sender_user_id, ciphertext.to_vec()),
+        )
+        .await
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+
+    Ok(EncryptedChannelMessageRecord {
+        id,
+        channel_id,
+        sender_user_id,
+        ciphertext: ciphertext.to_vec(),
+        created_at_ms,
+    })
+}
+
+pub async fn list_encrypted_channel_messages(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<EncryptedChannelMessageRecord>, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
+    let limit = limit.clamp(1, 100) as i32;
+
+    let result = match before_ms {
+        Some(before_ms) => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, before_ms, limit),
+                )
+                .await
+        }
+        None => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, limit),
+                )
+                .await
+        }
+    }
+    .map_err(|error| ServerError::Store(error.to_string()))?;
+
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64)>()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+
+    let mut messages = Vec::new();
+    for row in rows {
+        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms) =
+            row.map_err(|error| ServerError::Store(error.to_string()))?;
+        messages.push(EncryptedChannelMessageRecord {
+            id,
+            channel_id: conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+        });
+    }
+    Ok(messages)
 }
 
 #[cfg(test)]

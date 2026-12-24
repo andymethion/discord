@@ -172,5 +172,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(servers_api::store_channel_commit_handler)
                 .get(servers_api::list_channel_commits_handler),
         )
+        .route(
+            "/servers/{id}/channels/{channel_id}/encrypted-messages",
+            axum::routing::post(servers_api::send_encrypted_channel_message_handler)
+                .get(servers_api::list_encrypted_channel_messages_handler),
+        )
         .with_state(state)
 }

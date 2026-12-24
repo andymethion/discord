@@ -293,3 +293,147 @@ async fn owner_can_remove_a_server_member_but_not_the_creator() {
     .unwrap();
     assert_eq!(remaining, vec!["olga".to_string()]);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn encrypted_channel_messages_exchange_and_reject_outsiders() {
+    use discord_server::db::scylla::{connect_session, run_scylla_schema};
+    use std::sync::Arc;
+
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&scylla).await.unwrap();
+
+    let state = AppState {
+        pool: pool.clone(),
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+    };
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "quinn@example.com".to_string(),
+            username: "quinn".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let member = register_user(
+        &pool,
+        NewUser {
+            email: "ruth@example.com".to_string(),
+            username: "ruth".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let outsider = register_user(
+        &pool,
+        NewUser {
+            email: "sam@example.com".to_string(),
+            username: "sam".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let login = |state: AppState, email: &'static str| {
+        let state = state.clone();
+        async move {
+            let (status, body) = call(
+                state,
+                "POST",
+                "/auth/login",
+                None,
+                json!({"email": email, "password":"super-secret-password"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            body["access_token"].as_str().unwrap().to_string()
+        }
+    };
+    let owner_token = login(state.clone(), "quinn@example.com").await;
+    let member_token = login(state.clone(), "ruth@example.com").await;
+    let outsider_token = login(state.clone(), "sam@example.com").await;
+
+    let server = create_server(
+        &pool,
+        owner.id,
+        "Quinn's community",
+        EncryptionMode::Encrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(server.id)
+        .bind(member.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let channel = create_channel(&pool, server.id, owner.id, "general")
+        .await
+        .unwrap();
+
+    let uri = format!(
+        "/servers/{}/channels/{}/encrypted-messages",
+        server.id, channel.id
+    );
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &uri,
+        Some(&owner_token),
+        json!({"ciphertext_b64":"Y2lwaGVyLXRleHQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["ciphertext_b64"], "Y2lwaGVyLXRleHQ=");
+    assert_eq!(body["channel_id"], channel.id.to_string());
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &uri,
+        Some(&outsider_token),
+        json!({"ciphertext_b64":"b3V0c2lkZXI="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(state.clone(), "GET", &uri, Some(&member_token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = body.as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["ciphertext_b64"], "Y2lwaGVyLXRleHQ=");
+
+    let (status, _) = call(
+        state.clone(),
+        "GET",
+        &uri,
+        Some(&outsider_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let _ = outsider.id;
+}

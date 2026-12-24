@@ -80,6 +80,20 @@ pub struct ChannelCommitSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendEncryptedChannelMessageRequest {
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EncryptedChannelMessageSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub sender_user_id: String,
+    pub ciphertext_b64: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberSummary {
     pub user_id: String,
     pub username: String,

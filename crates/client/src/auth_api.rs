@@ -844,6 +844,42 @@ pub fn remove_server_member(
     Ok(())
 }
 
+pub fn send_encrypted_channel_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    ciphertext: &[u8],
+) -> Result<discord_core::servers::EncryptedChannelMessageSummary, String> {
+    let request = discord_core::servers::SendEncryptedChannelMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/encrypted-messages"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_encrypted_channel_messages(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<discord_core::servers::EncryptedChannelMessageSummary>, String> {
+    let mut path =
+        format!("/servers/{server_id}/channels/{channel_id}/encrypted-messages?limit={limit}");
+    if let Some(before_ms) = before_ms {
+        path.push_str(&format!("&before={before_ms}"));
+    }
+    request_json(base_url, "GET", &path, None, Some(access_token))
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -935,9 +971,10 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         create_channel, create_group, create_server, delete_message, edit_message,
-        list_direct_conversations, list_group_messages, list_messages,
-        list_pending_channel_welcomes, list_server_members, list_user_devices, login, search_users,
-        send_group_message, send_message, store_channel_welcome,
+        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
+        list_messages, list_pending_channel_welcomes, list_server_members, list_user_devices,
+        login, search_users, send_encrypted_channel_message, send_group_message, send_message,
+        store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1167,6 +1204,34 @@ mod tests {
         let members = list_server_members(&base, "token", "srv1").unwrap();
 
         assert_eq!(members[0].username, "amy");
+    }
+
+    #[test]
+    fn send_encrypted_channel_message_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"emsg1","channel_id":"chan1","sender_user_id":"user1","ciphertext_b64":"Y2lwaGVy","created_at_ms":123}"#,
+        );
+
+        let sent =
+            send_encrypted_channel_message(&base, "token", "srv1", "chan1", b"cipher").unwrap();
+
+        assert_eq!(sent.id, "emsg1");
+        assert_eq!(sent.ciphertext_b64, "Y2lwaGVy");
+    }
+
+    #[test]
+    fn list_encrypted_channel_messages_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"emsg1","channel_id":"chan1","sender_user_id":"user1","ciphertext_b64":"Y2lwaGVy","created_at_ms":123}]"#,
+        );
+
+        let messages =
+            list_encrypted_channel_messages(&base, "token", "srv1", "chan1", 50, None).unwrap();
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].channel_id, "chan1");
     }
 
     #[test]

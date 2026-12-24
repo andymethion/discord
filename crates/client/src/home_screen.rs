@@ -29,6 +29,8 @@ pub struct HomeScreen {
     channels: Vec<ChannelSummary>,
     selected_channel_id: Option<String>,
     channel_mls_id: Option<String>,
+    encrypted_messages: Vec<discord_core::servers::EncryptedChannelMessageSummary>,
+    encrypted_plaintext: std::collections::HashMap<String, String>,
     messages: Vec<MessageSummary>,
     show_new_server: bool,
     encrypted: bool,
@@ -91,6 +93,8 @@ impl HomeScreen {
             channels: Vec::new(),
             selected_channel_id: None,
             channel_mls_id: None,
+            encrypted_messages: Vec::new(),
+            encrypted_plaintext: std::collections::HashMap::new(),
             messages: Vec::new(),
             show_new_server: false,
             encrypted: true,
@@ -516,6 +520,14 @@ impl HomeScreen {
                 }
                 return;
             }
+            "encrypted_channel_message.created" => {
+                if self.mode == HomeMode::Servers
+                    && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
+                {
+                    self.load_encrypted_channel_messages();
+                }
+                return;
+            }
             "group_message.created" => {
                 if self.mode == HomeMode::Groups
                     && self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
@@ -584,6 +596,10 @@ impl HomeScreen {
     }
 
     fn load_messages(&mut self) {
+        if self.selected_server_encrypted() {
+            self.load_encrypted_channel_messages();
+            return;
+        }
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -608,6 +624,132 @@ impl HomeScreen {
                 self.status = error;
             }
         }
+    }
+
+    fn load_encrypted_channel_messages(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.encrypted_messages.clear();
+            self.encrypted_plaintext.clear();
+            return;
+        };
+        let summaries = match auth_api::list_encrypted_channel_messages(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            50,
+            None,
+        ) {
+            Ok(summaries) => summaries,
+            Err(error) => {
+                self.encrypted_messages.clear();
+                self.encrypted_plaintext.clear();
+                self.status = error;
+                return;
+            }
+        };
+
+        let mut plaintext = std::collections::HashMap::new();
+        if let Some(group_mls_id) = self.channel_mls_id.clone() {
+            if let Ok(provider) =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+            {
+                if let Ok(commits) = auth_api::list_channel_commits(
+                    &self.server_url,
+                    &self.access_token,
+                    &server_id,
+                    &channel_id,
+                ) {
+                    for commit in &commits {
+                        if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                            let _ = crate::mls_session::apply_commit(
+                                &provider,
+                                &group_mls_id,
+                                &commit_bytes,
+                            );
+                        }
+                    }
+                }
+                for summary in &summaries {
+                    let text = STANDARD
+                        .decode(&summary.ciphertext_b64)
+                        .ok()
+                        .and_then(|bytes| {
+                            crate::mls_session::decrypt_direct(&provider, &group_mls_id, &bytes)
+                                .ok()
+                        })
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_else(|| "[undecryptable message]".to_string());
+                    plaintext.insert(summary.id.clone(), text);
+                }
+            }
+        }
+        self.status = format!("{} encrypted message(s)", summaries.len());
+        self.encrypted_messages = summaries;
+        self.encrypted_plaintext = plaintext;
+    }
+
+    fn send_encrypted_current_message(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id), Some(group_mls_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+            self.channel_mls_id.clone(),
+        ) else {
+            self.status = "encrypted channel group is not available yet".to_string();
+            cx.notify();
+            return;
+        };
+        let body = self
+            .composer_input
+            .read_with(cx, |input, _| input.content().to_string());
+        if body.trim().is_empty() {
+            return;
+        }
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(signer) = self.current_signer(&provider) else {
+            cx.notify();
+            return;
+        };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &group_mls_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match auth_api::send_encrypted_channel_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &ciphertext,
+        ) {
+            Ok(sent) => {
+                self.encrypted_plaintext.insert(sent.id.clone(), body);
+                self.encrypted_messages.insert(0, sent);
+                self.composer_input.update(cx, |input, _| input.clear());
+                self.status = "Message sent".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn create_server(&mut self, cx: &mut Context<Self>) {
@@ -650,6 +792,10 @@ impl HomeScreen {
     }
 
     fn send_current_message(&mut self, cx: &mut Context<Self>) {
+        if self.selected_server_encrypted() {
+            self.send_encrypted_current_message(cx);
+            return;
+        }
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -2837,7 +2983,76 @@ impl Render for HomeScreen {
                                             ),
                                         ),
                                 )
-                                .child(div().flex_1().child(if self.messages.is_empty() {
+                                .child(div().flex_1().child(if self.selected_server_encrypted() {
+                                    if self.encrypted_messages.is_empty() {
+                                        div()
+                                            .px_4()
+                                            .py_3()
+                                            .text_color(rgba(0xa6adc8))
+                                            .child("No encrypted messages yet")
+                                            .into_any_element()
+                                    } else {
+                                        uniform_list(
+                                            "encrypted-messages",
+                                            self.encrypted_messages.len(),
+                                            cx.processor(|screen, range, _window, _cx| {
+                                                let mut items = Vec::new();
+                                                for ix in range {
+                                                    let Some(message): Option<
+                                                        &discord_core::servers::EncryptedChannelMessageSummary,
+                                                    > = screen.encrypted_messages.get(
+                                                        screen.encrypted_messages.len() - 1 - ix,
+                                                    )
+                                                    else {
+                                                        continue;
+                                                    };
+                                                    let author = if message.sender_user_id
+                                                        == screen.current_user_id
+                                                    {
+                                                        "You".to_string()
+                                                    } else {
+                                                        message
+                                                            .sender_user_id
+                                                            .chars()
+                                                            .take(8)
+                                                            .collect()
+                                                    };
+                                                    let body = screen
+                                                        .encrypted_plaintext
+                                                        .get(&message.id)
+                                                        .cloned()
+                                                        .unwrap_or_else(|| {
+                                                            "[encrypted message]".to_string()
+                                                        });
+                                                    items.push(
+                                                        div()
+                                                            .px_4()
+                                                            .py_1()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1()
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .text_color(rgba(0xa6adc8))
+                                                                    .child(format!(
+                                                                        "{} · {}",
+                                                                        author,
+                                                                        format_time_ms(
+                                                                            message.created_at_ms
+                                                                        )
+                                                                    )),
+                                                            )
+                                                            .child(div().child(body)),
+                                                    );
+                                                }
+                                                items
+                                            }),
+                                        )
+                                        .h_full()
+                                        .into_any_element()
+                                    }
+                                } else if self.messages.is_empty() {
                                     div()
                                         .px_4()
                                         .py_3()

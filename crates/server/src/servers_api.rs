@@ -53,6 +53,14 @@ fn map_server_error(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) 
             "invalid_invite",
             "invalid or expired invitation",
         ),
+        ServerError::Store(store_error) => {
+            tracing::error!(error = %store_error, "message store request failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        }
         ServerError::Database(db_error) => {
             tracing::error!(error = %db_error, "server request failed");
             error(
@@ -326,6 +334,91 @@ pub async fn store_channel_commit_handler(
             sender_user_id: record.sender_user_id.to_string(),
             commit_b64: STANDARD.encode(&record.commit_bytes),
         }),
+    ))
+}
+
+pub async fn send_encrypted_channel_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::SendEncryptedChannelMessageRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
+    let record = crate::servers::send_encrypted_channel_message(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        &ciphertext,
+    )
+    .await
+    .map_err(map_server_error)?;
+    let summary = discord_core::servers::EncryptedChannelMessageSummary {
+        id: record.id.to_string(),
+        channel_id: record.channel_id.to_string(),
+        sender_user_id: record.sender_user_id.to_string(),
+        ciphertext_b64: STANDARD.encode(&record.ciphertext),
+        created_at_ms: record.created_at_ms,
+    };
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::encrypted_channel_message_created(summary.clone()),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(summary)))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct EncryptedHistoryQuery {
+    pub limit: Option<u32>,
+    pub before: Option<i64>,
+}
+
+pub async fn list_encrypted_channel_messages_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    axum::extract::Query(query): axum::extract::Query<EncryptedHistoryQuery>,
+) -> ApiResult<Json<Vec<discord_core::servers::EncryptedChannelMessageSummary>>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let messages = crate::servers::list_encrypted_channel_messages(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        query.limit.unwrap_or(50),
+        query.before,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(
+        messages
+            .iter()
+            .map(
+                |record| discord_core::servers::EncryptedChannelMessageSummary {
+                    id: record.id.to_string(),
+                    channel_id: record.channel_id.to_string(),
+                    sender_user_id: record.sender_user_id.to_string(),
+                    ciphertext_b64: STANDARD.encode(&record.ciphertext),
+                    created_at_ms: record.created_at_ms,
+                },
+            )
+            .collect(),
     ))
 }
 
