@@ -28,6 +28,9 @@ pub struct HomeScreen {
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
     selected_channel_id: Option<String>,
+    channel_mls_id: Option<String>,
+    encrypted_messages: Vec<discord_core::servers::EncryptedChannelMessageSummary>,
+    encrypted_plaintext: std::collections::HashMap<String, String>,
     messages: Vec<MessageSummary>,
     show_new_server: bool,
     encrypted: bool,
@@ -89,6 +92,9 @@ impl HomeScreen {
             selected_server_id: None,
             channels: Vec::new(),
             selected_channel_id: None,
+            channel_mls_id: None,
+            encrypted_messages: Vec::new(),
+            encrypted_plaintext: std::collections::HashMap::new(),
             messages: Vec::new(),
             show_new_server: false,
             encrypted: true,
@@ -193,10 +199,201 @@ impl HomeScreen {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
-        self.selected_channel_id = Some(channel_id);
+        self.selected_channel_id = Some(channel_id.clone());
+        self.channel_mls_id =
+            crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
+                .get(&channel_id)
+                .cloned();
+        if self.selected_server_encrypted() && self.channel_mls_id.is_none() {
+            self.maybe_join_pending_channel_welcome();
+        }
+        if self.selected_server_encrypted() && self.channel_mls_id.is_some() {
+            if let Some(server_id) = self.selected_server_id.clone() {
+                let channel_id = channel_id.clone();
+                self.sync_encrypted_channel(&server_id, &channel_id);
+            }
+        }
         self.load_messages();
         self.start_realtime_listener(cx);
         cx.notify();
+    }
+
+    fn selected_server_encrypted(&self) -> bool {
+        self.selected_server_id.as_ref().is_some_and(|server_id| {
+            self.servers
+                .iter()
+                .find(|server| &server.id == server_id)
+                .is_some_and(|server| server.encryption_mode == "encrypted")
+        })
+    }
+
+    fn maybe_join_pending_channel_welcome(&mut self) {
+        let Some(channel_id) = self.selected_channel_id.clone() else {
+            return;
+        };
+        let pending =
+            match auth_api::list_pending_channel_welcomes(&self.server_url, &self.access_token) {
+                Ok(pending) => pending,
+                Err(_) => return,
+            };
+        let Some(welcome) = pending
+            .into_iter()
+            .find(|welcome| welcome.channel_id == channel_id)
+        else {
+            return;
+        };
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    return;
+                }
+            };
+        let welcome_bytes = match STANDARD.decode(&welcome.welcome_b64) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("invalid welcome from server: {error}");
+                return;
+            }
+        };
+        let group_id = match crate::mls_session::join_direct(&provider, &welcome_bytes) {
+            Ok(group_id) => group_id,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        if let Err(error) = auth_api::mark_channel_welcome_consumed(
+            &self.server_url,
+            &self.access_token,
+            &welcome.id,
+        ) {
+            self.status = error;
+            return;
+        }
+
+        let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+        map.insert(channel_id, group_id.clone());
+        let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+        self.channel_mls_id = Some(group_id);
+    }
+
+    fn establish_encrypted_channel(&mut self, server_id: &str, channel_id: &str) -> bool {
+        let members =
+            match auth_api::list_server_members(&self.server_url, &self.access_token, server_id) {
+                Ok(members) => members,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+
+        let mut key_packages: Vec<(String, Vec<u8>)> = Vec::new();
+        for member in members
+            .iter()
+            .filter(|member| member.user_id != self.current_user_id)
+        {
+            let devices = match auth_api::list_user_devices(
+                &self.server_url,
+                &self.access_token,
+                &member.user_id,
+            ) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+            let Some(device) = devices.iter().find(|device| !device.revoked) else {
+                self.status = format!("user {} has no active device", member.username);
+                return false;
+            };
+            let package = match auth_api::fetch_next_key_package(
+                &self.server_url,
+                &self.access_token,
+                &device.id,
+            ) {
+                Ok(response) => match STANDARD.decode(&response.key_package_b64) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.status = format!("invalid key package from server: {error}");
+                        return false;
+                    }
+                },
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+            key_packages.push((member.user_id.clone(), package));
+        }
+
+        let Some(keys) = self.device_keys_or_status() else {
+            return false;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    return false;
+                }
+            };
+        let (credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+        let kp_refs: Vec<&[u8]> = key_packages
+            .iter()
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect();
+        let (group_id, welcome_bytes, commit_bytes) =
+            match crate::mls_session::establish_group(&provider, &credential, &signer, &kp_refs) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.status = error;
+                    return false;
+                }
+            };
+
+        if !welcome_bytes.is_empty() {
+            for (member_id, _) in &key_packages {
+                if let Err(error) = auth_api::store_channel_welcome(
+                    &self.server_url,
+                    &self.access_token,
+                    server_id,
+                    channel_id,
+                    member_id,
+                    &welcome_bytes,
+                    &commit_bytes,
+                ) {
+                    self.status = error;
+                    return false;
+                }
+            }
+            if let Err(error) = auth_api::store_channel_commit(
+                &self.server_url,
+                &self.access_token,
+                server_id,
+                channel_id,
+                &commit_bytes,
+            ) {
+                self.status = error;
+                return false;
+            }
+        }
+
+        let mut map = crate::mls_session::load_group_map(&crate::mls_session::group_map_path());
+        map.insert(channel_id.to_string(), group_id.clone());
+        let _ = crate::mls_session::save_group_map(&crate::mls_session::group_map_path(), &map);
+        self.channel_mls_id = Some(group_id);
+        true
     }
 
     pub fn stop_realtime(&mut self) {
@@ -323,6 +520,14 @@ impl HomeScreen {
                 }
                 return;
             }
+            "encrypted_channel_message.created" => {
+                if self.mode == HomeMode::Servers
+                    && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
+                {
+                    self.load_encrypted_channel_messages();
+                }
+                return;
+            }
             "group_message.created" => {
                 if self.mode == HomeMode::Groups
                     && self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
@@ -391,6 +596,10 @@ impl HomeScreen {
     }
 
     fn load_messages(&mut self) {
+        if self.selected_server_encrypted() {
+            self.load_encrypted_channel_messages();
+            return;
+        }
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -415,6 +624,132 @@ impl HomeScreen {
                 self.status = error;
             }
         }
+    }
+
+    fn load_encrypted_channel_messages(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.encrypted_messages.clear();
+            self.encrypted_plaintext.clear();
+            return;
+        };
+        let summaries = match auth_api::list_encrypted_channel_messages(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            50,
+            None,
+        ) {
+            Ok(summaries) => summaries,
+            Err(error) => {
+                self.encrypted_messages.clear();
+                self.encrypted_plaintext.clear();
+                self.status = error;
+                return;
+            }
+        };
+
+        let mut plaintext = std::collections::HashMap::new();
+        if let Some(group_mls_id) = self.channel_mls_id.clone() {
+            if let Ok(provider) =
+                crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())
+            {
+                if let Ok(commits) = auth_api::list_channel_commits(
+                    &self.server_url,
+                    &self.access_token,
+                    &server_id,
+                    &channel_id,
+                ) {
+                    for commit in &commits {
+                        if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                            let _ = crate::mls_session::apply_commit(
+                                &provider,
+                                &group_mls_id,
+                                &commit_bytes,
+                            );
+                        }
+                    }
+                }
+                for summary in &summaries {
+                    let text = STANDARD
+                        .decode(&summary.ciphertext_b64)
+                        .ok()
+                        .and_then(|bytes| {
+                            crate::mls_session::decrypt_direct(&provider, &group_mls_id, &bytes)
+                                .ok()
+                        })
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_else(|| "[undecryptable message]".to_string());
+                    plaintext.insert(summary.id.clone(), text);
+                }
+            }
+        }
+        self.status = format!("{} encrypted message(s)", summaries.len());
+        self.encrypted_messages = summaries;
+        self.encrypted_plaintext = plaintext;
+    }
+
+    fn send_encrypted_current_message(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id), Some(group_mls_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+            self.channel_mls_id.clone(),
+        ) else {
+            self.status = "encrypted channel group is not available yet".to_string();
+            cx.notify();
+            return;
+        };
+        let body = self
+            .composer_input
+            .read_with(cx, |input, _| input.content().to_string());
+        if body.trim().is_empty() {
+            return;
+        }
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(signer) = self.current_signer(&provider) else {
+            cx.notify();
+            return;
+        };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &group_mls_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match auth_api::send_encrypted_channel_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &ciphertext,
+        ) {
+            Ok(sent) => {
+                self.encrypted_plaintext.insert(sent.id.clone(), body);
+                self.encrypted_messages.insert(0, sent);
+                self.composer_input.update(cx, |input, _| input.clear());
+                self.status = "Message sent".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn create_server(&mut self, cx: &mut Context<Self>) {
@@ -457,6 +792,10 @@ impl HomeScreen {
     }
 
     fn send_current_message(&mut self, cx: &mut Context<Self>) {
+        if self.selected_server_encrypted() {
+            self.send_encrypted_current_message(cx);
+            return;
+        }
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -1617,6 +1956,131 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn sync_encrypted_channel(&mut self, server_id: &str, channel_id: &str) {
+        let Some(group_mls_id) = self.channel_mls_id.clone() else {
+            return;
+        };
+        let members =
+            match auth_api::list_server_members(&self.server_url, &self.access_token, server_id) {
+                Ok(members) => members,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            };
+        let desired: Vec<String> = members
+            .iter()
+            .map(|member| member.user_id.clone())
+            .collect();
+
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    return;
+                }
+            };
+
+        let mut key_packages = std::collections::HashMap::new();
+        for member in &members {
+            if member.user_id == self.current_user_id {
+                continue;
+            }
+            if crate::mls_session::member_leaf_index(
+                &provider,
+                &group_mls_id,
+                member.user_id.as_bytes(),
+            )
+            .is_ok()
+            {
+                continue;
+            }
+            let devices = match auth_api::list_user_devices(
+                &self.server_url,
+                &self.access_token,
+                &member.user_id,
+            ) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            };
+            let Some(device) = devices.iter().find(|device| !device.revoked) else {
+                continue;
+            };
+            match auth_api::fetch_next_key_package(&self.server_url, &self.access_token, &device.id)
+            {
+                Ok(response) => {
+                    if let Ok(bytes) = STANDARD.decode(&response.key_package_b64) {
+                        key_packages.insert(member.user_id.clone(), bytes);
+                    }
+                }
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
+        }
+
+        let Some(keys) = self.device_keys_or_status() else {
+            return;
+        };
+        let (_credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            };
+        let outcome = match crate::mls_session::sync_group_membership(
+            &provider,
+            &group_mls_id,
+            &signer,
+            &desired,
+            &key_packages,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+
+        let last_commit: &[u8] = outcome.commits.last().map(Vec::as_slice).unwrap_or(&[]);
+        for (user_id, welcome_bytes) in &outcome.welcomes {
+            if let Err(error) = auth_api::store_channel_welcome(
+                &self.server_url,
+                &self.access_token,
+                server_id,
+                channel_id,
+                user_id,
+                welcome_bytes,
+                last_commit,
+            ) {
+                self.status = error;
+                return;
+            }
+        }
+        for commit in &outcome.commits {
+            if let Err(error) = auth_api::store_channel_commit(
+                &self.server_url,
+                &self.access_token,
+                server_id,
+                channel_id,
+                commit,
+            ) {
+                self.status = error;
+                return;
+            }
+        }
+        if !outcome.welcomes.is_empty() || !outcome.commits.is_empty() {
+            self.status = "Channel membership synchronized".to_string();
+        }
+    }
+
     fn create_channel(&mut self, cx: &mut Context<Self>) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.status = "select a server first".to_string();
@@ -1630,6 +2094,12 @@ impl HomeScreen {
             Ok(created) => {
                 self.new_channel_name.update(cx, |input, _| input.clear());
                 self.show_new_channel = false;
+                if self.selected_server_encrypted()
+                    && !self.establish_encrypted_channel(&server_id, &created.id)
+                {
+                    cx.notify();
+                    return;
+                }
                 self.load_channels();
                 self.status = format!("Created #{}", created.name);
             }
@@ -2507,13 +2977,91 @@ impl Render for HomeScreen {
                                         .flex_col()
                                         .gap_1()
                                         .child(div().text_xl().child(format!("#{name}")))
+                                        .child(if self.selected_server_encrypted() {
+                                            div()
+                                                .text_sm()
+                                                .text_color(rgba(0x57f287))
+                                                .child("End-to-end encrypted")
+                                                .into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        })
                                         .child(
                                             div().text_sm().text_color(rgba(0xa6adc8)).child(
                                                 format!("{} online", self.online_users.len()),
                                             ),
                                         ),
                                 )
-                                .child(div().flex_1().child(if self.messages.is_empty() {
+                                .child(div().flex_1().child(if self.selected_server_encrypted() {
+                                    if self.encrypted_messages.is_empty() {
+                                        div()
+                                            .px_4()
+                                            .py_3()
+                                            .text_color(rgba(0xa6adc8))
+                                            .child("No encrypted messages yet")
+                                            .into_any_element()
+                                    } else {
+                                        uniform_list(
+                                            "encrypted-messages",
+                                            self.encrypted_messages.len(),
+                                            cx.processor(|screen, range, _window, _cx| {
+                                                let mut items = Vec::new();
+                                                for ix in range {
+                                                    let Some(message): Option<
+                                                        &discord_core::servers::EncryptedChannelMessageSummary,
+                                                    > = screen.encrypted_messages.get(
+                                                        screen.encrypted_messages.len() - 1 - ix,
+                                                    )
+                                                    else {
+                                                        continue;
+                                                    };
+                                                    let author = if message.sender_user_id
+                                                        == screen.current_user_id
+                                                    {
+                                                        "You".to_string()
+                                                    } else {
+                                                        message
+                                                            .sender_user_id
+                                                            .chars()
+                                                            .take(8)
+                                                            .collect()
+                                                    };
+                                                    let body = screen
+                                                        .encrypted_plaintext
+                                                        .get(&message.id)
+                                                        .cloned()
+                                                        .unwrap_or_else(|| {
+                                                            "[encrypted message]".to_string()
+                                                        });
+                                                    items.push(
+                                                        div()
+                                                            .px_4()
+                                                            .py_1()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1()
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .text_color(rgba(0xa6adc8))
+                                                                    .child(format!(
+                                                                        "{} · {}",
+                                                                        author,
+                                                                        format_time_ms(
+                                                                            message.created_at_ms
+                                                                        )
+                                                                    )),
+                                                            )
+                                                            .child(div().child(body)),
+                                                    );
+                                                }
+                                                items
+                                            }),
+                                        )
+                                        .h_full()
+                                        .into_any_element()
+                                    }
+                                } else if self.messages.is_empty() {
                                     div()
                                         .px_4()
                                         .py_3()

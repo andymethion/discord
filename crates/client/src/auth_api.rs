@@ -14,8 +14,9 @@ use discord_core::groups::{
 };
 use discord_core::messages::{CreateMessageRequest, MessageSummary};
 use discord_core::servers::{
-    ChannelSummary, CreateChannelRequest, CreateInviteRequest, CreateServerRequest, InviteSummary,
-    JoinServerRequest, ServerSummary,
+    ChannelCommitSummary, ChannelSummary, ChannelWelcomeSummary, CreateChannelRequest,
+    CreateInviteRequest, CreateServerRequest, InviteSummary, JoinServerRequest, MemberSummary,
+    ServerSummary, StoreChannelCommitRequest, StoreChannelWelcomeRequest,
 };
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -720,6 +721,165 @@ pub fn list_group_messages(
     request_json(base_url, "GET", &path, None, Some(access_token))
 }
 
+pub fn store_channel_welcome(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    recipient_user_id: &str,
+    welcome_bytes: &[u8],
+    commit_bytes: &[u8],
+) -> Result<ChannelWelcomeSummary, String> {
+    let request = StoreChannelWelcomeRequest {
+        recipient_user_id: recipient_user_id.to_string(),
+        welcome_b64: STANDARD.encode(welcome_bytes),
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/welcomes"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_pending_channel_welcomes(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<ChannelWelcomeSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        "/channel-welcomes/pending",
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn mark_channel_welcome_consumed(
+    base_url: &str,
+    access_token: &str,
+    welcome_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/channel-welcomes/{welcome_id}/consumed"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn store_channel_commit(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    commit_bytes: &[u8],
+) -> Result<ChannelCommitSummary, String> {
+    let request = StoreChannelCommitRequest {
+        commit_b64: STANDARD.encode(commit_bytes),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/commits"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_channel_commits(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<Vec<ChannelCommitSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/commits"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn list_server_members(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+) -> Result<Vec<MemberSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/members"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn remove_server_member(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/members/{user_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn send_encrypted_channel_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    ciphertext: &[u8],
+) -> Result<discord_core::servers::EncryptedChannelMessageSummary, String> {
+    let request = discord_core::servers::SendEncryptedChannelMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/encrypted-messages"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_encrypted_channel_messages(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<discord_core::servers::EncryptedChannelMessageSummary>, String> {
+    let mut path =
+        format!("/servers/{server_id}/channels/{channel_id}/encrypted-messages?limit={limit}");
+    if let Some(before_ms) = before_ms {
+        path.push_str(&format!("&before={before_ms}"));
+    }
+    request_json(base_url, "GET", &path, None, Some(access_token))
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -811,8 +971,10 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         create_channel, create_group, create_server, delete_message, edit_message,
-        list_direct_conversations, list_group_messages, list_messages, list_user_devices, login,
-        search_users, send_group_message, send_message,
+        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
+        list_messages, list_pending_channel_welcomes, list_server_members, list_user_devices,
+        login, search_users, send_encrypted_channel_message, send_group_message, send_message,
+        store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1001,6 +1163,75 @@ mod tests {
 
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].conversation_id, "grp1");
+    }
+
+    #[test]
+    fn store_channel_welcome_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"wel1","channel_id":"chan1","sender_user_id":"user1","welcome_b64":"d2VsY29tZQ==","commit_b64":"Y29tbWl0"}"#,
+        );
+
+        let stored = store_channel_welcome(
+            &base, "token", "srv1", "chan1", "user2", b"welcome", b"commit",
+        )
+        .unwrap();
+
+        assert_eq!(stored.id, "wel1");
+        assert_eq!(stored.channel_id, "chan1");
+    }
+
+    #[test]
+    fn list_pending_channel_welcomes_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"wel1","channel_id":"chan1","sender_user_id":"user1","welcome_b64":"d2VsY29tZQ==","commit_b64":"Y29tbWl0"}]"#,
+        );
+
+        let pending = list_pending_channel_welcomes(&base, "token").unwrap();
+
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].channel_id, "chan1");
+    }
+
+    #[test]
+    fn list_server_members_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"user_id":"user1","username":"amy","display_name":"Amy","role":"owner"}]"#,
+        );
+
+        let members = list_server_members(&base, "token", "srv1").unwrap();
+
+        assert_eq!(members[0].username, "amy");
+    }
+
+    #[test]
+    fn send_encrypted_channel_message_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"emsg1","channel_id":"chan1","sender_user_id":"user1","ciphertext_b64":"Y2lwaGVy","created_at_ms":123}"#,
+        );
+
+        let sent =
+            send_encrypted_channel_message(&base, "token", "srv1", "chan1", b"cipher").unwrap();
+
+        assert_eq!(sent.id, "emsg1");
+        assert_eq!(sent.ciphertext_b64, "Y2lwaGVy");
+    }
+
+    #[test]
+    fn list_encrypted_channel_messages_parses_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"emsg1","channel_id":"chan1","sender_user_id":"user1","ciphertext_b64":"Y2lwaGVy","created_at_ms":123}]"#,
+        );
+
+        let messages =
+            list_encrypted_channel_messages(&base, "token", "srv1", "chan1", 50, None).unwrap();
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].channel_id, "chan1");
     }
 
     #[test]

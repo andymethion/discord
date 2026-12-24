@@ -80,6 +80,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/servers/{id}/members", get(servers_api::list_members))
         .route(
+            "/servers/{id}/members/{user_id}",
+            axum::routing::delete(servers_api::remove_member_handler),
+        )
+        .route(
             "/servers/{id}/invites",
             axum::routing::post(servers_api::create_invite_handler),
         )
@@ -150,6 +154,28 @@ pub fn app(state: AppState) -> Router {
             "/groups/{id}/messages",
             axum::routing::post(groups_api::send_group_message)
                 .get(groups_api::list_group_messages),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/welcomes",
+            axum::routing::post(servers_api::store_channel_welcome_handler),
+        )
+        .route(
+            "/channel-welcomes/pending",
+            get(servers_api::list_pending_channel_welcomes_handler),
+        )
+        .route(
+            "/channel-welcomes/{id}/consumed",
+            axum::routing::post(servers_api::mark_channel_welcome_consumed_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/commits",
+            axum::routing::post(servers_api::store_channel_commit_handler)
+                .get(servers_api::list_channel_commits_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/encrypted-messages",
+            axum::routing::post(servers_api::send_encrypted_channel_message_handler)
+                .get(servers_api::list_encrypted_channel_messages_handler),
         )
         .with_state(state)
 }

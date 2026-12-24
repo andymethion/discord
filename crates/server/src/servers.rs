@@ -16,10 +16,14 @@ pub enum ServerError {
     ServerNotFound,
     #[error("channel not found")]
     ChannelNotFound,
+    #[error("member not found")]
+    MemberNotFound,
     #[error("forbidden")]
     Forbidden,
     #[error("invalid or expired invitation")]
     InvalidInvite,
+    #[error("message store error: {0}")]
+    Store(String),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -389,6 +393,289 @@ pub async fn list_members_for_member(
     .fetch_all(pool)
     .await?;
     Ok(members)
+}
+
+pub async fn remove_server_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    target_user_id: Uuid,
+) -> Result<(), ServerError> {
+    let actor_membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if target_user_id == actor_membership.owner_id {
+        return Err(ServerError::Forbidden);
+    }
+    if actor_membership.role != "owner"
+        && actor_membership.role != "admin"
+        && actor_id != target_user_id
+    {
+        return Err(ServerError::Forbidden);
+    }
+
+    let result = sqlx::query("DELETE FROM server_members WHERE server_id = $1 AND user_id = $2")
+        .bind(server_id)
+        .bind(target_user_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::MemberNotFound);
+    }
+    Ok(())
+}
+
+pub async fn require_encrypted_channel_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT c.server_id, s.encryption_mode FROM channels c JOIN servers s ON s.id = c.server_id WHERE c.id = $1",
+    )
+    .bind(channel_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((channel_server_id, encryption_mode)) = row else {
+        return Err(ServerError::ChannelNotFound);
+    };
+    if channel_server_id != server_id {
+        return Err(ServerError::ChannelNotFound);
+    }
+    if encryption_mode != "encrypted" {
+        return Err(ServerError::Validation {
+            field: "encryption_mode",
+            message: "channel belongs to an unencrypted server".to_string(),
+        });
+    }
+
+    get_server_with_role(pool, server_id, actor_id).await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ChannelWelcomeRecord {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub welcome_bytes: Vec<u8>,
+    pub commit_bytes: Vec<u8>,
+}
+
+pub async fn store_channel_welcome(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    sender_user_id: Uuid,
+    recipient_user_id: Uuid,
+    welcome_bytes: &[u8],
+    commit_bytes: &[u8],
+) -> Result<ChannelWelcomeRecord, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, sender_user_id).await?;
+    get_server_with_role(pool, server_id, recipient_user_id).await?;
+
+    let record = sqlx::query_as::<_, ChannelWelcomeRecord>(
+        "INSERT INTO channel_welcomes (channel_id, sender_user_id, recipient_user_id, welcome_bytes, commit_bytes) VALUES ($1, $2, $3, $4, $5) RETURNING id, channel_id, sender_user_id, welcome_bytes, commit_bytes",
+    )
+    .bind(channel_id)
+    .bind(sender_user_id)
+    .bind(recipient_user_id)
+    .bind(welcome_bytes)
+    .bind(commit_bytes)
+    .fetch_one(pool)
+    .await?;
+    Ok(record)
+}
+
+pub async fn list_pending_channel_welcomes(
+    pool: &PgPool,
+    recipient_user_id: Uuid,
+) -> Result<Vec<ChannelWelcomeRecord>, ServerError> {
+    let rows = sqlx::query_as::<_, ChannelWelcomeRecord>(
+        "SELECT id, channel_id, sender_user_id, welcome_bytes, commit_bytes FROM channel_welcomes WHERE recipient_user_id = $1 AND consumed_at IS NULL ORDER BY created_at",
+    )
+    .bind(recipient_user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn mark_channel_welcome_consumed(
+    pool: &PgPool,
+    welcome_id: Uuid,
+    recipient_user_id: Uuid,
+) -> Result<bool, ServerError> {
+    let result = sqlx::query(
+        "UPDATE channel_welcomes SET consumed_at = now() WHERE id = $1 AND recipient_user_id = $2 AND consumed_at IS NULL",
+    )
+    .bind(welcome_id)
+    .bind(recipient_user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ChannelCommitRecord {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub commit_bytes: Vec<u8>,
+}
+
+pub async fn store_channel_commit(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    sender_user_id: Uuid,
+    commit_bytes: &[u8],
+) -> Result<ChannelCommitRecord, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, sender_user_id).await?;
+    if commit_bytes.is_empty() {
+        return Err(ServerError::Validation {
+            field: "commit_b64",
+            message: "must not be empty".to_string(),
+        });
+    }
+
+    let record = sqlx::query_as::<_, ChannelCommitRecord>(
+        "INSERT INTO channel_commits (channel_id, sender_user_id, commit_bytes) VALUES ($1, $2, $3) RETURNING id, channel_id, sender_user_id, commit_bytes",
+    )
+    .bind(channel_id)
+    .bind(sender_user_id)
+    .bind(commit_bytes)
+    .fetch_one(pool)
+    .await?;
+    Ok(record)
+}
+
+pub async fn list_channel_commits(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+) -> Result<Vec<ChannelCommitRecord>, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
+
+    let rows = sqlx::query_as::<_, ChannelCommitRecord>(
+        "SELECT id, channel_id, sender_user_id, commit_bytes FROM channel_commits WHERE channel_id = $1 ORDER BY created_at, id",
+    )
+    .bind(channel_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncryptedChannelMessageRecord {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub sender_user_id: Uuid,
+    pub ciphertext: Vec<u8>,
+    pub created_at_ms: i64,
+}
+
+pub async fn send_encrypted_channel_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    sender_user_id: Uuid,
+    ciphertext: &[u8],
+) -> Result<EncryptedChannelMessageRecord, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, sender_user_id).await?;
+    if ciphertext.is_empty() || ciphertext.len() > 65_536 {
+        return Err(ServerError::Validation {
+            field: "ciphertext",
+            message: "must be 1-65536 bytes".to_string(),
+        });
+    }
+
+    let id = Uuid::now_v7();
+    let created_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+
+    scylla
+        .query_unpaged(
+            "INSERT INTO discord.group_messages (conversation_id, created_at_ms, id, sender_id, ciphertext) VALUES (?, ?, ?, ?, ?)",
+            (channel_id, created_at_ms, id, sender_user_id, ciphertext.to_vec()),
+        )
+        .await
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+
+    Ok(EncryptedChannelMessageRecord {
+        id,
+        channel_id,
+        sender_user_id,
+        ciphertext: ciphertext.to_vec(),
+        created_at_ms,
+    })
+}
+
+pub async fn list_encrypted_channel_messages(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+    limit: u32,
+    before_ms: Option<i64>,
+) -> Result<Vec<EncryptedChannelMessageRecord>, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
+    let limit = limit.clamp(1, 100) as i32;
+
+    // Members of an encrypted server never receive ciphertexts from before
+    // they joined: the joined_at column bounds the visible history.
+    let joined_at_ms: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch from joined_at) * 1000)::bigint FROM server_members WHERE server_id = $1 AND user_id = $2",
+    )
+    .bind(server_id)
+    .bind(actor_user_id)
+    .fetch_one(pool)
+    .await?;
+
+    let result = match before_ms {
+        Some(before_ms) => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, joined_at_ms, before_ms, limit),
+                )
+                .await
+        }
+        None => {
+            scylla
+                .query_unpaged(
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    (channel_id, joined_at_ms, limit),
+                )
+                .await
+        }
+    }
+    .map_err(|error| ServerError::Store(error.to_string()))?;
+
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(Uuid, Uuid, Uuid, Vec<u8>, i64)>()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+
+    let mut messages = Vec::new();
+    for row in rows {
+        let (id, conversation_id, sender_user_id, ciphertext, created_at_ms) =
+            row.map_err(|error| ServerError::Store(error.to_string()))?;
+        messages.push(EncryptedChannelMessageRecord {
+            id,
+            channel_id: conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+        });
+    }
+    Ok(messages)
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use crate::conversations::DirectMessageSummary;
 use crate::groups::GroupMessageSummary;
 use crate::messages::MessageSummary;
+use crate::servers::EncryptedChannelMessageSummary;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16,6 +17,8 @@ pub struct RealtimeEvent {
     pub direct_message: Option<DirectMessageSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_message: Option<GroupMessageSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_channel_message: Option<EncryptedChannelMessageSummary>,
 }
 
 impl RealtimeEvent {
@@ -27,6 +30,7 @@ impl RealtimeEvent {
             message: Some(message),
             direct_message: None,
             group_message: None,
+            encrypted_channel_message: None,
         }
     }
 
@@ -38,6 +42,7 @@ impl RealtimeEvent {
             message: Some(message),
             direct_message: None,
             group_message: None,
+            encrypted_channel_message: None,
         }
     }
 
@@ -49,6 +54,7 @@ impl RealtimeEvent {
             message: Some(message),
             direct_message: None,
             group_message: None,
+            encrypted_channel_message: None,
         }
     }
 
@@ -60,6 +66,7 @@ impl RealtimeEvent {
             message: None,
             direct_message: None,
             group_message: None,
+            encrypted_channel_message: None,
         }
     }
 
@@ -71,6 +78,7 @@ impl RealtimeEvent {
             message: None,
             direct_message: None,
             group_message: None,
+            encrypted_channel_message: None,
         }
     }
 
@@ -82,6 +90,7 @@ impl RealtimeEvent {
             message: None,
             direct_message: Some(message),
             group_message: None,
+            encrypted_channel_message: None,
         }
     }
 
@@ -93,6 +102,19 @@ impl RealtimeEvent {
             message: None,
             direct_message: None,
             group_message: Some(message),
+            encrypted_channel_message: None,
+        }
+    }
+
+    pub fn encrypted_channel_message_created(message: EncryptedChannelMessageSummary) -> Self {
+        Self {
+            event_type: "encrypted_channel_message.created".to_string(),
+            channel_id: message.channel_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: Some(message),
         }
     }
 
@@ -104,6 +126,7 @@ impl RealtimeEvent {
             message: None,
             direct_message: None,
             group_message: None,
+            encrypted_channel_message: None,
         }
     }
 }
