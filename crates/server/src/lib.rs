@@ -18,6 +18,8 @@ pub mod search_api;
 pub mod search_index;
 pub mod servers;
 pub mod servers_api;
+pub mod voice;
+pub mod voice_api;
 
 use axum::{routing::get, Json, Router};
 use config::Config;
@@ -163,6 +165,18 @@ pub fn app(state: AppState) -> Router {
             "/groups/{id}/messages",
             axum::routing::post(groups_api::send_group_message)
                 .get(groups_api::list_group_messages),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/voice/join",
+            axum::routing::post(voice_api::join_voice_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/voice/leave",
+            axum::routing::post(voice_api::leave_voice_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/voice/participants",
+            axum::routing::get(voice_api::list_voice_participants_handler),
         )
         .route(
             "/servers/{id}/search",

@@ -40,6 +40,11 @@ pub struct HomeScreen {
     forum_topics: Vec<discord_core::servers::ForumTopicSummary>,
     server_search_input: Entity<TextInput>,
     message_search_results: Vec<discord_core::search::SearchHitSummary>,
+    voice_participants: Vec<discord_core::voice::VoiceParticipantSummary>,
+    joined_voice_channel_id: Option<String>,
+    voice_client: Option<crate::voice_client::VoiceClient>,
+    voice_camera_on: bool,
+    voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
     selected_channel_id: Option<String>,
@@ -126,6 +131,11 @@ impl HomeScreen {
             forum_topics: Vec::new(),
             server_search_input: cx.new(|cx| TextInput::new(cx, "Search messages")),
             message_search_results: Vec::new(),
+            voice_participants: Vec::new(),
+            joined_voice_channel_id: None,
+            voice_client: None,
+            voice_camera_on: false,
+            voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
             selected_channel_id: None,
@@ -269,6 +279,7 @@ impl HomeScreen {
                 self.sync_encrypted_channel(&server_id, &channel_id);
             }
         }
+        self.refresh_voice_participants();
         self.load_messages();
         self.start_realtime_listener(cx);
         cx.notify();
@@ -965,6 +976,133 @@ impl HomeScreen {
                 self.forum_topics = topics;
             }
         }
+    }
+
+    fn selected_channel_is_voice(&self) -> bool {
+        self.selected_channel_id.as_ref().is_some_and(|channel_id| {
+            self.channels
+                .iter()
+                .any(|channel| &channel.id == channel_id && channel.kind == "voice")
+        })
+    }
+
+    fn refresh_voice_participants(&mut self) {
+        self.voice_participants.clear();
+        if !self.selected_channel_is_voice() {
+            return;
+        }
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        if let Ok(participants) = auth_api::list_voice_participants(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            self.voice_participants = participants;
+        }
+    }
+
+    fn derive_voice_e2ee_key(&self) -> Result<Vec<u8>, String> {
+        let group_id = self
+            .channel_mls_id
+            .clone()
+            .ok_or_else(|| "open the encrypted channel once to enable E2EE voice".to_string())?;
+        let provider =
+            crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())?;
+        crate::mls_session::export_group_secret(&provider, &group_id)
+    }
+
+    fn join_voice(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a voice channel first".to_string();
+            cx.notify();
+            return;
+        };
+        match auth_api::join_voice_channel(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(joined) => {
+                let e2ee_key = if self.selected_server_encrypted() {
+                    match self.derive_voice_e2ee_key() {
+                        Ok(key) => Some(key),
+                        Err(error) => {
+                            self.status = error;
+                            cx.notify();
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                match crate::voice_client::VoiceClient::join(
+                    &joined.livekit_url,
+                    &joined.token,
+                    true,
+                    self.voice_camera_on,
+                    self.voice_screen_on,
+                    e2ee_key,
+                ) {
+                    Ok(client) => {
+                        self.voice_client = Some(client);
+                        self.joined_voice_channel_id = Some(channel_id.clone());
+                        self.refresh_voice_participants();
+                        self.status = format!(
+                            "Joined voice room {} at {}",
+                            joined.room_name, joined.livekit_url
+                        );
+                    }
+                    Err(error) => {
+                        self.status = format!("Voice media failed: {error}");
+                        let _ = auth_api::leave_voice_channel(
+                            &self.server_url,
+                            &self.access_token,
+                            &server_id,
+                            &channel_id,
+                        );
+                    }
+                }
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn leave_voice(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            cx.notify();
+            return;
+        };
+        match auth_api::leave_voice_channel(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(()) => {
+                if let Some(client) = self.voice_client.take() {
+                    client.stop();
+                }
+                self.joined_voice_channel_id = None;
+                self.refresh_voice_participants();
+                self.status = "Left voice channel".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
@@ -3102,7 +3240,13 @@ impl Render for HomeScreen {
                     }))
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
-                        let lock = if channel.is_private { "🔒 " } else { "" };
+                        let lock = if channel.kind == "voice" {
+                            "🔊 "
+                        } else if channel.is_private {
+                            "🔒 "
+                        } else {
+                            ""
+                        };
                         if unread > 0 {
                             format!("{lock}# {} ({})", channel.name, unread)
                         } else {
@@ -3383,6 +3527,81 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(|screen, _, _, cx| screen.create_forum_tag(cx)))
                         .child("New tag in selected forum"),
                 );
+            if self.selected_channel_is_voice() {
+                let joined_here = self.joined_voice_channel_id.is_some();
+                channel_column = channel_column
+                    .child(
+                        div()
+                            .id(if joined_here {
+                                "leave-voice"
+                            } else {
+                                "join-voice"
+                            })
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x5865f2))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                if screen.joined_voice_channel_id.is_some() {
+                                    screen.leave_voice(cx)
+                                } else {
+                                    screen.join_voice(cx)
+                                }
+                            }))
+                            .child(if joined_here {
+                                "Leave voice"
+                            } else {
+                                "Join voice"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-voice-camera")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.voice_camera_on = !screen.voice_camera_on;
+                                screen.status = "Camera applies on next join".to_string();
+                                cx.notify();
+                            }))
+                            .child(if self.voice_camera_on {
+                                "Camera: On"
+                            } else {
+                                "Camera: Off"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-voice-screen")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.voice_screen_on = !screen.voice_screen_on;
+                                screen.status = "Screen share applies on next join".to_string();
+                                cx.notify();
+                            }))
+                            .child(if self.voice_screen_on {
+                                "Screen: On"
+                            } else {
+                                "Screen: Off"
+                            }),
+                    )
+                    .child(div().text_sm().text_color(rgba(0xa6adc8)).child(format!(
+                                "In voice: {}",
+                                self.voice_participants
+                                    .iter()
+                                    .map(|participant| participant.display_name.clone())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )));
+            }
             channel_column = channel_column.child(
                 div()
                     .id("create-invite")
@@ -4050,6 +4269,35 @@ impl Render for HomeScreen {
                                                 .into_any_element()
                                         } else {
                                             div().into_any_element()
+                                        })
+                                        .child({
+                                            let mut row =
+                                                div().flex().flex_row().gap_2().px_4();
+                                            if let Some(client) = &self.voice_client {
+                                                for (identity, frame) in client.video_frames() {
+                                                    row = row.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1()
+                                                            .child(
+                                                                gpui::img(
+                                                                    gpui::ImageSource::Render(
+                                                                        frame,
+                                                                    ),
+                                                                )
+                                                                .max_h(gpui::px(180.0)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_sm()
+                                                                    .text_color(rgba(0xa6adc8))
+                                                                    .child(identity),
+                                                            ),
+                                                    );
+                                                }
+                                            }
+                                            row.into_any_element()
                                         })
                                         .child(
                                             div().text_sm().text_color(rgba(0xa6adc8)).child(

@@ -19,7 +19,7 @@ cp .env.example .env   # optional: the built-in defaults already match these val
 podman compose up -d
 ```
 
-Host ports used on your machine: Postgres `5432`, Valkey `6379`, ScyllaDB `9042`, Garage `3900` (S3) and `3903` (admin). The Compose file reads service settings from `.env` when present.
+Host ports used on your machine: Postgres `5432`, Valkey `6379`, ScyllaDB `9042`, Garage `3900` (S3) and `3903` (admin), LiveKit `7880` (signaling), `7881` (TCP) and UDP `50000-50100` (media). The Compose file reads service settings from `.env` when present. LiveKit is the WebRTC media server for voice/video (task 12); its API key/secret come from `.env` (`LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`), and `livekit.yaml` advertises `127.0.0.1` as the node IP — set it to your LAN address there if other devices join calls. In the client, voice channels support microphone audio and webcam video; screen sharing needs the optional `capture` Cargo feature (`cargo run -p discord-client --features capture`, requires PipeWire development libraries on Linux).
 
 On first use of a fresh Garage volume, provision the single node, the attachments bucket, and a dedicated access key, then put the key id and secret in `.env` (`S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`):
 

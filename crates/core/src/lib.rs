@@ -11,3 +11,4 @@ pub mod realtime;
 pub mod search;
 pub mod servers;
 pub mod validation;
+pub mod voice;
