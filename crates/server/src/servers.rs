@@ -1,0 +1,438 @@
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum ServerError {
+    #[error("invalid {field}: {message}")]
+    Validation {
+        field: &'static str,
+        message: String,
+    },
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("server not found")]
+    ServerNotFound,
+    #[error("channel not found")]
+    ChannelNotFound,
+    #[error("forbidden")]
+    Forbidden,
+    #[error("invalid or expired invitation")]
+    InvalidInvite,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EncryptionMode {
+    #[default]
+    Encrypted,
+    Unencrypted,
+}
+
+impl EncryptionMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EncryptionMode::Encrypted => "encrypted",
+            EncryptionMode::Unencrypted => "unencrypted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, ServerError> {
+        match value {
+            "encrypted" => Ok(EncryptionMode::Encrypted),
+            "unencrypted" => Ok(EncryptionMode::Unencrypted),
+            _ => Err(ServerError::Validation {
+                field: "encryption_mode",
+                message: "must be 'encrypted' or 'unencrypted'".to_string(),
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ServerRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub encryption_mode: String,
+    pub owner_id: Uuid,
+}
+
+pub fn validate_server_name(name: &str) -> Result<String, ServerError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 100 {
+        return Err(ServerError::Validation {
+            field: "name",
+            message: "must be 1-100 characters".to_string(),
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn create_server(
+    pool: &PgPool,
+    owner_id: Uuid,
+    name: &str,
+    encryption_mode: EncryptionMode,
+) -> Result<ServerRecord, ServerError> {
+    let name = validate_server_name(name)?;
+    let mut tx = pool.begin().await?;
+
+    let server = sqlx::query_as::<_, ServerRecord>(
+        "INSERT INTO servers (name, encryption_mode, owner_id) VALUES ($1, $2, $3) RETURNING id, name, encryption_mode, owner_id",
+    )
+    .bind(&name)
+    .bind(encryption_mode.as_str())
+    .bind(owner_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(server.id)
+        .bind(owner_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(server)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ChannelRecord {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub position: i32,
+}
+
+pub fn validate_channel_name(name: &str) -> Result<String, ServerError> {
+    let normalized = name.trim().to_lowercase();
+    let valid = (1..=32).contains(&normalized.len())
+        && normalized
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && normalized
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'));
+    if !valid {
+        return Err(ServerError::Validation {
+            field: "name",
+            message: "must be 1-32 characters using letters, digits, '-' or '_'".to_string(),
+        });
+    }
+    Ok(normalized)
+}
+
+pub async fn create_channel(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+) -> Result<ChannelRecord, ServerError> {
+    let name = validate_channel_name(name)?;
+    let mut tx = pool.begin().await?;
+
+    let server_row: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM servers WHERE id = $1 FOR UPDATE")
+            .bind(server_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if server_row.is_none() {
+        return Err(ServerError::ServerNotFound);
+    }
+
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2")
+            .bind(server_id)
+            .bind(actor_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    match role.as_deref() {
+        Some("owner") | Some("admin") => {}
+        _ => return Err(ServerError::Forbidden),
+    }
+
+    let position: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM channels WHERE server_id = $1",
+    )
+    .bind(server_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let channel = sqlx::query_as::<_, ChannelRecord>(
+        "INSERT INTO channels (server_id, name, kind, position) VALUES ($1, $2, 'text', $3) RETURNING id, server_id, name, kind, position",
+    )
+    .bind(server_id)
+    .bind(name)
+    .bind(position)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(channel)
+}
+
+pub struct CreatedInvite {
+    pub id: Uuid,
+    pub server_id: Uuid,
+    pub code: String,
+}
+
+pub fn generate_invite_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    (0..12)
+        .map(|_| {
+            let index = rand::random::<u8>() as usize % ALPHABET.len();
+            ALPHABET[index] as char
+        })
+        .collect()
+}
+
+pub fn hash_invite_code(code: &str) -> String {
+    Sha256::digest(code.trim().to_uppercase().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub async fn create_invite(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    max_uses: Option<i32>,
+    expires_in_seconds: Option<i64>,
+) -> Result<CreatedInvite, ServerError> {
+    if max_uses.is_some_and(|uses| uses <= 0) {
+        return Err(ServerError::Validation {
+            field: "max_uses",
+            message: "must be positive".to_string(),
+        });
+    }
+    if expires_in_seconds.is_some_and(|seconds| seconds <= 0) {
+        return Err(ServerError::Validation {
+            field: "expires_in_seconds",
+            message: "must be positive".to_string(),
+        });
+    }
+
+    let mut tx = pool.begin().await?;
+    let server_row: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM servers WHERE id = $1 FOR UPDATE")
+            .bind(server_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if server_row.is_none() {
+        return Err(ServerError::ServerNotFound);
+    }
+
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2")
+            .bind(server_id)
+            .bind(actor_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match role.as_deref() {
+        Some("owner") | Some("admin") => {}
+        _ => return Err(ServerError::Forbidden),
+    }
+
+    let code = generate_invite_code();
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO invitations (server_id, code_hash, created_by, max_uses, expires_at) VALUES ($1, $2, $3, $4, CASE WHEN $5 IS NULL THEN NULL ELSE now() + ($5::bigint * interval '1 second') END) RETURNING id",
+    )
+    .bind(server_id)
+    .bind(hash_invite_code(&code))
+    .bind(actor_id)
+    .bind(max_uses)
+    .bind(expires_in_seconds)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(CreatedInvite {
+        id,
+        server_id,
+        code,
+    })
+}
+
+pub async fn join_server_by_invite(
+    pool: &PgPool,
+    user_id: Uuid,
+    code: &str,
+) -> Result<ServerRecord, ServerError> {
+    let mut tx = pool.begin().await?;
+
+    #[derive(sqlx::FromRow)]
+    struct InviteRow {
+        id: Uuid,
+        server_id: Uuid,
+        still_valid: bool,
+    }
+
+    let invite = sqlx::query_as::<_, InviteRow>(
+        "SELECT id, server_id, (revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND (max_uses IS NULL OR used_count < max_uses)) AS still_valid FROM invitations WHERE code_hash = $1 FOR UPDATE",
+    )
+    .bind(hash_invite_code(code))
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(invite) = invite.filter(|invite| invite.still_valid) else {
+        return Err(ServerError::InvalidInvite);
+    };
+
+    let already_member: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM server_members WHERE server_id = $1 AND user_id = $2)",
+    )
+    .bind(invite.server_id)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if !already_member {
+        sqlx::query(
+            "INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')",
+        )
+        .bind(invite.server_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE invitations SET used_count = used_count + 1 WHERE id = $1")
+            .bind(invite.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let server = sqlx::query_as::<_, ServerRecord>(
+        "SELECT id, name, encryption_mode, owner_id FROM servers WHERE id = $1",
+    )
+    .bind(invite.server_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(server)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct ServerWithRole {
+    pub id: Uuid,
+    pub name: String,
+    pub encryption_mode: String,
+    pub owner_id: Uuid,
+    pub role: String,
+}
+
+pub async fn get_server_with_role(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> Result<ServerWithRole, ServerError> {
+    sqlx::query_as::<_, ServerWithRole>(
+        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role FROM servers s JOIN server_members m ON m.server_id = s.id WHERE s.id = $1 AND m.user_id = $2",
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(ServerError::Forbidden)
+}
+
+pub async fn list_servers_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<ServerWithRole>, ServerError> {
+    let servers = sqlx::query_as::<_, ServerWithRole>(
+        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role FROM servers s JOIN server_members m ON m.server_id = s.id WHERE m.user_id = $1 ORDER BY s.created_at, s.id",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(servers)
+}
+
+pub async fn list_channels_for_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<ChannelRecord>, ServerError> {
+    get_server_with_role(pool, server_id, user_id).await?;
+    let channels = sqlx::query_as::<_, ChannelRecord>(
+        "SELECT id, server_id, name, kind, position FROM channels WHERE server_id = $1 ORDER BY position, id",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(channels)
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct MemberRecord {
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+}
+
+pub async fn list_members_for_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<MemberRecord>, ServerError> {
+    get_server_with_role(pool, server_id, user_id).await?;
+    let members = sqlx::query_as::<_, MemberRecord>(
+        "SELECT m.user_id, u.username, u.display_name, m.role FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(members)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        generate_invite_code, hash_invite_code, validate_channel_name, validate_server_name,
+        EncryptionMode,
+    };
+
+    #[test]
+    fn encryption_mode_defaults_to_encrypted() {
+        assert_eq!(EncryptionMode::default(), EncryptionMode::Encrypted);
+        assert_eq!(EncryptionMode::Encrypted.as_str(), "encrypted");
+        assert_eq!(EncryptionMode::Unencrypted.as_str(), "unencrypted");
+    }
+
+    #[test]
+    fn channel_name_is_lowercased_and_checked() {
+        assert_eq!(
+            validate_channel_name("  General-Chat_1 ").unwrap(),
+            "general-chat_1"
+        );
+        assert!(validate_channel_name("has space").is_err());
+        assert!(validate_channel_name("").is_err());
+        assert!(validate_channel_name(&"x".repeat(33)).is_err());
+    }
+
+    #[test]
+    fn invite_codes_are_long_and_hashed_before_storage() {
+        let code = generate_invite_code();
+
+        assert_eq!(code.len(), 12);
+        assert!(code.chars().all(|ch| ch.is_ascii_alphanumeric()));
+        assert_ne!(hash_invite_code(&code), code);
+        assert_eq!(hash_invite_code(&code), hash_invite_code(&code));
+    }
+
+    #[test]
+    fn server_name_is_trimmed_and_checked() {
+        assert_eq!(
+            validate_server_name("  My Community  ").unwrap(),
+            "My Community"
+        );
+        assert!(validate_server_name("   ").is_err());
+        assert!(validate_server_name(&"x".repeat(101)).is_err());
+    }
+}

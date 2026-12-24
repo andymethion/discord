@@ -1,6 +1,8 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod servers;
+pub mod servers_api;
 
 use axum::{routing::get, Json, Router};
 use config::Config;
@@ -38,6 +40,24 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/devices/{id}/revoke",
             axum::routing::post(auth::api::revoke_device),
+        )
+        .route(
+            "/servers",
+            axum::routing::post(servers_api::create_server_handler).get(servers_api::list_servers),
+        )
+        .route(
+            "/servers/join",
+            axum::routing::post(servers_api::join_server),
+        )
+        .route(
+            "/servers/{id}/channels",
+            axum::routing::post(servers_api::create_channel_handler)
+                .get(servers_api::list_channels),
+        )
+        .route("/servers/{id}/members", get(servers_api::list_members))
+        .route(
+            "/servers/{id}/invites",
+            axum::routing::post(servers_api::create_invite_handler),
         )
         .with_state(state)
 }

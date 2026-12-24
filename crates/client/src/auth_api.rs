@@ -2,6 +2,10 @@ use discord_core::auth::{
     AuthResponse, DeviceSummary, LoginRequest, LogoutRequest, RecoveryVaultResponse,
     RefreshRequest, RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, UserSummary,
 };
+use discord_core::servers::{
+    ChannelSummary, CreateChannelRequest, CreateInviteRequest, CreateServerRequest, InviteSummary,
+    JoinServerRequest, ServerSummary,
+};
 use serde::Serialize;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -116,6 +120,102 @@ pub fn revoke_device(base_url: &str, access_token: &str, device_id: &str) -> Res
     Ok(())
 }
 
+pub fn create_server(
+    base_url: &str,
+    access_token: &str,
+    name: &str,
+    encryption_mode: Option<&str>,
+) -> Result<ServerSummary, String> {
+    let request = CreateServerRequest {
+        name: name.to_string(),
+        encryption_mode: encryption_mode.map(str::to_string),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/servers",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_servers(base_url: &str, access_token: &str) -> Result<Vec<ServerSummary>, String> {
+    request_json(base_url, "GET", "/servers", None, Some(access_token))
+}
+
+pub fn join_server(
+    base_url: &str,
+    access_token: &str,
+    code: &str,
+) -> Result<ServerSummary, String> {
+    let request = JoinServerRequest {
+        code: code.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/servers/join",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn create_channel(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    name: &str,
+) -> Result<ChannelSummary, String> {
+    let request = CreateChannelRequest {
+        name: name.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_channels(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+) -> Result<Vec<ChannelSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn create_invite(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    max_uses: Option<i32>,
+    expires_in_seconds: Option<i64>,
+) -> Result<InviteSummary, String> {
+    let request = CreateInviteRequest {
+        max_uses,
+        expires_in_seconds,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 fn request_json<T>(
     base_url: &str,
     method: &str,
@@ -205,7 +305,7 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::login;
+    use super::{create_channel, create_server, login};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -240,6 +340,34 @@ mod tests {
         assert_eq!(response.access_token, "a");
         assert_eq!(response.refresh_token, "r");
         assert_eq!(response.user.username, "alice");
+    }
+
+    #[test]
+    fn create_server_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"srv1","name":"My community","encryption_mode":"encrypted","owner_id":"user1","role":"owner"}"#,
+        );
+
+        let created = create_server(&base, "token", "My community", Some("encrypted")).unwrap();
+
+        assert_eq!(created.id, "srv1");
+        assert_eq!(created.encryption_mode, "encrypted");
+        assert_eq!(created.role, "owner");
+    }
+
+    #[test]
+    fn create_channel_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"chan1","server_id":"srv1","name":"general","kind":"text","position":0}"#,
+        );
+
+        let created = create_channel(&base, "token", "srv1", "general").unwrap();
+
+        assert_eq!(created.id, "chan1");
+        assert_eq!(created.name, "general");
+        assert_eq!(created.position, 0);
     }
 
     #[test]
