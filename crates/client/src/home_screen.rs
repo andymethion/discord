@@ -2977,6 +2977,15 @@ impl Render for HomeScreen {
                                         .flex_col()
                                         .gap_1()
                                         .child(div().text_xl().child(format!("#{name}")))
+                                        .child(if self.selected_server_encrypted() {
+                                            div()
+                                                .text_sm()
+                                                .text_color(rgba(0x57f287))
+                                                .child("End-to-end encrypted")
+                                                .into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        })
                                         .child(
                                             div().text_sm().text_color(rgba(0xa6adc8)).child(
                                                 format!("{} online", self.online_users.len()),
