@@ -3,6 +3,7 @@ pub mod config;
 pub mod conversations;
 pub mod conversations_api;
 pub mod db;
+pub mod groups;
 pub mod messages;
 pub mod messages_api;
 pub mod realtime;
