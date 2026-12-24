@@ -29,6 +29,10 @@ pub struct HomeScreen {
     invite_code: Option<String>,
     realtime_key: Option<String>,
     realtime_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    realtime_outbound: Option<tokio::sync::mpsc::Sender<String>>,
+    online_users: std::collections::HashSet<String>,
+    last_typing_sent_ms: Option<i64>,
+    last_composer_snapshot: String,
     status: String,
 }
 
@@ -61,6 +65,10 @@ impl HomeScreen {
             invite_code: None,
             realtime_key: None,
             realtime_stop: None,
+            realtime_outbound: None,
+            online_users: std::collections::HashSet::new(),
+            last_typing_sent_ms: None,
+            last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
         screen.refresh_servers();
@@ -131,6 +139,7 @@ impl HomeScreen {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         self.realtime_stop = None;
+        self.realtime_outbound = None;
         self.realtime_key = None;
     }
 
@@ -144,13 +153,14 @@ impl HomeScreen {
         self.stop_realtime();
 
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (receiver, _handle) = crate::realtime_client::spawn_listener(
+        let (receiver, outbound, _handle) = crate::realtime_client::spawn_listener(
             self.server_url.clone(),
             self.access_token.clone(),
             vec![channel_id.clone()],
             stop.clone(),
         );
         self.realtime_stop = Some(stop);
+        self.realtime_outbound = Some(outbound);
         self.realtime_key = Some(channel_id);
 
         cx.spawn(async move |this, cx| loop {
@@ -161,14 +171,17 @@ impl HomeScreen {
             while let Ok(event) = receiver.try_recv() {
                 events.push(event);
             }
-            if events.is_empty() {
-                continue;
-            }
             let updated = this.update(cx, |screen, cx| {
+                let mut changed = !events.is_empty();
                 for event in events {
                     screen.apply_realtime_event(event);
                 }
-                cx.notify();
+                if screen.maybe_send_typing(cx) {
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
             });
             if updated.is_err() {
                 break;
@@ -177,7 +190,53 @@ impl HomeScreen {
         .detach();
     }
 
+    fn maybe_send_typing(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(channel_id) = self.selected_channel_id.clone() else {
+            return false;
+        };
+        let Some(outbound) = &self.realtime_outbound else {
+            return false;
+        };
+        let content = self
+            .composer_input
+            .read_with(cx, |input, _| input.content().to_string());
+        if content.trim().is_empty() || content == self.last_composer_snapshot {
+            self.last_composer_snapshot = content;
+            return false;
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        if !typing_due(self.last_typing_sent_ms, now_ms) {
+            return false;
+        }
+        let event =
+            discord_core::realtime::RealtimeEvent::typing_start(&channel_id, &self.current_user_id);
+        if let Ok(text) = serde_json::to_string(&event) {
+            let _ = outbound.try_send(text);
+        }
+        self.last_typing_sent_ms = Some(now_ms);
+        self.last_composer_snapshot = content;
+        true
+    }
+
     fn apply_realtime_event(&mut self, event: discord_core::realtime::RealtimeEvent) {
+        match event.event_type.as_str() {
+            "presence.online" => {
+                if let Some(author) = &event.author_id {
+                    self.online_users.insert(author.clone());
+                }
+                return;
+            }
+            "presence.offline" => {
+                if let Some(author) = &event.author_id {
+                    self.online_users.remove(author);
+                }
+                return;
+            }
+            _ => {}
+        }
         if self.selected_channel_id.as_deref() != Some(event.channel_id.as_str()) {
             return;
         }
@@ -429,6 +488,10 @@ impl HomeScreen {
         }
         cx.notify();
     }
+}
+
+fn typing_due(last_sent_ms: Option<i64>, now_ms: i64) -> bool {
+    last_sent_ms.is_none_or(|last| now_ms - last >= 3_000)
 }
 
 fn format_time_ms(created_at_ms: i64) -> String {
@@ -693,8 +756,16 @@ impl Render for HomeScreen {
                                 .py_3()
                                 .border_b_1()
                                 .border_color(rgba(0xffffff22))
-                                .text_xl()
-                                .child(format!("#{name}")),
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_xl().child(format!("#{name}")))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgba(0xa6adc8))
+                                        .child(format!("{} online", self.online_users.len())),
+                                ),
                         )
                         .child(div().flex_1().child(if self.messages.is_empty() {
                             div()
@@ -884,7 +955,14 @@ impl Render for HomeScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::format_time_ms;
+    use super::{format_time_ms, typing_due};
+
+    #[test]
+    fn typing_is_throttled_to_three_seconds() {
+        assert!(typing_due(None, 1_000));
+        assert!(!typing_due(Some(1_000), 3_999));
+        assert!(typing_due(Some(1_000), 4_000));
+    }
 
     #[test]
     fn formats_utc_clock_time() {

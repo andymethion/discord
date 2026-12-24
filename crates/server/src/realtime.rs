@@ -11,7 +11,6 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use redis::AsyncCommands;
-use serde::Deserialize;
 use std::collections::HashSet;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -47,6 +46,10 @@ pub async fn start_valkey_forwarder(
         .psubscribe("channel:*")
         .await
         .context("subscribe to Valkey channels")?;
+    pubsub
+        .psubscribe("presence:*")
+        .await
+        .context("subscribe to Valkey presence channels")?;
 
     Ok(tokio::spawn(async move {
         while let Some(message) = pubsub.on_message().next().await {
@@ -87,24 +90,120 @@ pub async fn websocket_handler(
         }
     }
 
+    let presence_servers: HashSet<String> =
+        sqlx::query_scalar("SELECT server_id FROM server_members WHERE user_id = $1")
+            .bind(user.user_id)
+            .fetch_all(&state.pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|server_id: Uuid| server_id.to_string())
+            .collect();
+
     let receiver = state.events_tx.subscribe();
-    ws.on_upgrade(move |socket| handle_socket(socket, receiver, subscribed, state))
+    ws.on_upgrade(move |socket| {
+        handle_socket(socket, receiver, subscribed, presence_servers, user, state)
+    })
+}
+
+fn presence_key(user_id: Uuid, session_id: Uuid) -> String {
+    format!("presence:{user_id}:{session_id}")
+}
+
+async fn publish_presence(state: &AppState, event: RealtimeEvent) {
+    if let Some(connection) = &state.valkey {
+        let mut connection = connection.clone();
+        let payload = serde_json::to_string(&event).unwrap_or_default();
+        match connection
+            .publish::<String, String, i64>(format!("presence:{}", event.channel_id), payload)
+            .await
+        {
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!(error = %error, "publish presence to Valkey failed; falling back to local broadcast");
+            }
+        }
+    }
+    let _ = state.events_tx.send(event);
+}
+
+async fn mark_presence_online(
+    state: &AppState,
+    user: &AuthUser,
+    presence_servers: &HashSet<String>,
+    key: &str,
+) {
+    let Some(connection) = &state.valkey else {
+        return;
+    };
+    let mut connection = connection.clone();
+    let pattern = format!("presence:{}:*", user.user_id);
+    let existing: Vec<String> = connection.keys(pattern).await.unwrap_or_default();
+    let was_offline = existing.is_empty();
+    let _ = connection.set_ex::<_, _, i64>(key, "online", 45).await;
+    if was_offline {
+        for server_id in presence_servers {
+            publish_presence(
+                state,
+                RealtimeEvent::presence_online(server_id, &user.user_id.to_string()),
+            )
+            .await;
+        }
+    }
+}
+
+async fn mark_presence_offline(
+    state: &AppState,
+    user: &AuthUser,
+    presence_servers: &HashSet<String>,
+    key: &str,
+) {
+    let Some(connection) = &state.valkey else {
+        return;
+    };
+    let mut connection = connection.clone();
+    let _ = connection.del::<_, i64>(key).await;
+    let pattern = format!("presence:{}:*", user.user_id);
+    let remaining: Vec<String> = connection.keys(pattern).await.unwrap_or_default();
+    if remaining.is_empty() {
+        for server_id in presence_servers {
+            publish_presence(
+                state,
+                RealtimeEvent::presence_offline(server_id, &user.user_id.to_string()),
+            )
+            .await;
+        }
+    }
 }
 
 async fn handle_socket(
     socket: WebSocket,
     mut receiver: broadcast::Receiver<RealtimeEvent>,
     subscribed: HashSet<String>,
+    presence_servers: HashSet<String>,
+    user: AuthUser,
     state: AppState,
 ) {
     let (mut sender, mut incoming) = socket.split();
+    let key = presence_key(user.user_id, user.session_id);
+    mark_presence_online(&state, &user, &presence_servers, &key).await;
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(15));
 
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                if let Some(connection) = &state.valkey {
+                    let mut connection = connection.clone();
+                    let _ = connection.set_ex::<_, _, i64>(&key, "online", 45).await;
+                }
+            }
             event = receiver.recv() => {
                 match event {
                     Ok(event) => {
-                        if subscribed.contains(&event.channel_id) {
+                        let is_presence = event.event_type.starts_with("presence.");
+                        if subscribed.contains(&event.channel_id)
+                            || (is_presence && presence_servers.contains(&event.channel_id))
+                        {
                             if let Ok(text) = serde_json::to_string(&event) {
                                 if sender.send(Message::Text(text.into())).await.is_err() {
                                     break;
@@ -135,12 +234,26 @@ async fn handle_socket(
             }
         }
     }
+
+    mark_presence_offline(&state, &user, &presence_servers, &key).await;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::RealtimeEvent;
+    use super::{presence_key, RealtimeEvent};
     use discord_core::messages::MessageSummary;
+    use uuid::Uuid;
+
+    #[test]
+    fn presence_key_scopes_user_and_session() {
+        let user_id = Uuid::nil();
+        let session_id = Uuid::nil();
+
+        assert_eq!(
+            presence_key(user_id, session_id),
+            "presence:00000000-0000-0000-0000-000000000000:00000000-0000-0000-0000-000000000000"
+        );
+    }
 
     #[test]
     fn message_created_event_round_trips_as_json() {

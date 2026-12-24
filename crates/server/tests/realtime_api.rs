@@ -141,17 +141,22 @@ async fn websocket_receives_published_message_and_typing_events() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let received = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
-        .await
-        .expect("websocket message timed out")
-        .expect("websocket stream ended")
-        .unwrap();
-    let WsMessage::Text(text) = received else {
-        panic!("expected text frame, got {received:?}");
-    };
-    let event: RealtimeEvent = serde_json::from_str(&text).unwrap();
-    assert_eq!(event.event_type, "message.created");
-    assert_eq!(event.message.unwrap().body, "hello realtime");
+    let mut created_body = None;
+    for _ in 0..10 {
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .expect("websocket message timed out")
+            .expect("websocket stream ended")
+            .unwrap();
+        if let WsMessage::Text(text) = received {
+            let event: RealtimeEvent = serde_json::from_str(&text).unwrap();
+            if event.event_type == "message.created" {
+                created_body = event.message.map(|message| message.body);
+                break;
+            }
+        }
+    }
+    assert_eq!(created_body.as_deref(), Some("hello realtime"));
 
     let typing = RealtimeEvent::typing_start(&channel_id, &user_id);
     ws.send(WsMessage::Text(
@@ -170,4 +175,95 @@ async fn websocket_receives_published_message_and_typing_events() {
     };
     let event: RealtimeEvent = serde_json::from_str(&text).unwrap();
     assert_eq!(event.event_type, "typing.start");
+
+    // A guest joins through an invite, then observes typing and departure.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email":"gus@example.com","username":"gus","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let guest_token = body["access_token"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&token),
+        json!({"max_uses": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let invite_code = body["code"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&guest_token),
+        json!({"code": invite_code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut guest_request = format!("ws://{addr}/ws?channels={channel_id}")
+        .into_client_request()
+        .unwrap();
+    guest_request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {guest_token}").parse().unwrap(),
+    );
+    let (mut guest_ws, _) = tokio_tungstenite::connect_async(guest_request)
+        .await
+        .unwrap();
+
+    ws.send(WsMessage::Text(
+        serde_json::to_string(&typing).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+
+    let mut saw_typing = false;
+    for _ in 0..10 {
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), guest_ws.next())
+            .await
+            .expect("guest typing event timed out")
+            .expect("guest websocket ended")
+            .unwrap();
+        if let WsMessage::Text(text) = received {
+            let event: RealtimeEvent = serde_json::from_str(&text).unwrap();
+            if event.event_type == "typing.start" {
+                saw_typing = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_typing, "guest should receive typing.start");
+
+    let _ = ws.close(None).await;
+
+    let mut saw_offline = false;
+    for _ in 0..10 {
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), guest_ws.next())
+            .await
+            .expect("presence offline event timed out")
+            .expect("guest websocket ended")
+            .unwrap();
+        if let WsMessage::Text(text) = received {
+            let event: RealtimeEvent = serde_json::from_str(&text).unwrap();
+            if event.event_type == "presence.offline"
+                && event.author_id.as_deref() == Some(&user_id)
+            {
+                saw_offline = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_offline,
+        "guest should receive presence.offline for the owner"
+    );
 }

@@ -1,5 +1,5 @@
 use discord_core::realtime::RealtimeEvent;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -17,16 +17,21 @@ pub fn websocket_url(base_url: &str, channel_ids: &[String]) -> String {
     format!("{scheme}://{rest}/ws?channels={}", channel_ids.join(","))
 }
 
-/// Runs a reconnecting WebSocket listener on a dedicated thread and forwards
-/// events through a channel. The listener keeps retrying until `stop` is set
-/// or the receiver is dropped after an event is delivered.
+/// Runs a reconnecting WebSocket listener on a dedicated thread. Incoming
+/// events are forwarded through a channel; strings sent on the returned
+/// sender are written to the socket (used for typing indicators).
 pub fn spawn_listener(
     base_url: String,
     access_token: String,
     channel_ids: Vec<String>,
     stop: std::sync::Arc<AtomicBool>,
-) -> (mpsc::Receiver<RealtimeEvent>, std::thread::JoinHandle<()>) {
+) -> (
+    mpsc::Receiver<RealtimeEvent>,
+    tokio::sync::mpsc::Sender<String>,
+    std::thread::JoinHandle<()>,
+) {
     let (sender, receiver) = mpsc::channel();
+    let (outbound_sender, mut outbound_receiver) = tokio::sync::mpsc::channel::<String>(64);
     let handle = std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -52,22 +57,30 @@ pub fn spawn_listener(
                 match tokio_tungstenite::connect_async(request).await {
                     Ok((mut socket, _)) => {
                         while !stop.load(Ordering::SeqCst) {
-                            match tokio::time::timeout(Duration::from_secs(30), socket.next()).await
-                            {
-                                Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(
-                                    text,
-                                )))) => {
-                                    if let Ok(event) = serde_json::from_str::<RealtimeEvent>(&text)
-                                    {
-                                        if sender.send(event).is_err() {
-                                            return;
+                            tokio::select! {
+                                incoming = socket.next() => {
+                                    match incoming {
+                                        Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                                            if let Ok(event) = serde_json::from_str::<RealtimeEvent>(&text) {
+                                                if sender.send(event).is_err() {
+                                                    return;
+                                                }
+                                            }
                                         }
+                                        Some(Ok(_)) => {}
+                                        Some(Err(_)) | None => break,
                                     }
                                 }
-                                Ok(Some(Ok(_))) => {}
-                                Err(_) => continue,
-                                Ok(None) => break,
-                                Ok(Some(Err(_))) => break,
+                                outbound = outbound_receiver.recv() => {
+                                    match outbound {
+                                        Some(text) => {
+                                            if socket.send(tokio_tungstenite::tungstenite::Message::Text(text.into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        None => break,
+                                    }
+                                }
                             }
                         }
                     }
@@ -78,7 +91,7 @@ pub fn spawn_listener(
             }
         });
     });
-    (receiver, handle)
+    (receiver, outbound_sender, handle)
 }
 
 #[cfg(test)]

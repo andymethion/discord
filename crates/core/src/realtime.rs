@@ -40,6 +40,24 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn presence_online(server_id: &str, user_id: &str) -> Self {
+        Self {
+            event_type: "presence.online".to_string(),
+            channel_id: server_id.to_string(),
+            author_id: Some(user_id.to_string()),
+            message: None,
+        }
+    }
+
+    pub fn presence_offline(server_id: &str, user_id: &str) -> Self {
+        Self {
+            event_type: "presence.offline".to_string(),
+            channel_id: server_id.to_string(),
+            author_id: Some(user_id.to_string()),
+            message: None,
+        }
+    }
+
     pub fn typing_start(channel_id: &str, author_id: &str) -> Self {
         Self {
             event_type: "typing.start".to_string(),
