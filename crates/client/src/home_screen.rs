@@ -2620,6 +2620,12 @@ impl HomeScreen {
                     .child(span_text)
                     .into_any_element(),
                 InlineKind::Italic => div().italic().child(span_text).into_any_element(),
+                InlineKind::Underline => div().underline().child(span_text).into_any_element(),
+                InlineKind::Mention => div()
+                    .text_color(rgba(crate::theme::ACCENT))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(span_text)
+                    .into_any_element(),
                 InlineKind::Code => div()
                     .bg(rgba(crate::theme::BG_RAISED))
                     .px_1()
@@ -6730,8 +6736,10 @@ enum InlineKind {
     Plain,
     Bold,
     Italic,
+    Underline,
     Code,
     Link,
+    Mention,
 }
 
 fn push_plain_span(spans: &mut Vec<(InlineKind, String)>, plain: &mut String) {
@@ -6750,6 +6758,30 @@ fn parse_inline_markup(text: &str) -> Vec<(InlineKind, String)> {
     while i < text.len() {
         let rest = &text[i..];
         let at_boundary = i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\n';
+        if at_boundary && rest.starts_with('@') {
+            let word_len = rest[1..]
+                .chars()
+                .take_while(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+                .map(|ch| ch.len_utf8())
+                .sum::<usize>();
+            if word_len > 0 {
+                push_plain_span(&mut spans, &mut plain);
+                spans.push((InlineKind::Mention, rest[..1 + word_len].to_string()));
+                i += 1 + word_len;
+                continue;
+            }
+        }
+        if rest.starts_with("__") {
+            if let Some(close) = rest[2..].find("__") {
+                let inner = &rest[2..2 + close];
+                if !inner.is_empty() {
+                    push_plain_span(&mut spans, &mut plain);
+                    spans.push((InlineKind::Underline, inner.to_string()));
+                    i += 2 + close + 2;
+                    continue;
+                }
+            }
+        }
         if at_boundary && (rest.starts_with("http://") || rest.starts_with("https://")) {
             let end = rest
                 .find(|ch: char| ch.is_whitespace())
@@ -10446,6 +10478,31 @@ mod tests {
         assert_eq!(
             window_title_text(HomeMode::Direct, None, None, Some("Marie"), 2),
             "(2) Marie"
+        );
+    }
+
+    #[test]
+    fn inline_markup_underline_mention_rules() {
+        assert_eq!(
+            parse_inline_markup("a __underlined__ b"),
+            vec![
+                (InlineKind::Plain, "a ".to_string()),
+                (InlineKind::Underline, "underlined".to_string()),
+                (InlineKind::Plain, " b".to_string()),
+            ]
+        );
+        assert_eq!(
+            parse_inline_markup("salut @marie.dupont !"),
+            vec![
+                (InlineKind::Plain, "salut ".to_string()),
+                (InlineKind::Mention, "@marie.dupont".to_string()),
+                (InlineKind::Plain, " !".to_string()),
+            ]
+        );
+        // An @ inside a word (email) is not a mention.
+        assert_eq!(
+            parse_inline_markup("mail a@b.com"),
+            vec![(InlineKind::Plain, "mail a@b.com".to_string())]
         );
     }
 
