@@ -244,7 +244,7 @@ async fn require_group_participant(
     }
 }
 
-async fn presign_for_context(
+pub(crate) async fn presign_for_context(
     state: &AppState,
     user_id: Uuid,
     context_kind: &str,
@@ -509,6 +509,20 @@ async fn can_access_file(state: &AppState, record: &FileRecord, actor_id: Uuid) 
             .await
             .map_err(internal)?;
             member.is_some()
+        }
+        "avatar" => {
+            if record.context_id == actor_id {
+                true
+            } else {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM server_members a JOIN server_members b ON a.server_id = b.server_id WHERE a.user_id = $1 AND b.user_id = $2)",
+                )
+                .bind(record.context_id)
+                .bind(actor_id)
+                .fetch_one(&state.pool)
+                .await
+                .map_err(internal)?
+            }
         }
         _ => false,
     };

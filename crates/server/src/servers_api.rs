@@ -370,6 +370,7 @@ pub async fn list_channel_members_handler(
                 display_name: member.display_name,
                 role: member.role,
                 status_text: member.status_text.clone(),
+                avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
             })
             .collect(),
     ))
@@ -685,6 +686,7 @@ pub async fn list_members(
                 display_name: member.display_name,
                 role: member.role,
                 status_text: member.status_text.clone(),
+                avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
             })
             .collect(),
     ))

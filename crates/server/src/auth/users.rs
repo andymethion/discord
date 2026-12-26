@@ -31,6 +31,7 @@ pub struct UserRecord {
     pub username: String,
     pub display_name: String,
     pub password_hash: String,
+    pub avatar_file_id: Option<Uuid>,
 }
 
 pub struct NewUser {
@@ -50,7 +51,7 @@ pub async fn register_user(pool: &PgPool, new_user: NewUser) -> Result<UserRecor
     let password_hash = hash_password(&new_user.password)?;
 
     let record = sqlx::query_as::<_, UserRecord>(
-        "INSERT INTO users (email, username, display_name, password_hash) VALUES ($1, $2, $3, $4) RETURNING id, email, username, display_name, password_hash",
+        "INSERT INTO users (email, username, display_name, password_hash) VALUES ($1, $2, $3, $4) RETURNING id, email, username, display_name, password_hash, avatar_file_id",
     )
     .bind(email)
     .bind(username)
@@ -73,10 +74,11 @@ pub async fn find_user_summary(
         email: String,
         username: String,
         display_name: String,
+        avatar_file_id: Option<Uuid>,
     }
 
     let row = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, username, display_name FROM users WHERE id = $1",
+        "SELECT id, email, username, display_name, avatar_file_id FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_optional(pool)
@@ -87,6 +89,7 @@ pub async fn find_user_summary(
         email: row.email,
         username: row.username,
         display_name: row.display_name,
+        avatar_file_id: row.avatar_file_id.map(|id| id.to_string()),
     }))
 }
 
@@ -113,9 +116,10 @@ pub async fn update_display_name(
         email: String,
         username: String,
         display_name: String,
+        avatar_file_id: Option<Uuid>,
     }
     let row = sqlx::query_as::<_, UserRow>(
-        "UPDATE users SET display_name = $1 WHERE id = $2 RETURNING id, email, username, display_name",
+        "UPDATE users SET display_name = $1 WHERE id = $2 RETURNING id, email, username, display_name, avatar_file_id",
     )
     .bind(display_name)
     .bind(user_id)
@@ -126,6 +130,7 @@ pub async fn update_display_name(
         email: row.email,
         username: row.username,
         display_name: row.display_name,
+        avatar_file_id: row.avatar_file_id.map(|id| id.to_string()),
     })
     .ok_or(AuthError::InvalidSession)
 }
@@ -165,6 +170,27 @@ pub async fn server_ids_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Uui
     Ok(ids)
 }
 
+pub async fn set_avatar_file(pool: &PgPool, user_id: Uuid, file_id: Uuid) -> Result<(), AuthError> {
+    let file = crate::files::get_file(pool, file_id)
+        .await
+        .map_err(AuthError::Database)?;
+    let valid = file.as_ref().is_some_and(|file| {
+        file.uploader_id == user_id && file.context_kind == "avatar" && file.context_id == user_id
+    });
+    if !valid {
+        return Err(AuthError::Validation {
+            field: "file_id",
+            message: "file is not an avatar upload by this user".to_string(),
+        });
+    }
+    sqlx::query("UPDATE users SET avatar_file_id = $1 WHERE id = $2")
+        .bind(file_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn set_recovery_vault(
     pool: &PgPool,
     user_id: Uuid,
@@ -199,10 +225,11 @@ pub async fn search_users(
         email: String,
         username: String,
         display_name: String,
+        avatar_file_id: Option<Uuid>,
     }
 
     let rows = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, username, display_name FROM users WHERE lower(username) LIKE $1 OR lower(display_name) LIKE $1 ORDER BY username LIMIT 20",
+        "SELECT id, email, username, display_name, avatar_file_id FROM users WHERE lower(username) LIKE $1 OR lower(display_name) LIKE $1 ORDER BY username LIMIT 20",
     )
     .bind(pattern)
     .fetch_all(pool)
@@ -215,6 +242,7 @@ pub async fn search_users(
             email: row.email,
             username: row.username,
             display_name: row.display_name,
+            avatar_file_id: row.avatar_file_id.map(|id| id.to_string()),
         })
         .collect())
 }

@@ -55,6 +55,14 @@ pub fn app(state: AppState) -> Router {
             "/auth/me/status",
             axum::routing::patch(auth::api::update_status),
         )
+        .route(
+            "/auth/me/avatar/presign",
+            axum::routing::post(auth::api::presign_avatar),
+        )
+        .route(
+            "/auth/me/avatar/complete",
+            axum::routing::post(auth::api::complete_avatar),
+        )
         .route("/users/search", get(auth::api::search_users_handler))
         .route(
             "/users/{id}/devices",

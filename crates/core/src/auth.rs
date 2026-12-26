@@ -26,6 +26,11 @@ pub struct StatusTextResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompleteAvatarRequest {
+    pub file_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RefreshRequest {
     pub refresh_token: String,
 }
@@ -46,6 +51,8 @@ pub struct UserSummary {
     pub email: String,
     pub username: String,
     pub display_name: String,
+    #[serde(default)]
+    pub avatar_file_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

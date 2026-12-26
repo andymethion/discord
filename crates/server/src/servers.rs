@@ -491,6 +491,7 @@ pub struct MemberRecord {
     pub display_name: String,
     pub role: String,
     pub status_text: String,
+    pub avatar_file_id: Option<Uuid>,
 }
 
 pub async fn list_members_for_member(
@@ -500,7 +501,7 @@ pub async fn list_members_for_member(
 ) -> Result<Vec<MemberRecord>, ServerError> {
     get_server_with_role(pool, server_id, user_id).await?;
     let members = sqlx::query_as::<_, MemberRecord>(
-        "SELECT m.user_id, u.username, u.display_name, m.role, u.status_text FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
+        "SELECT m.user_id, u.username, u.display_name, m.role, u.status_text, u.avatar_file_id FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
     )
     .bind(server_id)
     .fetch_all(pool)

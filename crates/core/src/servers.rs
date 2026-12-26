@@ -310,4 +310,6 @@ pub struct MemberSummary {
     pub role: String,
     #[serde(default)]
     pub status_text: String,
+    #[serde(default)]
+    pub avatar_file_id: Option<String>,
 }

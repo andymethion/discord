@@ -12,10 +12,10 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{
-    AuthResponse, DeviceSummary, KeyPackageResponse, LoginRequest, LogoutRequest,
-    PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest, RegisterDeviceRequest,
-    RegisterRequest, SetRecoveryVaultRequest, SetStatusRequest, StatusTextResponse,
-    UpdateProfileRequest, UserSummary,
+    AuthResponse, CompleteAvatarRequest, DeviceSummary, KeyPackageResponse, LoginRequest,
+    LogoutRequest, PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest,
+    RegisterDeviceRequest, RegisterRequest, SetRecoveryVaultRequest, SetStatusRequest,
+    StatusTextResponse, UpdateProfileRequest, UserSummary,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -280,6 +280,46 @@ pub async fn update_status(
         }
     }
     Ok(Json(StatusTextResponse { status_text }))
+}
+
+pub async fn presign_avatar(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<discord_core::servers::PresignAttachmentRequest>,
+) -> ApiResult<impl IntoResponse> {
+    if request.size_bytes > 2_000_000 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "avatar size_bytes must be at most 2000000",
+        ));
+    }
+    crate::attachments_api::presign_for_context(
+        &state,
+        user.user_id,
+        "avatar",
+        user.user_id,
+        &request,
+    )
+    .await
+}
+
+pub async fn complete_avatar(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<CompleteAvatarRequest>,
+) -> ApiResult<Json<UserSummary>> {
+    let file_id = Uuid::parse_str(&request.file_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "file_id must be a uuid",
+        )
+    })?;
+    super::users::set_avatar_file(&state.pool, user.user_id, file_id)
+        .await
+        .map_err(map_auth_error)?;
+    summary_response(&state, user.user_id).await
 }
 
 pub async fn register_device(

@@ -152,6 +152,7 @@ pub async fn list_members(
                 display_name: participant.display_name,
                 role: "member".to_string(),
                 status_text: participant.status_text.clone(),
+                avatar_file_id: participant.avatar_file_id.map(|id| id.to_string()),
             })
             .collect(),
     ))

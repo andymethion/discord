@@ -94,6 +94,7 @@ pub struct GroupParticipantRecord {
     pub username: String,
     pub display_name: String,
     pub status_text: String,
+    pub avatar_file_id: Option<Uuid>,
 }
 
 async fn group_creator(pool: &PgPool, group_id: Uuid) -> Result<Uuid, GroupError> {
@@ -131,7 +132,7 @@ pub async fn list_group_participants(
 ) -> Result<Vec<GroupParticipantRecord>, GroupError> {
     require_participant(pool, group_id, actor_id).await?;
     let rows = sqlx::query_as::<_, GroupParticipantRecord>(
-        "SELECT p.user_id, u.username, u.display_name, u.status_text FROM group_participants p JOIN users u ON u.id = p.user_id WHERE p.conversation_id = $1 ORDER BY u.display_name, u.username",
+        "SELECT p.user_id, u.username, u.display_name, u.status_text, u.avatar_file_id FROM group_participants p JOIN users u ON u.id = p.user_id WHERE p.conversation_id = $1 ORDER BY u.display_name, u.username",
     )
     .bind(group_id)
     .fetch_all(pool)
