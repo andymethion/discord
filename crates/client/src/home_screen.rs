@@ -1182,15 +1182,21 @@ impl HomeScreen {
         }
     }
 
-    fn quote_element(&self, context_kind: &str, reply_to_id: Option<&str>) -> gpui::Div {
+    fn quote_element(
+        &self,
+        context_kind: &str,
+        reply_to_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let Some(target_id) = reply_to_id else {
-            return div();
+            return div().into_any_element();
         };
         let Some(text) = self.quoted_text(context_kind, target_id) else {
             return div()
                 .text_sm()
                 .text_color(rgba(0xa6adc8ff))
-                .child("[quoted message unavailable]");
+                .child("[quoted message unavailable]")
+                .into_any_element();
         };
         let preview: String = if text.chars().count() > 80 {
             let mut truncated: String = text.chars().take(80).collect();
@@ -1199,13 +1205,69 @@ impl HomeScreen {
         } else {
             text
         };
+        let jump_target = target_id.to_string();
+        let jump_kind = context_kind.to_string();
         div()
+            .id(format!("reply-jump-{target_id}"))
+            .cursor_pointer()
+            .on_click(cx.listener(move |screen, _, _, cx| {
+                let ids: Vec<String> = match jump_kind.as_str() {
+                    "direct" => screen
+                        .direct_messages
+                        .iter()
+                        .map(|message| message.id.clone())
+                        .collect(),
+                    "group" => screen
+                        .group_messages
+                        .iter()
+                        .map(|message| message.id.clone())
+                        .collect(),
+                    _ => {
+                        if screen.selected_server_encrypted() {
+                            screen
+                                .encrypted_messages
+                                .iter()
+                                .map(|message| message.id.clone())
+                                .collect()
+                        } else {
+                            screen
+                                .messages
+                                .iter()
+                                .map(|message| message.id.clone())
+                                .collect()
+                        }
+                    }
+                };
+                if let Some(ix) = reply_jump_index(&ids, &jump_target) {
+                    match jump_kind.as_str() {
+                        "direct" => screen
+                            .direct_messages_scroll
+                            .scroll_to_item(ix, gpui::ScrollStrategy::Center),
+                        "group" => screen
+                            .group_messages_scroll
+                            .scroll_to_item(ix, gpui::ScrollStrategy::Center),
+                        _ => {
+                            if screen.selected_server_encrypted() {
+                                screen
+                                    .encrypted_messages_scroll
+                                    .scroll_to_item(ix, gpui::ScrollStrategy::Center)
+                            } else {
+                                screen
+                                    .messages_scroll
+                                    .scroll_to_item(ix, gpui::ScrollStrategy::Center)
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }))
             .border_l_2()
             .border_color(rgba(0x5865f2ff))
             .px_2()
             .text_sm()
             .text_color(rgba(0xa6adc8ff))
             .child(format!("↩ {preview}"))
+            .into_any_element()
     }
 
     fn scroll_to_newest(&self, handle: &gpui::UniformListScrollHandle, item_count: usize) {
@@ -5150,6 +5212,15 @@ fn append_older_page<T>(existing: &mut Vec<T>, page: Vec<T>, id_of: impl Fn(&T) 
     existing.len() - before
 }
 
+/// Render index (oldest-first) of a message in a newest-first storage
+/// list, for jump-to-message scrolling.
+fn reply_jump_index(storage_ids: &[String], target_id: &str) -> Option<usize> {
+    storage_ids
+        .iter()
+        .position(|id| id == target_id)
+        .map(|position| storage_ids.len() - 1 - position)
+}
+
 /// Render index of the newest message (lists render oldest first).
 fn newest_scroll_target(item_count: usize) -> Option<usize> {
     item_count.checked_sub(1)
@@ -6747,8 +6818,11 @@ impl Render for HomeScreen {
                                         .get(&message.id)
                                         .cloned()
                                         .unwrap_or_else(|| "[encrypted message]".to_string());
-                                    let quote = screen
-                                        .quote_element("group", message.reply_to_id.as_deref());
+                                    let quote = screen.quote_element(
+                                        "group",
+                                        message.reply_to_id.as_deref(),
+                                        cx,
+                                    );
                                     let chips = screen.reaction_row(
                                         "group",
                                         &message.conversation_id.clone(),
@@ -7016,7 +7090,7 @@ impl Render for HomeScreen {
                                         .cloned()
                                         .unwrap_or_else(|| "[encrypted message]".to_string());
                                     let quote = screen
-                                        .quote_element("direct", message.reply_to_id.as_deref());
+                                        .quote_element("direct", message.reply_to_id.as_deref(), cx);
                                     let chips = screen.reaction_row(
                                         "direct",
                                         &message.conversation_id.clone(),
@@ -7407,7 +7481,7 @@ impl Render for HomeScreen {
                                                         .unwrap_or_else(|| {
                                                             "[encrypted message]".to_string()
                                                         });
-                                                                                                        let quote = screen.quote_element("channel", message.reply_to_id.as_deref());
+                                                                                                        let quote = screen.quote_element("channel", message.reply_to_id.as_deref(), cx);
                                                                                                         let chips = screen.reaction_row(
                                                         "channel",
                                                         &screen.selected_channel_id.clone().unwrap_or_default(),
@@ -7667,6 +7741,7 @@ impl Render for HomeScreen {
                                                     screen.quote_element(
                                                         "channel",
                                                         message.reply_to_id.as_deref(),
+                                                        cx,
                                                     ),
                                                 );
 
@@ -7979,10 +8054,26 @@ mod tests {
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
         decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
         guess_content_type, is_continuation, media_toggle_action, newest_scroll_target,
-        oldest_created_ms, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
+        oldest_created_ms, reply_jump_index, server_unread_totals, sort_members_by_role,
+        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
+        track_action_published, typing_due, unique_download_path, HomeMode, HomeScreen,
+        MediaToggleAction,
     };
+
+    #[test]
+    fn reply_jump_index_rules() {
+        // Storage is newest-first; render order is oldest-first.
+        let ids = vec![
+            "newest".to_string(),
+            "middle".to_string(),
+            "oldest".to_string(),
+        ];
+        assert_eq!(reply_jump_index(&ids, "oldest"), Some(0));
+        assert_eq!(reply_jump_index(&ids, "middle"), Some(1));
+        assert_eq!(reply_jump_index(&ids, "newest"), Some(2));
+        assert_eq!(reply_jump_index(&ids, "missing"), None);
+        assert_eq!(reply_jump_index(&[], "anything"), None);
+    }
 
     #[test]
     fn track_action_published_rules() {
