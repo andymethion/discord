@@ -37,6 +37,11 @@ pub struct SendDirectMessageRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditDirectMessageRequest {
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DirectMessageSummary {
     pub id: String,
     pub conversation_id: String,

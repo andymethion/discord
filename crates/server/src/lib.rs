@@ -144,6 +144,11 @@ pub fn app(state: AppState) -> Router {
                 .get(conversations_api::list_direct_messages_handler),
         )
         .route(
+            "/conversations/direct/{id}/messages/{message_id}",
+            axum::routing::patch(conversations_api::edit_direct_message_handler)
+                .delete(conversations_api::delete_direct_message_handler),
+        )
+        .route(
             "/groups",
             axum::routing::post(groups_api::create_group).get(groups_api::list_groups),
         )

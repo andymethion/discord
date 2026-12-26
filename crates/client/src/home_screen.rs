@@ -900,6 +900,12 @@ impl HomeScreen {
                 }
                 return;
             }
+            "direct_message.updated" | "direct_message.deleted" => {
+                if self.selected_conversation_id.as_deref() == Some(event.channel_id.as_str()) {
+                    self.load_direct_messages();
+                }
+                return;
+            }
             "encrypted_channel_message.created" => {
                 if self.mode == HomeMode::Servers
                     && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
@@ -2827,6 +2833,94 @@ impl HomeScreen {
         self.load_reactions_for("direct", &conversation_id);
         self.mark_context_read("direct", &conversation_id, latest_direct);
         self.direct_plaintext = plaintext;
+    }
+
+    fn save_direct_edit(&mut self, cx: &mut Context<Self>) {
+        let (Some(conversation_id), Some(group_id), Some(message_id)) = (
+            self.selected_conversation_id.clone(),
+            self.direct_group_id.clone(),
+            self.editing_message_id.clone(),
+        ) else {
+            return;
+        };
+        let body = self
+            .edit_input
+            .read_with(cx, |input, _| input.content().to_string());
+        if body.trim().is_empty() {
+            self.status = "message cannot be empty".to_string();
+            cx.notify();
+            return;
+        }
+        let Some(keys) = self.device_keys_or_status() else {
+            cx.notify();
+            return;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let (_credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &group_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match auth_api::edit_direct_message(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+            &message_id,
+            &ciphertext,
+        ) {
+            Ok(_) => {
+                self.editing_message_id = None;
+                self.direct_plaintext.insert(message_id, body);
+                self.status = "Message edited".to_string();
+                self.load_direct_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_direct_message_action(&mut self, message_id: String, cx: &mut Context<Self>) {
+        let Some(conversation_id) = self.selected_conversation_id.clone() else {
+            return;
+        };
+        match auth_api::delete_direct_message(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+            &message_id,
+        ) {
+            Ok(()) => {
+                self.status = "Message deleted".to_string();
+                self.load_direct_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn send_direct_message(&mut self, cx: &mut Context<Self>) {
@@ -5827,6 +5921,98 @@ impl Render for HomeScreen {
                                         content = content.child(screen.attachment_element(file_id));
                                     }
                                     content = content.child(chips);
+                                    if message.sender_user_id == screen.current_user_id {
+                                        if screen.editing_message_id.as_deref()
+                                            == Some(message.id.as_str())
+                                        {
+                                            content = content.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(screen.edit_input.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("save-direct-edit")
+                                                            .px_3()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0x5865f2ff))
+                                                            .on_click(cx.listener(
+                                                                |screen, _, _, cx| {
+                                                                    screen.save_direct_edit(cx)
+                                                                },
+                                                            ))
+                                                            .child("Save"),
+                                                    ),
+                                            );
+                                        } else {
+                                            let edit_id = message.id.clone();
+                                            let edit_body = screen
+                                                .direct_plaintext
+                                                .get(&message.id)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let delete_id = message.id.clone();
+                                            content = content.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id(format!(
+                                                                "edit-direct-{}",
+                                                                message.id
+                                                            ))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.start_edit(
+                                                                        edit_id.clone(),
+                                                                        edit_body.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child("Edit"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!(
+                                                                "delete-direct-{}",
+                                                                message.id
+                                                            ))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(crate::theme::DANGER))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.delete_direct_message_action(
+                                                                        delete_id.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child("Delete"),
+                                                    ),
+                                            );
+                                        }
+                                    }
                                     items.push(
                                         div()
                                             .px_4()
@@ -6852,8 +7038,17 @@ mod tests {
                         username: "marie".to_string(),
                         display_name: "Marie Dupont".to_string(),
                     });
-                    screen.direct_messages =
-                        vec![discord_core::conversations::DirectMessageSummary {
+                    screen.direct_messages = vec![
+                        discord_core::conversations::DirectMessageSummary {
+                            id: "dmsg2".to_string(),
+                            conversation_id: "conv1".to_string(),
+                            sender_user_id: "user-owner".to_string(),
+                            ciphertext_b64: String::new(),
+                            created_at_ms: 3_724_000,
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                        },
+                        discord_core::conversations::DirectMessageSummary {
                             id: "dmsg1".to_string(),
                             conversation_id: "conv1".to_string(),
                             sender_user_id: "user2".to_string(),
@@ -6861,10 +7056,15 @@ mod tests {
                             created_at_ms: 3_723_000,
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
-                        }];
+                        },
+                    ];
                     screen.direct_plaintext.insert(
                         "dmsg1".to_string(),
                         "Salut ! Tu as vu la nouvelle version ?".to_string(),
+                    );
+                    screen.direct_plaintext.insert(
+                        "dmsg2".to_string(),
+                        "Oui, je viens de la pousser !".to_string(),
                     );
                     screen
                 })

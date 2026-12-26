@@ -358,6 +358,128 @@ pub async fn list_direct_messages(
     Ok(messages)
 }
 
+async fn find_direct_message(
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    message_id: Uuid,
+) -> Result<Option<DirectMessageRecord>, ConversationError> {
+    let result = scylla
+        .query_unpaged(
+            "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.direct_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
+            (conversation_id, message_id),
+        )
+        .await
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(
+            Uuid,
+            Uuid,
+            Uuid,
+            Vec<u8>,
+            i64,
+            Option<Vec<Uuid>>,
+            Option<Uuid>,
+        )>()
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+    for row in rows {
+        let (
+            id,
+            conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+            attachment_ids,
+            reply_to_id,
+        ) = row.map_err(|error| ConversationError::Store(error.to_string()))?;
+        return Ok(Some(DirectMessageRecord {
+            id,
+            conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+            attachment_ids: attachment_ids.unwrap_or_default(),
+            reply_to_id,
+        }));
+    }
+    Ok(None)
+}
+
+async fn require_own_direct_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+) -> Result<DirectMessageRecord, ConversationError> {
+    if !user_is_direct_participant(pool, conversation_id, actor_user_id).await? {
+        conversation_pair(pool, conversation_id).await?;
+        return Err(ConversationError::Forbidden);
+    }
+    let existing = find_direct_message(scylla, conversation_id, message_id)
+        .await?
+        .ok_or(ConversationError::NotFound)?;
+    if existing.sender_user_id != actor_user_id {
+        return Err(ConversationError::Forbidden);
+    }
+    Ok(existing)
+}
+
+pub async fn edit_direct_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+    ciphertext: &[u8],
+) -> Result<DirectMessageRecord, ConversationError> {
+    if ciphertext.is_empty() || ciphertext.len() > 65_536 {
+        return Err(ConversationError::Validation {
+            field: "ciphertext",
+            message: "must be 1-65536 bytes".to_string(),
+        });
+    }
+    let mut existing =
+        require_own_direct_message(pool, scylla, conversation_id, actor_user_id, message_id)
+            .await?;
+    scylla
+        .query_unpaged(
+            "UPDATE discord.direct_messages SET ciphertext = ? WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            (
+                ciphertext,
+                conversation_id,
+                existing.created_at_ms,
+                message_id,
+            ),
+        )
+        .await
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+    existing.ciphertext = ciphertext.to_vec();
+    Ok(existing)
+}
+
+pub async fn delete_direct_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+) -> Result<DirectMessageRecord, ConversationError> {
+    let existing =
+        require_own_direct_message(pool, scylla, conversation_id, actor_user_id, message_id)
+            .await?;
+    scylla
+        .query_unpaged(
+            "DELETE FROM discord.direct_messages WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            (conversation_id, existing.created_at_ms, message_id),
+        )
+        .await
+        .map_err(|error| ConversationError::Store(error.to_string()))?;
+    Ok(existing)
+}
+
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct CommitRecord {
     pub id: Uuid,

@@ -94,6 +94,30 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn direct_message_updated(message: DirectMessageSummary) -> Self {
+        Self {
+            event_type: "direct_message.updated".to_string(),
+            channel_id: message.conversation_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: Some(message),
+            group_message: None,
+            encrypted_channel_message: None,
+        }
+    }
+
+    pub fn direct_message_deleted(message: DirectMessageSummary) -> Self {
+        Self {
+            event_type: "direct_message.deleted".to_string(),
+            channel_id: message.conversation_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: Some(message),
+            group_message: None,
+            encrypted_channel_message: None,
+        }
+    }
+
     pub fn group_message_created(message: GroupMessageSummary) -> Self {
         Self {
             event_type: "group_message.created".to_string(),

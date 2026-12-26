@@ -517,6 +517,45 @@ pub fn list_direct_messages(
     request_json(base_url, "GET", &path, None, Some(access_token))
 }
 
+pub fn edit_direct_message(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    message_id: &str,
+    ciphertext: &[u8],
+) -> Result<discord_core::conversations::DirectMessageSummary, String> {
+    let request = discord_core::conversations::EditDirectMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        &format!("/conversations/direct/{conversation_id}/messages/{message_id}"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn delete_direct_message(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/conversations/direct/{conversation_id}/messages/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn search_users(
     base_url: &str,
     access_token: &str,

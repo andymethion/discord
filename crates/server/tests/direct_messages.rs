@@ -164,3 +164,165 @@ async fn participants_exchange_encrypted_direct_messages() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["ciphertext_b64"], "Y2lwaGVyLXRleHQ=");
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn author_can_edit_and_delete_direct_message() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&scylla).await.unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let alice_token = register(state.clone(), "anna@example.com", "anna").await;
+    let bob_token = register(state.clone(), "bert@example.com", "bert").await;
+    let (bob_id, bob_device_id) = {
+        let (status, me) = call(
+            state.clone(),
+            "GET",
+            "/auth/me",
+            Some(&bob_token),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let bob_id = me["id"].as_str().unwrap().to_string();
+        let (status, body) = call(
+            state.clone(),
+            "POST",
+            "/devices",
+            Some(&bob_token),
+            json!({"name":"Desktop","signing_public_key":"signing","encryption_public_key":"encryption"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        (bob_id, body["id"].as_str().unwrap().to_string())
+    };
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/devices/{bob_device_id}/key-packages"),
+        Some(&bob_token),
+        json!({"key_package_b64":"a2V5LXBhY2thZ2U=","hash_ref_b64":"aGFzaC1yZWY="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/conversations/direct",
+        Some(&alice_token),
+        json!({"peer_user_id": bob_id, "peer_device_id": bob_device_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let conversation_id = body["conversation_id"].as_str().unwrap().to_string();
+    let messages_uri = format!("/conversations/direct/{conversation_id}/messages");
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &messages_uri,
+        Some(&alice_token),
+        json!({"ciphertext_b64":"Y2lwaGVyLXRleHQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let message_id = body["id"].as_str().unwrap().to_string();
+    let message_uri = format!("{messages_uri}/{message_id}");
+
+    // The other participant cannot edit or delete the author's message.
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        &message_uri,
+        Some(&bob_token),
+        json!({"ciphertext_b64":"ZWRpdGVkLXRleHQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &message_uri,
+        Some(&bob_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The author edits: the stored ciphertext is replaced.
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        &message_uri,
+        Some(&alice_token),
+        json!({"ciphertext_b64":"ZWRpdGVkLXRleHQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ciphertext_b64"], "ZWRpdGVkLXRleHQ=");
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &messages_uri,
+        Some(&bob_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = body.as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["ciphertext_b64"], "ZWRpdGVkLXRleHQ=");
+
+    // The author deletes: the message disappears, a second delete 404s.
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &message_uri,
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &messages_uri,
+        Some(&bob_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &message_uri,
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

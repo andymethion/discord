@@ -13,7 +13,8 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::conversations::{
     CreateDirectConversationRequest, DirectConversationResponse, DirectMessageSummary,
-    PendingWelcomeSummary, SendDirectMessageRequest, StoreWelcomeRequest, StoreWelcomeResponse,
+    EditDirectMessageRequest, PendingWelcomeSummary, SendDirectMessageRequest, StoreWelcomeRequest,
+    StoreWelcomeResponse,
 };
 use uuid::Uuid;
 
@@ -217,6 +218,68 @@ pub async fn send_direct_message_handler(
     )
     .await;
     Ok((StatusCode::CREATED, Json(summary)))
+}
+
+pub async fn edit_direct_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((conversation_id, message_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<EditDirectMessageRequest>,
+) -> ApiResult<Json<DirectMessageSummary>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
+    let record = crate::conversations::edit_direct_message(
+        &state.pool,
+        scylla,
+        conversation_id,
+        user.user_id,
+        message_id,
+        &ciphertext,
+    )
+    .await
+    .map_err(map_conversation_error)?;
+    let summary = direct_summary(&record);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::direct_message_updated(summary.clone()),
+    )
+    .await;
+    Ok(Json(summary))
+}
+
+pub async fn delete_direct_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((conversation_id, message_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let record = crate::conversations::delete_direct_message(
+        &state.pool,
+        scylla,
+        conversation_id,
+        user.user_id,
+        message_id,
+    )
+    .await
+    .map_err(map_conversation_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::direct_message_deleted(direct_summary(&record)),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, serde::Deserialize)]
