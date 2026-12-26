@@ -2664,10 +2664,53 @@ impl HomeScreen {
             )
     }
 
+    /// Scrolls the current list to a message, loading older pages
+    /// (bounded) until it appears.
+    fn jump_to_message(&mut self, message_id: &str) {
+        for _ in 0..20 {
+            let ids: Vec<String> = match self.mode {
+                HomeMode::Servers => {
+                    if self.selected_server_encrypted() {
+                        self.encrypted_messages
+                            .iter()
+                            .map(|message| message.id.clone())
+                            .collect()
+                    } else {
+                        self.messages
+                            .iter()
+                            .map(|message| message.id.clone())
+                            .collect()
+                    }
+                }
+                HomeMode::Direct => self
+                    .direct_messages
+                    .iter()
+                    .map(|message| message.id.clone())
+                    .collect(),
+                HomeMode::Groups => self
+                    .group_messages
+                    .iter()
+                    .map(|message| message.id.clone())
+                    .collect(),
+            };
+            if let Some(ix) = reply_jump_index(&ids, message_id) {
+                self.active_scroll_handle()
+                    .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                return;
+            }
+            if self.history_exhausted {
+                break;
+            }
+            self.load_older_messages();
+        }
+        self.status = "Message not in loaded history".to_string();
+    }
+
     fn search_results_list(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut list = div().flex().flex_col().gap_1().px_4();
         for hit in &self.message_search_results {
             let channel_id = hit.channel_id.clone();
+            let hit_message_id = hit.message_id.clone();
             let body = hit.body.clone();
             list = list.child(
                 div()
@@ -2683,6 +2726,7 @@ impl HomeScreen {
                         {
                             screen.select_channel(channel_id.clone(), cx);
                         }
+                        screen.jump_to_message(&hit_message_id);
                         screen.status = body.clone();
                         cx.notify();
                     }))
