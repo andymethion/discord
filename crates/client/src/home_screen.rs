@@ -2981,6 +2981,9 @@ impl HomeScreen {
             return Ok(Vec::new());
         }
         let bytes = std::fs::read(&path).map_err(|error| format!("read {path}: {error}"))?;
+        if attachment_too_large(bytes.len()) {
+            return Err("attachment is larger than 100 MB".to_string());
+        }
         let filename = std::path::Path::new(&path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -5750,6 +5753,12 @@ fn author_line(
                     edited_suffix(edited_at_ms)
                 )),
         )
+}
+
+pub(crate) const MAX_ATTACHMENT_BYTES: usize = 100 * 1024 * 1024;
+
+fn attachment_too_large(size_bytes: usize) -> bool {
+    size_bytes > MAX_ATTACHMENT_BYTES
 }
 
 pub(crate) fn guess_content_type(path: &str) -> &'static str {
@@ -9547,16 +9556,17 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
-        category_move_label, decode_image, edited_suffix, first_unread_render_index,
-        format_datetime_ms, format_time_ms, format_typing_summary, forward_targets,
-        group_reactions, guess_content_type, is_continuation, is_double_click_count,
-        is_quick_switch_keystroke, is_shortcuts_help_key, media_toggle_action,
-        newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
-        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode,
-        HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind,
+        active_typing_ids, append_older_page, attachment_download_name, attachment_too_large,
+        auto_load_fires, category_move_label, decode_image, edited_suffix,
+        first_unread_render_index, format_datetime_ms, format_time_ms, format_typing_summary,
+        forward_targets, group_reactions, guess_content_type, is_continuation,
+        is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
+        media_toggle_action, newest_scroll_target, oldest_created_ms, quick_move_selection,
+        quick_targets, reply_jump_index, server_unread_totals, sort_members_by_role,
+        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
+        track_action_published, typing_due, unique_download_path, unread_total_for_kind,
+        ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, MediaToggleAction, QuickTarget,
+        QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -9641,6 +9651,14 @@ mod tests {
         assert_eq!(quick_move_selection(2, -1, 3), 1);
         assert_eq!(quick_move_selection(5, 1, 0), 0);
         assert_eq!(quick_move_selection(9, 1, 3), 2);
+    }
+
+    #[test]
+    fn attachment_size_limit_rules() {
+        assert_eq!(MAX_ATTACHMENT_BYTES, 100 * 1024 * 1024);
+        assert!(!attachment_too_large(0));
+        assert!(!attachment_too_large(MAX_ATTACHMENT_BYTES));
+        assert!(attachment_too_large(MAX_ATTACHMENT_BYTES + 1));
     }
 
     #[test]
