@@ -9275,6 +9275,7 @@ mod tests {
                     ];
                     screen.selected_channel_id = Some("chan1".to_string());
                     screen.show_server_tools = true;
+                    screen.show_new_server = true;
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
                             user_id: "user-owner".to_string(),
