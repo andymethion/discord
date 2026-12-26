@@ -648,6 +648,230 @@ pub async fn set_channel_topic(
     }
 }
 
+pub const MAX_PINS_PER_CHANNEL: i64 = 50;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinnedMessageRecord {
+    pub message_id: Uuid,
+    pub kind: String,
+    pub pinned_by: Uuid,
+    pub pinned_by_display_name: String,
+    pub pinned_at_ms: i64,
+    pub author_id: Uuid,
+    pub author_display_name: String,
+    pub body: Option<String>,
+    pub ciphertext: Option<Vec<u8>>,
+    pub message_created_at_ms: i64,
+}
+
+async fn user_display_name(pool: &PgPool, user_id: Uuid) -> Result<String, ServerError> {
+    let name: Option<String> = sqlx::query_scalar("SELECT display_name FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(name.unwrap_or_else(|| user_id.to_string()))
+}
+
+async fn resolve_pinned_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    channel_id: Uuid,
+    message_id: Uuid,
+    kind: &str,
+) -> Result<Option<PinnedMessageRecord>, ServerError> {
+    let pin_row: Option<(Uuid, i64)> = sqlx::query_as(
+        "SELECT pinned_by, (extract(epoch from created_at) * 1000)::bigint FROM pinned_messages WHERE channel_id = $1 AND message_id = $2",
+    )
+    .bind(channel_id)
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((pinned_by, pinned_at_ms)) = pin_row else {
+        return Ok(None);
+    };
+    let (author_id, body, ciphertext, message_created_at_ms) = if kind == "encrypted" {
+        match find_encrypted_channel_message(scylla, channel_id, message_id).await? {
+            Some(record) => (
+                record.sender_user_id,
+                None,
+                Some(record.ciphertext),
+                record.created_at_ms,
+            ),
+            None => return Ok(None),
+        }
+    } else {
+        let result = scylla
+            .query_unpaged(
+                "SELECT author_id, body, created_at_ms FROM discord.messages WHERE channel_id = ? AND id = ? AND deleted_at_ms IS NULL LIMIT 1 ALLOW FILTERING",
+                (channel_id, message_id),
+            )
+            .await
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let rows_result = result
+            .into_rows_result()
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let rows = rows_result
+            .rows::<(Uuid, String, i64)>()
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let mut found = None;
+        for row in rows {
+            let (author_id, body, created_at_ms) =
+                row.map_err(|error| ServerError::Store(error.to_string()))?;
+            found = Some((author_id, body, created_at_ms));
+        }
+        match found {
+            Some((author_id, body, created_at_ms)) => (author_id, Some(body), None, created_at_ms),
+            None => return Ok(None),
+        }
+    };
+    Ok(Some(PinnedMessageRecord {
+        message_id,
+        kind: kind.to_string(),
+        pinned_by,
+        pinned_by_display_name: user_display_name(pool, pinned_by).await?,
+        pinned_at_ms,
+        author_id,
+        author_display_name: user_display_name(pool, author_id).await?,
+        body,
+        ciphertext,
+        message_created_at_ms,
+    }))
+}
+
+pub async fn pin_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+    kind: &str,
+) -> Result<PinnedMessageRecord, ServerError> {
+    require_server_admin(pool, server_id, actor_user_id).await?;
+    if kind != "text" && kind != "encrypted" {
+        return Err(ServerError::Validation {
+            field: "kind",
+            message: "must be text or encrypted".to_string(),
+        });
+    }
+    // The message must exist (and, for encrypted channels, the actor must
+    // be a member of the encrypted channel).
+    if kind == "encrypted" {
+        require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
+        if find_encrypted_channel_message(scylla, channel_id, message_id)
+            .await?
+            .is_none()
+        {
+            return Err(ServerError::ChannelNotFound);
+        }
+    } else if resolve_text_message_exists(scylla, channel_id, message_id).await? {
+        // exists; fall through
+    } else {
+        return Err(ServerError::ChannelNotFound);
+    }
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT pinned_by FROM pinned_messages WHERE channel_id = $1 AND message_id = $2",
+    )
+    .bind(channel_id)
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await?;
+    if existing.is_none() {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pinned_messages WHERE channel_id = $1")
+                .bind(channel_id)
+                .fetch_one(pool)
+                .await?;
+        if count >= MAX_PINS_PER_CHANNEL {
+            return Err(ServerError::Validation {
+                field: "pins",
+                message: "channel already has the maximum number of pinned messages".to_string(),
+            });
+        }
+        sqlx::query(
+            "INSERT INTO pinned_messages (channel_id, message_id, kind, pinned_by) VALUES ($1, $2, $3, $4) ON CONFLICT (channel_id, message_id) DO NOTHING",
+        )
+        .bind(channel_id)
+        .bind(message_id)
+        .bind(kind)
+        .bind(actor_user_id)
+        .execute(pool)
+        .await?;
+    }
+    resolve_pinned_message(pool, scylla, channel_id, message_id, kind)
+        .await?
+        .ok_or(ServerError::ChannelNotFound)
+}
+
+async fn resolve_text_message_exists(
+    scylla: &scylla::client::session::Session,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> Result<bool, ServerError> {
+    let result = scylla
+        .query_unpaged(
+            "SELECT created_at_ms FROM discord.messages WHERE channel_id = ? AND id = ? AND deleted_at_ms IS NULL LIMIT 1 ALLOW FILTERING",
+            (channel_id, message_id),
+        )
+        .await
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    let mut rows = rows_result
+        .rows::<(i64,)>()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    Ok(rows.next().is_some())
+}
+
+pub async fn unpin_message(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+) -> Result<(), ServerError> {
+    require_server_admin(pool, server_id, actor_user_id).await?;
+    let result =
+        sqlx::query("DELETE FROM pinned_messages WHERE channel_id = $1 AND message_id = $2")
+            .bind(channel_id)
+            .bind(message_id)
+            .execute(pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::ChannelNotFound);
+    }
+    Ok(())
+}
+
+pub async fn list_pinned_messages(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+) -> Result<Vec<PinnedMessageRecord>, ServerError> {
+    let membership = get_server_with_role(pool, server_id, actor_user_id).await?;
+    if !channel_accessible_by(pool, channel_id, actor_user_id, &membership.role).await? {
+        return Err(ServerError::Forbidden);
+    }
+    let pins: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT message_id, kind FROM pinned_messages WHERE channel_id = $1 ORDER BY created_at DESC, message_id",
+    )
+    .bind(channel_id)
+    .fetch_all(pool)
+    .await?;
+    let mut records = Vec::new();
+    for (message_id, kind) in pins {
+        if let Some(record) =
+            resolve_pinned_message(pool, scylla, channel_id, message_id, &kind).await?
+        {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
 pub async fn require_encrypted_channel_member(
     pool: &PgPool,
     server_id: Uuid,

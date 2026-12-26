@@ -1195,6 +1195,63 @@ pub fn delete_encrypted_channel_message(
     Ok(())
 }
 
+pub fn pin_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+    kind: &str,
+) -> Result<discord_core::servers::PinnedMessageSummary, String> {
+    let request = discord_core::servers::PinMessageRequest {
+        message_id: message_id.to_string(),
+        kind: kind.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/pins"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn unpin_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}/pins/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_pinned_messages(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<Vec<discord_core::servers::PinnedMessageSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/pins"),
+        None,
+        Some(access_token),
+    )
+}
+
 pub fn list_encrypted_channel_messages(
     base_url: &str,
     access_token: &str,

@@ -204,6 +204,30 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn channel_pinned(channel_id: &str) -> Self {
+        Self {
+            event_type: "channel.pinned".to_string(),
+            channel_id: channel_id.to_string(),
+            author_id: None,
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+        }
+    }
+
+    pub fn channel_unpinned(channel_id: &str) -> Self {
+        Self {
+            event_type: "channel.unpinned".to_string(),
+            channel_id: channel_id.to_string(),
+            author_id: None,
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+        }
+    }
+
     pub fn typing_start(channel_id: &str, author_id: &str) -> Self {
         Self {
             event_type: "typing.start".to_string(),

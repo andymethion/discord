@@ -931,6 +931,105 @@ pub async fn delete_encrypted_channel_message_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn pinned_summary(
+    record: &crate::servers::PinnedMessageRecord,
+) -> discord_core::servers::PinnedMessageSummary {
+    discord_core::servers::PinnedMessageSummary {
+        message_id: record.message_id.to_string(),
+        kind: record.kind.clone(),
+        pinned_by: record.pinned_by.to_string(),
+        pinned_by_display_name: record.pinned_by_display_name.clone(),
+        pinned_at_ms: record.pinned_at_ms,
+        author_id: record.author_id.to_string(),
+        author_display_name: record.author_display_name.clone(),
+        body: record.body.clone(),
+        ciphertext_b64: record
+            .ciphertext
+            .as_deref()
+            .map(|bytes| STANDARD.encode(bytes)),
+        message_created_at_ms: record.message_created_at_ms,
+    }
+}
+
+pub async fn pin_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::PinMessageRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let message_id = Uuid::parse_str(&request.message_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "message_id must be a uuid",
+        )
+    })?;
+    let record = crate::servers::pin_message(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        message_id,
+        &request.kind,
+    )
+    .await
+    .map_err(map_server_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::channel_pinned(&channel_id.to_string()),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(pinned_summary(&record))))
+}
+
+pub async fn unpin_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, message_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::unpin_message(&state.pool, server_id, channel_id, user.user_id, message_id)
+        .await
+        .map_err(map_server_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::channel_unpinned(&channel_id.to_string()),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_pinned_messages_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<discord_core::servers::PinnedMessageSummary>>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let records = crate::servers::list_pinned_messages(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(records.iter().map(pinned_summary).collect()))
+}
+
 pub async fn send_encrypted_channel_message_handler(
     State(state): State<AppState>,
     user: AuthUser,

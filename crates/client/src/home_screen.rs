@@ -5,7 +5,7 @@ use discord_core::auth::{DeviceSummary, UserSummary};
 use discord_core::conversations::{DirectConversationListItem, DirectMessageSummary};
 use discord_core::groups::{GroupMessageSummary, GroupSummary};
 use discord_core::messages::MessageSummary;
-use discord_core::servers::{ChannelSummary, MemberSummary, ServerSummary};
+use discord_core::servers::{ChannelSummary, MemberSummary, PinnedMessageSummary, ServerSummary};
 use gpui::{
     div, rgba, uniform_list, AppContext, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window,
@@ -121,6 +121,9 @@ pub struct HomeScreen {
     online_users: std::collections::HashSet<String>,
     last_typing_sent_ms: Option<i64>,
     typing_authors: std::collections::HashMap<String, i64>,
+    pinned_messages: Vec<PinnedMessageSummary>,
+    pinned_plaintext: std::collections::HashMap<String, String>,
+    show_pinned: bool,
     last_composer_snapshot: String,
     status: String,
 }
@@ -234,6 +237,9 @@ impl HomeScreen {
             online_users: std::collections::HashSet::new(),
             last_typing_sent_ms: None,
             typing_authors: std::collections::HashMap::new(),
+            pinned_messages: Vec::new(),
+            pinned_plaintext: std::collections::HashMap::new(),
+            show_pinned: false,
             last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
@@ -544,7 +550,9 @@ impl HomeScreen {
             }
         }
         self.refresh_voice_participants();
+        self.show_pinned = false;
         self.load_messages();
+        self.load_pins();
         self.start_realtime_listener(cx);
         cx.notify();
     }
@@ -910,6 +918,14 @@ impl HomeScreen {
                     HomeMode::Groups => self.load_group_messages(),
                 }
                 self.refresh_unread_counters();
+                return;
+            }
+            "channel.pinned" | "channel.unpinned" => {
+                if self.mode == HomeMode::Servers
+                    && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
+                {
+                    self.load_pins();
+                }
                 return;
             }
             "typing.start" => {
@@ -1544,6 +1560,210 @@ impl HomeScreen {
         } else {
             div().into_any_element()
         }
+    }
+
+    fn can_manage_pins(&self) -> bool {
+        self.servers
+            .iter()
+            .find(|server| Some(&server.id) == self.selected_server_id.as_ref())
+            .map(|server| server.role == "owner" || server.role == "admin")
+            .unwrap_or(false)
+    }
+
+    fn load_pins(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.pinned_messages.clear();
+            self.pinned_plaintext.clear();
+            return;
+        };
+        match auth_api::list_pinned_messages(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(pins) => {
+                let mut plaintext = std::collections::HashMap::new();
+                if self.selected_server_encrypted() {
+                    if let Some(mls_id) = self.channel_mls_id.clone() {
+                        if let Ok(provider) = crate::mls_keys::MlsProvider::open(
+                            &crate::mls_keys::default_provider_path(),
+                        ) {
+                            if let Ok(commits) = auth_api::list_channel_commits(
+                                &self.server_url,
+                                &self.access_token,
+                                &server_id,
+                                &channel_id,
+                            ) {
+                                for commit in &commits {
+                                    if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                                        let _ = crate::mls_session::apply_commit(
+                                            &provider,
+                                            &mls_id,
+                                            &commit_bytes,
+                                        );
+                                    }
+                                }
+                            }
+                            for pin in &pins {
+                                if let Some(ciphertext_b64) = &pin.ciphertext_b64 {
+                                    if let Ok(bytes) = STANDARD.decode(ciphertext_b64) {
+                                        if let Ok(decrypted) = crate::mls_session::decrypt_direct(
+                                            &provider, &mls_id, &bytes,
+                                        ) {
+                                            plaintext.insert(
+                                                pin.message_id.clone(),
+                                                String::from_utf8_lossy(&decrypted).into_owned(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                self.pinned_messages = pins;
+                self.pinned_plaintext = plaintext;
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn pin_message_action(&mut self, message_id: String, kind: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::pin_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &message_id,
+            &kind,
+        ) {
+            Ok(_) => {
+                self.status = "Message pinned".to_string();
+                self.load_pins();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn unpin_message_action(&mut self, message_id: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::unpin_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &message_id,
+        ) {
+            Ok(()) => {
+                self.status = "Message unpinned".to_string();
+                self.load_pins();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn pinned_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut panel = div()
+            .w_full()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .border_b_1()
+            .border_color(rgba(0xffffff22));
+        if self.pinned_messages.is_empty() {
+            return panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child("No pinned messages yet"),
+            );
+        }
+        let can_manage = self.can_manage_pins();
+        for pin in &self.pinned_messages {
+            let body_text = pin
+                .body
+                .clone()
+                .or_else(|| self.pinned_plaintext.get(&pin.message_id).cloned())
+                .unwrap_or_else(|| "[encrypted message]".to_string());
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .gap_3()
+                .child(avatar_circle(&pin.author_id, &pin.author_display_name))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(rgba(author_color(&pin.author_id)))
+                                        .child(pin.author_display_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                                        .child(format_time_ms(pin.message_created_at_ms)),
+                                ),
+                        )
+                        .child(div().child(body_text))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                .child(format!("Pinned by {}", pin.pinned_by_display_name)),
+                        ),
+                );
+            if can_manage {
+                let unpin_id = pin.message_id.clone();
+                row = row.child(
+                    div()
+                        .id(format!("unpin-{}", pin.message_id))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::BG_PANEL))
+                        .text_xs()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.unpin_message_action(unpin_id.clone(), cx)
+                        }))
+                        .child("Unpin"),
+                );
+            }
+            panel = panel.child(row);
+        }
+        panel
     }
 
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
@@ -6746,6 +6966,40 @@ impl Render for HomeScreen {
                                 } else {
                                     div().into_any_element()
                                 })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px_4()
+                                        .py_2()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .id("toggle-pinned")
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgba(crate::theme::BG_RAISED))
+                                                .text_sm()
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.show_pinned =
+                                                        !screen.show_pinned;
+                                                    cx.notify();
+                                                }))
+                                                .child(format!(
+                                                    "Pinned ({})",
+                                                    self.pinned_messages.len()
+                                                )),
+                                        ),
+                                )
+                                .child(if self.show_pinned {
+                                    self.pinned_panel(cx).into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
                                 .child(div().flex_1().child(if self.selected_server_encrypted() {
                                     if self.encrypted_messages.is_empty() {
                                         div()
@@ -6823,6 +7077,33 @@ impl Render for HomeScreen {
                                                         content = content.child(screen.attachment_element(file_id, screen.channel_mls_id.clone(), cx));
                                                     }
                                                     content = content.child(chips);
+                                    if screen.can_manage_pins() {
+                                        let pin_id = message.id.clone();
+                                        content = content.child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .id(format!("pin-{}", message.id))
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff22))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(move |screen, _, _, cx| {
+                                                            screen.pin_message_action(
+                                                                pin_id.clone(),
+                                                                "encrypted".to_string(),
+                                                                cx,
+                                                            )
+                                                        }))
+                                                        .child("Pin"),
+                                                ),
+                                        );
+                                    }
                                     if message.sender_user_id == screen.current_user_id {
                                         if screen.editing_message_id.as_deref()
                                             == Some(message.id.as_str())
@@ -7040,6 +7321,33 @@ impl Render for HomeScreen {
                                                     cx,
                                                 ));
 
+                                                if screen.can_manage_pins() {
+                                                    let pin_id = message.id.clone();
+                                                    item = item.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .id(format!("pin-{}", message.id))
+                                                                    .px_2()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0xffffff22))
+                                                                    .text_sm()
+                                                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                        screen.pin_message_action(
+                                                                            pin_id.clone(),
+                                                                            "text".to_string(),
+                                                                            cx,
+                                                                        )
+                                                                    }))
+                                                                    .child("Pin"),
+                                                            ),
+                                                    );
+                                                }
                                                 if screen.editing_message_id.as_deref()
                                                     == Some(message.id.as_str())
                                                 {
@@ -7702,6 +8010,19 @@ mod tests {
                             reply_to_id: None,
                         },
                     ];
+                    screen.pinned_messages = vec![discord_core::servers::PinnedMessageSummary {
+                        message_id: "msg2".to_string(),
+                        kind: "text".to_string(),
+                        pinned_by: "user-owner".to_string(),
+                        pinned_by_display_name: "Moi".to_string(),
+                        pinned_at_ms: 3_800_000,
+                        author_id: "user2".to_string(),
+                        author_display_name: "Marie Dupont".to_string(),
+                        body: Some("Merci, tout fonctionne parfaitement.".to_string()),
+                        ciphertext_b64: None,
+                        message_created_at_ms: 3_780_000,
+                    }];
+                    screen.show_pinned = true;
                     screen.status = "2 message(s)".to_string();
                     screen
                 })

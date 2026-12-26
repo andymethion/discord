@@ -227,6 +227,28 @@ pub struct EditEncryptedChannelMessageRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PinMessageRequest {
+    pub message_id: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PinnedMessageSummary {
+    pub message_id: String,
+    pub kind: String,
+    pub pinned_by: String,
+    pub pinned_by_display_name: String,
+    pub pinned_at_ms: i64,
+    pub author_id: String,
+    pub author_display_name: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub ciphertext_b64: Option<String>,
+    pub message_created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EncryptedChannelMessageSummary {
     pub id: String,
     pub channel_id: String,

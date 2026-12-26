@@ -736,3 +736,154 @@ async fn author_can_edit_and_delete_encrypted_channel_message() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn author_can_pin_encrypted_channel_message() {
+    use discord_server::db::scylla::{connect_session, run_scylla_schema};
+    use std::sync::Arc;
+
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&scylla).await.unwrap();
+
+    let state = AppState {
+        pool: pool.clone(),
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let owner = register_user(
+        &pool,
+        NewUser {
+            email: "wendy@example.com".to_string(),
+            username: "wendy".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let member = register_user(
+        &pool,
+        NewUser {
+            email: "yann@example.com".to_string(),
+            username: "yann".to_string(),
+            display_name: None,
+            password: "super-secret-password".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let login = |email: &'static str| {
+        let state = state.clone();
+        async move {
+            let (status, body) = call(
+                state,
+                "POST",
+                "/auth/login",
+                None,
+                json!({"email": email, "password":"super-secret-password"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            body["access_token"].as_str().unwrap().to_string()
+        }
+    };
+    let owner_token = login("wendy@example.com").await;
+    let member_token = login("yann@example.com").await;
+
+    let server = create_server(
+        &pool,
+        owner.id,
+        "Wendy's community",
+        EncryptionMode::Encrypted,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(server.id)
+        .bind(member.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let channel = create_channel(&pool, server.id, owner.id, "general")
+        .await
+        .unwrap();
+
+    let uri = format!(
+        "/servers/{}/channels/{}/encrypted-messages",
+        server.id, channel.id
+    );
+    let pins_uri = format!("/servers/{}/channels/{}/pins", server.id, channel.id);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &uri,
+        Some(&owner_token),
+        json!({"ciphertext_b64":"Y2lwaGVyLXRleHQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let message_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &pins_uri,
+        Some(&owner_token),
+        json!({"message_id": message_id, "kind": "encrypted"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["kind"], "encrypted");
+    assert_eq!(body["ciphertext_b64"], "Y2lwaGVyLXRleHQ=");
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &pins_uri,
+        Some(&member_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pins = body.as_array().unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0]["ciphertext_b64"], "Y2lwaGVyLXRleHQ=");
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("{pins_uri}/{message_id}"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &pins_uri,
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}
