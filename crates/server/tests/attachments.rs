@@ -614,3 +614,127 @@ async fn avatar_upload_complete_and_shared_download() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and Garage (TEST_S3_ACCESS_KEY_ID / TEST_S3_SECRET_ACCESS_KEY)"]
+async fn server_icon_upload_and_member_download() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let access_key_id =
+        std::env::var("TEST_S3_ACCESS_KEY_ID").expect("TEST_S3_ACCESS_KEY_ID must be set");
+    let secret_access_key =
+        std::env::var("TEST_S3_SECRET_ACCESS_KEY").expect("TEST_S3_SECRET_ACCESS_KEY must be set");
+    let mut config = Config::from_vars(HashMap::new()).unwrap();
+    config.s3_access_key_id = Some(access_key_id);
+    config.s3_secret_access_key = Some(secret_access_key);
+    let s3 = discord_server::db::s3::build_s3_client(&config).expect("s3 client");
+
+    let state = AppState {
+        pool,
+        config,
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: Some(s3),
+    };
+
+    let (owner_token, _owner_id) =
+        register_with_id(state.clone(), "greta@example.com", "greta").await;
+    let (member_token, _member_id) =
+        register_with_id(state.clone(), "hans@example.com", "hans").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name":"Icon club","encryption_mode":"unencrypted"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+    assert!(body["icon_file_id"].is_null());
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({"max_uses": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let code = body["code"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&member_token),
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Only the owner may presign a server icon.
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/icon/presign"),
+        Some(&member_token),
+        json!({"filename":"i.png","content_type":"image/png","size_bytes":4}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/icon/presign"),
+        Some(&owner_token),
+        json!({"filename":"icon.png","content_type":"image/png","size_bytes":4}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let file_id = body["file_id"].as_str().unwrap().to_string();
+    let upload_url = body["upload_url"].as_str().unwrap().to_string();
+    assert_eq!(put_presigned(&upload_url, "image/png", b"1234"), 200);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/icon/complete"),
+        Some(&owner_token),
+        json!({"file_id": file_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["icon_file_id"], file_id.as_str());
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/servers",
+        Some(&member_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let servers = body.as_array().unwrap();
+    assert_eq!(servers[0]["icon_file_id"], file_id.as_str());
+
+    let (status, _) = call(
+        state.clone(),
+        "GET",
+        &format!("/files/{file_id}/download-url"),
+        Some(&member_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

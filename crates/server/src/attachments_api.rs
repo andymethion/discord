@@ -524,6 +524,9 @@ async fn can_access_file(state: &AppState, record: &FileRecord, actor_id: Uuid) 
                 .map_err(internal)?
             }
         }
+        "server" => get_server_with_role(&state.pool, record.context_id, actor_id)
+            .await
+            .is_ok(),
         _ => false,
     };
     if allowed {

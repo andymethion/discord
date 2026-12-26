@@ -19,6 +19,8 @@ pub struct ServerSummary {
     pub encryption_mode: String,
     pub owner_id: String,
     pub role: String,
+    #[serde(default)]
+    pub icon_file_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

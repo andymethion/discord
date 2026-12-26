@@ -59,6 +59,7 @@ pub struct ServerRecord {
     pub name: String,
     pub encryption_mode: String,
     pub owner_id: Uuid,
+    pub icon_file_id: Option<Uuid>,
 }
 
 pub fn validate_server_name(name: &str) -> Result<String, ServerError> {
@@ -82,7 +83,7 @@ pub async fn create_server(
     let mut tx = pool.begin().await?;
 
     let server = sqlx::query_as::<_, ServerRecord>(
-        "INSERT INTO servers (name, encryption_mode, owner_id) VALUES ($1, $2, $3) RETURNING id, name, encryption_mode, owner_id",
+        "INSERT INTO servers (name, encryption_mode, owner_id) VALUES ($1, $2, $3) RETURNING id, name, encryption_mode, owner_id, icon_file_id",
     )
     .bind(&name)
     .bind(encryption_mode.as_str())
@@ -415,7 +416,7 @@ pub async fn join_server_by_invite(
     }
 
     let server = sqlx::query_as::<_, ServerRecord>(
-        "SELECT id, name, encryption_mode, owner_id FROM servers WHERE id = $1",
+        "SELECT id, name, encryption_mode, owner_id, icon_file_id FROM servers WHERE id = $1",
     )
     .bind(invite.server_id)
     .fetch_one(&mut *tx)
@@ -432,6 +433,7 @@ pub struct ServerWithRole {
     pub encryption_mode: String,
     pub owner_id: Uuid,
     pub role: String,
+    pub icon_file_id: Option<Uuid>,
 }
 
 pub async fn get_server_with_role(
@@ -440,7 +442,7 @@ pub async fn get_server_with_role(
     user_id: Uuid,
 ) -> Result<ServerWithRole, ServerError> {
     sqlx::query_as::<_, ServerWithRole>(
-        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role FROM servers s JOIN server_members m ON m.server_id = s.id WHERE s.id = $1 AND m.user_id = $2",
+        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role, s.icon_file_id FROM servers s JOIN server_members m ON m.server_id = s.id WHERE s.id = $1 AND m.user_id = $2",
     )
     .bind(server_id)
     .bind(user_id)
@@ -454,7 +456,7 @@ pub async fn list_servers_for_user(
     user_id: Uuid,
 ) -> Result<Vec<ServerWithRole>, ServerError> {
     let servers = sqlx::query_as::<_, ServerWithRole>(
-        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role FROM servers s JOIN server_members m ON m.server_id = s.id WHERE m.user_id = $1 ORDER BY s.created_at, s.id",
+        "SELECT s.id, s.name, s.encryption_mode, s.owner_id, m.role, s.icon_file_id FROM servers s JOIN server_members m ON m.server_id = s.id WHERE m.user_id = $1 ORDER BY s.created_at, s.id",
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -558,7 +560,7 @@ pub async fn rename_server(
     require_server_owner(pool, server_id, actor_id).await?;
     let name = validate_server_name(name)?;
     let record = sqlx::query_as::<_, ServerRecord>(
-        "UPDATE servers SET name = $1 WHERE id = $2 RETURNING id, name, encryption_mode, owner_id",
+        "UPDATE servers SET name = $1 WHERE id = $2 RETURNING id, name, encryption_mode, owner_id, icon_file_id",
     )
     .bind(name)
     .bind(server_id)
@@ -647,6 +649,40 @@ pub async fn set_channel_topic(
     match record {
         Some(record) => Ok(record),
         None => Err(ServerError::ChannelNotFound),
+    }
+}
+
+pub async fn set_server_icon(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    file_id: Uuid,
+) -> Result<ServerRecord, ServerError> {
+    require_server_owner(pool, server_id, actor_id).await?;
+    let file = crate::files::get_file(pool, file_id)
+        .await
+        .map_err(ServerError::Database)?;
+    let valid = file.as_ref().is_some_and(|file| {
+        file.uploader_id == actor_id
+            && file.context_kind == "server"
+            && file.context_id == server_id
+    });
+    if !valid {
+        return Err(ServerError::Validation {
+            field: "file_id",
+            message: "file is not a server icon upload by this user".to_string(),
+        });
+    }
+    let record = sqlx::query_as::<_, ServerRecord>(
+        "UPDATE servers SET icon_file_id = $1 WHERE id = $2 RETURNING id, name, encryption_mode, owner_id, icon_file_id",
+    )
+    .bind(file_id)
+    .bind(server_id)
+    .fetch_optional(pool)
+    .await?;
+    match record {
+        Some(record) => Ok(record),
+        None => Err(ServerError::ServerNotFound),
     }
 }
 

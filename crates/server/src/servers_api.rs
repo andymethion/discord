@@ -81,6 +81,7 @@ fn server_summary(server: &ServerWithRole) -> ServerSummary {
         encryption_mode: server.encryption_mode.clone(),
         owner_id: server.owner_id.to_string(),
         role: server.role.clone(),
+        icon_file_id: server.icon_file_id.map(|id| id.to_string()),
     }
 }
 
@@ -91,6 +92,7 @@ fn created_summary(record: &ServerRecord, role: &str) -> ServerSummary {
         encryption_mode: record.encryption_mode.clone(),
         owner_id: record.owner_id.to_string(),
         role: role.to_string(),
+        icon_file_id: record.icon_file_id.map(|id| id.to_string()),
     }
 }
 
@@ -133,6 +135,52 @@ pub async fn create_server_handler(
         .await
         .map_err(map_server_error)?;
     Ok((StatusCode::CREATED, Json(created_summary(&server, "owner"))))
+}
+
+pub async fn presign_server_icon_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(request): Json<discord_core::servers::PresignAttachmentRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let membership = crate::servers::get_server_with_role(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    if membership.role != "owner" {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only the server owner can change the icon",
+        ));
+    }
+    if request.size_bytes > 2_000_000 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "icon size_bytes must be at most 2000000",
+        ));
+    }
+    crate::attachments_api::presign_for_context(&state, user.user_id, "server", server_id, &request)
+        .await
+}
+
+pub async fn complete_server_icon_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+    Json(request): Json<discord_core::auth::CompleteAvatarRequest>,
+) -> ApiResult<Json<ServerSummary>> {
+    let file_id = Uuid::parse_str(&request.file_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "file_id must be a uuid",
+        )
+    })?;
+    let record = crate::servers::set_server_icon(&state.pool, server_id, user.user_id, file_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(created_summary(&record, "owner")))
 }
 
 pub async fn rename_server_handler(

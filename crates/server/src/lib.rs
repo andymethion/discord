@@ -107,6 +107,14 @@ pub fn app(state: AppState) -> Router {
                 .delete(servers_api::delete_server_handler),
         )
         .route(
+            "/servers/{id}/icon/presign",
+            axum::routing::post(servers_api::presign_server_icon_handler),
+        )
+        .route(
+            "/servers/{id}/icon/complete",
+            axum::routing::post(servers_api::complete_server_icon_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}",
             axum::routing::patch(servers_api::rename_channel_handler)
                 .delete(servers_api::delete_channel_handler),
