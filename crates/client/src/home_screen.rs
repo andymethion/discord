@@ -52,6 +52,7 @@ pub struct HomeScreen {
     voice_camera_published: bool,
     voice_speaking_snapshot: std::collections::HashSet<String>,
     voice_screen_published: bool,
+    voice_screen_capture_stopped: bool,
     show_server_tools: bool,
     show_emoji_picker: bool,
     history_exhausted: bool,
@@ -173,6 +174,7 @@ impl HomeScreen {
             voice_camera_published: false,
             voice_speaking_snapshot: std::collections::HashSet::new(),
             voice_screen_published: false,
+            voice_screen_capture_stopped: false,
             show_server_tools: false,
             show_emoji_picker: false,
             history_exhausted: false,
@@ -2315,6 +2317,7 @@ impl HomeScreen {
                         self.voice_camera_published = self.voice_camera_on;
                         client.set_screen_muted(!self.voice_screen_on);
                         self.voice_screen_published = self.voice_screen_on;
+                        self.voice_screen_capture_stopped = false;
                         self.voice_client = Some(client);
                         self.joined_voice_channel_id = Some(channel_id.clone());
                         self.refresh_voice_participants();
@@ -2360,6 +2363,7 @@ impl HomeScreen {
                 self.joined_voice_channel_id = None;
                 self.voice_camera_published = false;
                 self.voice_screen_published = false;
+                self.voice_screen_capture_stopped = false;
                 self.refresh_voice_participants();
                 self.status = "Left voice channel".to_string();
             }
@@ -5311,6 +5315,12 @@ fn thread_title_from_body(body: &str) -> String {
 
 /// Whether a video tile (keyed by LiveKit identity, "local" for our own
 /// camera) belongs to a currently-speaking participant.
+/// Whether the screen track can still be toggled live: published at
+/// join and its capture task has not been stopped by an earlier mute.
+fn screen_action_published(published: bool, capture_stopped: bool) -> bool {
+    published && !capture_stopped
+}
+
 fn tile_is_speaking(
     speaking: &std::collections::HashSet<String>,
     tile_identity: &str,
@@ -6035,14 +6045,18 @@ impl Render for HomeScreen {
                                     screen.status = "Screen share applies on next join".to_string();
                                 } else {
                                     match media_toggle_action(
-                                        screen.voice_screen_published,
+                                        screen_action_published(
+                                            screen.voice_screen_published,
+                                            screen.voice_screen_capture_stopped,
+                                        ),
                                         screen.voice_screen_on,
                                     ) {
                                         MediaToggleAction::Mute => {
                                             if let Some(client) = &screen.voice_client {
                                                 client.set_screen_muted(true);
                                             }
-                                            screen.status = "Screen share muted".to_string();
+                                            screen.voice_screen_capture_stopped = true;
+                                            screen.status = "Screen share stopped".to_string();
                                         }
                                         MediaToggleAction::Unmute => {
                                             if let Some(client) = &screen.voice_client {
@@ -7957,10 +7971,18 @@ mod tests {
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
         decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
         guess_content_type, is_continuation, media_toggle_action, newest_scroll_target,
-        oldest_created_ms, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due, unique_download_path,
-        HomeMode, HomeScreen, MediaToggleAction,
+        oldest_created_ms, screen_action_published, server_unread_totals, sort_members_by_role,
+        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due,
+        unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn screen_action_published_rules() {
+        assert!(screen_action_published(true, false));
+        assert!(!screen_action_published(true, true));
+        assert!(!screen_action_published(false, false));
+        assert!(!screen_action_published(false, true));
+    }
 
     #[test]
     fn tile_speaking_rules() {

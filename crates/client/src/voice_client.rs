@@ -254,6 +254,7 @@ struct RoomSession {
     events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
     frames: VideoFrames,
     speaking: SpeakingIdentities,
+    screen_stop: Arc<AtomicBool>,
     _silence_task: Option<tokio::task::JoinHandle<()>>,
     _video_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -325,6 +326,9 @@ impl RoomSession {
                     }
                 }
                 applied_screen_mute = Some(muted);
+                if muted {
+                    self.screen_stop.store(true, Ordering::SeqCst);
+                }
             }
             match tokio::time::timeout(Duration::from_millis(200), self.events.recv()).await {
                 Ok(Some(RoomEvent::TrackSubscribed {
@@ -596,6 +600,7 @@ async fn connect_room(
 
     let mut video_tasks = Vec::new();
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let screen_stop = Arc::new(AtomicBool::new(false));
     if camera {
         let source = NativeVideoSource::new(
             VideoResolution {
@@ -649,7 +654,7 @@ async fn connect_room(
             video_tasks.push(spawn_screen_capture(
                 source,
                 frames.clone(),
-                stop_flag.clone(),
+                screen_stop.clone(),
             ));
         }
     }
@@ -660,6 +665,7 @@ async fn connect_room(
         events,
         frames,
         speaking: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        screen_stop,
         _silence_task: silence_task,
         _video_tasks: video_tasks,
     })
