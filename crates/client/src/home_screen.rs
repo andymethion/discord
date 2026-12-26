@@ -130,6 +130,7 @@ pub struct HomeScreen {
     avatar_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
+    forwarding_body: Option<String>,
     last_composer_snapshot: String,
     status: String,
 }
@@ -252,6 +253,7 @@ impl HomeScreen {
             avatar_images: std::collections::HashMap::new(),
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
+            forwarding_body: None,
             last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
@@ -1914,6 +1916,158 @@ impl HomeScreen {
             panel = panel.child(row);
         }
         panel
+    }
+
+    fn forward_to_target(
+        &mut self,
+        kind: ForwardTargetKind,
+        target_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(body) = self.forwarding_body.clone() else {
+            return;
+        };
+        let Some(keys) = self.device_keys_or_status() else {
+            cx.notify();
+            return;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(mls_id) =
+            crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
+                .get(&target_id)
+                .cloned()
+        else {
+            self.status = "You have not joined that conversation yet".to_string();
+            cx.notify();
+            return;
+        };
+        let (_credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &mls_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let result = match kind {
+            ForwardTargetKind::Direct => auth_api::send_direct_message_with_attachments(
+                &self.server_url,
+                &self.access_token,
+                &target_id,
+                &ciphertext,
+                &[],
+                None,
+            )
+            .map(|_| ()),
+            ForwardTargetKind::Group => auth_api::send_group_message_with_attachments(
+                &self.server_url,
+                &self.access_token,
+                &target_id,
+                &ciphertext,
+                &[],
+                None,
+            )
+            .map(|_| ()),
+        };
+        match result {
+            Ok(()) => {
+                self.forwarding_body = None;
+                self.status = "Message forwarded".to_string();
+                match kind {
+                    ForwardTargetKind::Direct => {
+                        if self.selected_conversation_id.as_deref() == Some(target_id.as_str()) {
+                            self.load_direct_messages();
+                        }
+                    }
+                    ForwardTargetKind::Group => {
+                        if self.selected_group_id.as_deref() == Some(target_id.as_str()) {
+                            self.load_group_messages();
+                        }
+                    }
+                }
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn forward_picker(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.forwarding_body.is_none() {
+            return div().into_any_element();
+        }
+        let mut panel = div()
+            .w_full()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .border_b_1()
+            .border_color(rgba(0xffffff22))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child("Forward message to:"),
+            );
+        for target in forward_targets(&self.direct_conversations, &self.groups) {
+            let kind = target.kind;
+            let target_id = target.id.clone();
+            panel = panel.child(
+                div()
+                    .id(format!("forward-target-{}", target.id))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_PANEL))
+                    .text_sm()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.forward_to_target(kind, target_id.clone(), cx)
+                    }))
+                    .child(target.label.clone()),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .id("cancel-forward")
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_PANEL))
+                    .text_sm()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.forwarding_body = None;
+                        cx.notify();
+                    }))
+                    .child("Cancel"),
+            )
+            .into_any_element()
     }
 
     fn copy_message_text(&mut self, body: String, cx: &mut Context<Self>) {
@@ -5514,6 +5668,39 @@ fn is_double_click_count(click_count: usize) -> bool {
     click_count >= 2
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForwardTargetKind {
+    Direct,
+    Group,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ForwardTarget {
+    kind: ForwardTargetKind,
+    id: String,
+    label: String,
+}
+
+fn forward_targets(
+    directs: &[DirectConversationListItem],
+    groups: &[GroupSummary],
+) -> Vec<ForwardTarget> {
+    let mut targets: Vec<ForwardTarget> = directs
+        .iter()
+        .map(|item| ForwardTarget {
+            kind: ForwardTargetKind::Direct,
+            id: item.conversation_id.clone(),
+            label: item.peer_display_name.clone(),
+        })
+        .collect();
+    targets.extend(groups.iter().map(|group| ForwardTarget {
+        kind: ForwardTargetKind::Group,
+        id: group.id.clone(),
+        label: group.name.clone(),
+    }));
+    targets
+}
+
 fn category_move_label(category_name: Option<&str>) -> String {
     match category_name {
         Some(name) => format!("Move to {name}"),
@@ -7086,21 +7273,49 @@ impl Render for HomeScreen {
                                         .get(&message.id)
                                         .cloned()
                                         .unwrap_or_default();
+                                    let forward_body = copy_body.clone();
                                     content = content.child(
-                                        div().flex().flex_row().gap_2().child(
-                                            div()
-                                                .id(format!("copy-{}", message.id))
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_md()
-                                                .cursor_pointer()
-                                                .bg(rgba(0xffffff22))
-                                                .text_sm()
-                                                .on_click(cx.listener(move |screen, _, _, cx| {
-                                                    screen.copy_message_text(copy_body.clone(), cx)
-                                                }))
-                                                .child("Copy"),
-                                        ),
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .id(format!("copy-{}", message.id))
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .bg(rgba(0xffffff22))
+                                                    .text_sm()
+                                                    .on_click(cx.listener(
+                                                        move |screen, _, _, cx| {
+                                                            screen.copy_message_text(
+                                                                copy_body.clone(),
+                                                                cx,
+                                                            )
+                                                        },
+                                                    ))
+                                                    .child("Copy"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(format!("forward-{}", message.id))
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .bg(rgba(0xffffff22))
+                                                    .text_sm()
+                                                    .on_click(cx.listener(
+                                                        move |screen, _, _, cx| {
+                                                            screen.forwarding_body =
+                                                                Some(forward_body.clone());
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child("Forward"),
+                                            ),
                                     );
 
                                     if message.sender_user_id == screen.current_user_id {
@@ -7216,6 +7431,7 @@ impl Render for HomeScreen {
                     }))
                     .child(self.search_row(cx))
                     .child(self.search_results_list(cx))
+                    .child(self.forward_picker(cx))
                     .child(self.typing_line_element())
                     .child(
                         div()
@@ -7387,6 +7603,7 @@ impl Render for HomeScreen {
                                     content = content.child(chips);
                                     let copy_id = message.id.clone();
                                     let copy_body = screen.direct_plaintext.get(&message.id).cloned().unwrap_or_default();
+                                    let forward_body = copy_body.clone();
                                     content = content.child(
                                         div()
                                             .flex()
@@ -7405,7 +7622,22 @@ impl Render for HomeScreen {
                                                         screen.copy_message_text(copy_body.clone(), cx)
                                                     }))
                                                     .child("Copy"),
-                                            ),
+                                            )
+                                                    .child(
+                                                        div()
+                                                            .id(format!("forward-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                screen.forwarding_body = Some(forward_body.clone());
+                                                                cx.notify();
+                                                            }))
+                                                            .child("Forward"),
+                                                    ),
                                         );
 
                                     if message.sender_user_id == screen.current_user_id {
@@ -7524,6 +7756,7 @@ impl Render for HomeScreen {
                     }))
                     .child(self.search_row(cx))
                     .child(self.search_results_list(cx))
+                    .child(self.forward_picker(cx))
                     .child(self.typing_line_element())
                     .child(
                         div()
@@ -7818,6 +8051,7 @@ impl Render for HomeScreen {
                                                     content = content.child(chips);
                                                     let copy_id = message.id.clone();
                                                     let copy_body = screen.encrypted_plaintext.get(&message.id).cloned().unwrap_or_default();
+                                                    let forward_body = copy_body.clone();
                                                     content = content.child(
                                                         div()
                                                             .flex()
@@ -7836,7 +8070,22 @@ impl Render for HomeScreen {
                                                                         screen.copy_message_text(copy_body.clone(), cx)
                                                                     }))
                                                                     .child("Copy"),
-                                                            ),
+                                                            )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("forward-{}", message.id))
+                                                                            .px_2()
+                                                                            .py_0p5()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .bg(rgba(0xffffff22))
+                                                                            .text_sm()
+                                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                                screen.forwarding_body = Some(forward_body.clone());
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child("Forward"),
+                                                                    ),
                                                         );
 
                                     if screen.can_manage_pins() {
@@ -8111,6 +8360,7 @@ impl Render for HomeScreen {
 
                                                 {
                                                     let copy_body = message.body.clone();
+                                                    let forward_body = copy_body.clone();
                                                     item = item.child(
                                                         div()
                                                             .flex()
@@ -8129,7 +8379,22 @@ impl Render for HomeScreen {
                                                                         screen.copy_message_text(copy_body.clone(), cx)
                                                                     }))
                                                                     .child("Copy"),
-                                                            ),
+                                                            )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("forward-{}", message.id))
+                                                                            .px_2()
+                                                                            .py_0p5()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .bg(rgba(0xffffff22))
+                                                                            .text_sm()
+                                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                                screen.forwarding_body = Some(forward_body.clone());
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child("Forward"),
+                                                                    ),
                                                     );
                                                 }
                                                 if screen.can_manage_pins() {
@@ -8342,6 +8607,7 @@ impl Render for HomeScreen {
                                 } else {
                                     div().into_any_element()
                                 })
+                                .child(self.forward_picker(cx))
                                 .child(if let Some(text) = self.typing_summary_line() {
                                     div()
                                         .w_full()
@@ -8423,12 +8689,38 @@ mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
         category_move_label, decode_image, edited_suffix, format_datetime_ms, format_time_ms,
-        format_typing_summary, group_reactions, guess_content_type, is_continuation,
-        is_double_click_count, media_toggle_action, newest_scroll_target, oldest_created_ms,
-        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
+        format_typing_summary, forward_targets, group_reactions, guess_content_type,
+        is_continuation, is_double_click_count, media_toggle_action, newest_scroll_target,
+        oldest_created_ms, reply_jump_index, server_unread_totals, sort_members_by_role,
+        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
+        track_action_published, typing_due, unique_download_path, ForwardTarget, ForwardTargetKind,
+        HomeMode, HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn forward_targets_combine_directs_and_groups() {
+        let directs = vec![discord_core::conversations::DirectConversationListItem {
+            conversation_id: "c1".to_string(),
+            peer_user_id: "u1".to_string(),
+            peer_username: "marie".to_string(),
+            peer_display_name: "Marie Dupont".to_string(),
+        }];
+        let groups = vec![discord_core::groups::GroupSummary {
+            id: "g1".to_string(),
+            name: "Équipe projet".to_string(),
+            created_by: "u1".to_string(),
+            participant_count: 3,
+        }];
+        let targets = forward_targets(&directs, &groups);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].kind, ForwardTargetKind::Direct);
+        assert_eq!(targets[0].id, "c1");
+        assert_eq!(targets[0].label, "Marie Dupont");
+        assert_eq!(targets[1].kind, ForwardTargetKind::Group);
+        assert_eq!(targets[1].id, "g1");
+        assert_eq!(targets[1].label, "Équipe projet");
+        assert!(forward_targets(&[], &[]).is_empty());
+    }
 
     #[test]
     fn category_move_label_rules() {
