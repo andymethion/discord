@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{DeviceSummary, UserSummary};
 use discord_core::conversations::{DirectConversationListItem, DirectMessageSummary};
 use discord_core::groups::{GroupMessageSummary, GroupSummary};
-use discord_core::messages::MessageSummary;
+use discord_core::messages::{MessageSummary, PollSummary};
 use discord_core::servers::{ChannelSummary, MemberSummary, PinnedMessageSummary, ServerSummary};
 use gpui::{
     div, rgba, uniform_list, AppContext, Context, Entity, InteractiveElement, IntoElement,
@@ -128,6 +128,10 @@ pub struct HomeScreen {
     last_typing_sent_ms: Option<i64>,
     typing_authors: std::collections::HashMap<String, i64>,
     pinned_messages: Vec<PinnedMessageSummary>,
+    polls_by_message: std::collections::HashMap<String, PollSummary>,
+    show_poll_form: bool,
+    poll_question_input: Entity<TextInput>,
+    poll_option_inputs: Vec<Entity<TextInput>>,
     user_statuses: std::collections::HashMap<String, String>,
     avatar_files: std::collections::HashMap<String, String>,
     avatar_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
@@ -259,6 +263,12 @@ impl HomeScreen {
             last_typing_sent_ms: None,
             typing_authors: std::collections::HashMap::new(),
             pinned_messages: Vec::new(),
+            polls_by_message: std::collections::HashMap::new(),
+            show_poll_form: false,
+            poll_question_input: cx.new(|cx| TextInput::new(cx, "Poll question")),
+            poll_option_inputs: (1..=4)
+                .map(|i| cx.new(|cx| TextInput::new(cx, &format!("Option {i}"))))
+                .collect(),
             user_statuses: std::collections::HashMap::new(),
             avatar_files: std::collections::HashMap::new(),
             avatar_images: std::collections::HashMap::new(),
@@ -1040,6 +1050,17 @@ impl HomeScreen {
                     && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
                 {
                     self.load_pins();
+                }
+                return;
+            }
+            "poll.created" | "poll.voted" => {
+                if self.mode == HomeMode::Servers
+                    && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
+                {
+                    if event.event_type == "poll.created" {
+                        self.load_messages();
+                    }
+                    self.load_polls();
                 }
                 return;
             }
@@ -2304,6 +2325,206 @@ impl HomeScreen {
             .into_any_element()
     }
 
+    fn load_polls(&mut self) {
+        if self.selected_server_encrypted() {
+            self.polls_by_message.clear();
+            return;
+        }
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.polls_by_message.clear();
+            return;
+        };
+        match auth_api::list_polls(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(polls) => {
+                self.polls_by_message = polls
+                    .into_iter()
+                    .map(|poll| (poll.message_id.clone(), poll))
+                    .collect();
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn create_poll_action(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let question = self
+            .poll_question_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let mut options: Vec<String> = Vec::new();
+        for input in &self.poll_option_inputs {
+            let value = input.read_with(cx, |input, _| input.content().to_string());
+            let value = value.trim().to_string();
+            if !value.is_empty() {
+                options.push(value);
+            }
+        }
+        match auth_api::create_poll(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &question,
+            &options,
+        ) {
+            Ok(_) => {
+                self.show_poll_form = false;
+                self.poll_question_input
+                    .update(cx, |input, _| input.clear());
+                for input in &self.poll_option_inputs {
+                    input.update(cx, |input, _| input.clear());
+                }
+                self.status = "Poll created".to_string();
+                self.load_polls();
+                self.load_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn vote_poll_action(&mut self, poll_id: String, option_id: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::vote_poll(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &poll_id,
+            &option_id,
+        ) {
+            Ok(summary) => {
+                self.polls_by_message
+                    .insert(summary.message_id.clone(), summary);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn poll_card(&self, poll: &PollSummary, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .border_l_2()
+            .border_color(rgba(crate::theme::ACCENT))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(poll.question.clone()),
+            );
+        for option in &poll.options {
+            let voted = poll.user_vote_option_id.as_deref() == Some(option.id.as_str());
+            let fraction = if poll.total_votes > 0 {
+                option.votes as f32 / poll.total_votes as f32
+            } else {
+                0.0
+            };
+            let poll_id = poll.id.clone();
+            let option_id = option.id.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(format!("vote-{}-{}", poll.id, option.id))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if voted {
+                                rgba(crate::theme::ACCENT)
+                            } else {
+                                rgba(crate::theme::BG_PANEL)
+                            })
+                            .text_sm()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.vote_poll_action(poll_id.clone(), option_id.clone(), cx)
+                            }))
+                            .child(option.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(gpui::px(120.0 * fraction))
+                            .h(gpui::px(6.0))
+                            .rounded_full()
+                            .bg(rgba(crate::theme::ACCENT)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .child(format!("{} ({:.0}%)", option.votes, fraction * 100.0)),
+                    ),
+            );
+        }
+        card.child(
+            div()
+                .text_xs()
+                .text_color(rgba(crate::theme::TEXT_MUTED))
+                .child(format!("{} votes", poll.total_votes)),
+        )
+        .into_any_element()
+    }
+
+    fn poll_form(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut form = div()
+            .w_full()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .border_t_1()
+            .border_color(rgba(0xffffff22))
+            .child(labelled_field(
+                "Poll question",
+                self.poll_question_input.clone(),
+            ));
+        for input in &self.poll_option_inputs {
+            form = form.child(labelled_field("Option", input.clone()));
+        }
+        form.child(
+            div()
+                .id("create-poll")
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgba(crate::theme::ACCENT))
+                .text_sm()
+                .on_click(cx.listener(|screen, _, _, cx| screen.create_poll_action(cx)))
+                .child("Create poll"),
+        )
+    }
+
     fn copy_message_text(&mut self, body: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(body));
         self.status = "Copied to clipboard".to_string();
@@ -3362,6 +3583,7 @@ impl HomeScreen {
                 self.status = format!("{} message(s)", messages.len());
                 self.messages = messages;
                 self.history_exhausted = false;
+                self.load_polls();
                 self.scroll_to_newest(&self.messages_scroll, self.messages.len());
                 self.load_attachment_images();
                 let latest = self
@@ -3382,6 +3604,7 @@ impl HomeScreen {
     }
 
     fn load_encrypted_channel_messages(&mut self) {
+        self.polls_by_message.clear();
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -7856,6 +8079,9 @@ impl Render for HomeScreen {
                                             )
                                         });
                                         let mut content = div().flex().flex_col().gap_1().flex_1();
+                                        if boundary_ix == Some(ix) {
+                                            content = content.child(unread_divider());
+                                        }
                                         if !grouped {
                                             content = content.child(author_line(
                                                 &message.sender_user_id,
@@ -8084,9 +8310,6 @@ impl Render for HomeScreen {
                                         );
                                             }
                                         }
-                                        if boundary_ix == Some(ix) {
-                                            items.push(unread_divider());
-                                        }
                                         items.push(
                                             div()
                                                 .px_4()
@@ -8261,6 +8484,9 @@ impl Render for HomeScreen {
                                         )
                                     });
                                     let mut content = div().flex().flex_col().gap_1().flex_1();
+                                    if boundary_ix == Some(ix) {
+                                        content = content.child(unread_divider());
+                                    }
                                     if !grouped {
                                         content = content.child(author_line(
                                             &message.sender_user_id,
@@ -8468,9 +8694,6 @@ impl Render for HomeScreen {
                                                     ),
                                             );
                                         }
-                                    }
-                                    if boundary_ix == Some(ix) {
-                                        items.push(unread_divider());
                                     }
                                     items.push(
                                         div()
@@ -8871,6 +9094,9 @@ impl Render for HomeScreen {
                                                         )
                                                     });
                                                     let mut content = div().flex().flex_col().gap_1().flex_1();
+                                                    if boundary_ix == Some(ix) {
+                                                        content = content.child(unread_divider());
+                                                    }
                                                     if !grouped {
                                                         content = content.child(author_line(
                                                             &message.sender_user_id,
@@ -9106,9 +9332,6 @@ impl Render for HomeScreen {
                                             );
                                         }
                                     }
-                                                    if boundary_ix == Some(ix) {
-                                                        items.push(unread_divider());
-                                                    }
                                                     items.push(
                                                         div()
                                                             .px_4()
@@ -9176,6 +9399,9 @@ impl Render for HomeScreen {
                                                     author_prefix.clone()
                                                 };
                                                 let mut item = div().flex().flex_col().gap_1().flex_1();
+                                                if boundary_ix == Some(ix) {
+                                                    item = item.child(unread_divider());
+                                                }
                                                 if !grouped {
                                                     item = item.child(
                                                         div()
@@ -9220,7 +9446,11 @@ impl Render for HomeScreen {
                                                 }
                                                 let dbl_body = message.body.clone();
                                                 let dbl_id = message.id.clone();
-                                                let body_element: gpui::AnyElement = if message.author_id == screen.current_user_id {
+                                                let body_element: gpui::AnyElement = if let Some(poll) =
+                                                    screen.polls_by_message.get(&message.id)
+                                                {
+                                                    screen.poll_card(poll, cx)
+                                                } else if message.author_id == screen.current_user_id {
                                                     div()
                                                         .id(format!("body-{}", message.id))
                                                         .cursor_pointer()
@@ -9503,9 +9733,6 @@ impl Render for HomeScreen {
                                                     ),
                                             );
                                                 }
-                                                if boundary_ix == Some(ix) {
-                                                    items.push(unread_divider());
-                                                }
                                                 items.push(
                                                     div()
                                                         .px_4()
@@ -9567,6 +9794,13 @@ impl Render for HomeScreen {
                                     div().into_any_element()
                                 })
                                 .child(self.forward_picker(cx))
+                                .child(
+                                    if self.show_poll_form && !self.selected_server_encrypted() {
+                                        self.poll_form(cx).into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    },
+                                )
                                 .child(if let Some(text) = self.typing_summary_line() {
                                     div()
                                         .w_full()
@@ -9605,6 +9839,27 @@ impl Render for HomeScreen {
                                                     cx.notify();
                                                 }))
                                                 .child("😀"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("toggle-poll-form")
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgba(0xffffff22))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    if screen.selected_server_encrypted() {
+                                                        screen.status =
+                                                            "Polls are not available on encrypted servers yet"
+                                                                .to_string();
+                                                    } else {
+                                                        screen.show_poll_form =
+                                                            !screen.show_poll_form;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child("Poll"),
                                         )
                                         .child(
                                             div()
@@ -10446,6 +10701,30 @@ mod tests {
                     screen.show_pinned = true;
                     screen.show_quick_switch = true;
                     screen.show_shortcuts = true;
+
+                    screen.polls_by_message.insert(
+                        "msg2".to_string(),
+                        discord_core::messages::PollSummary {
+                            id: "poll1".to_string(),
+                            channel_id: "chan1".to_string(),
+                            message_id: "msg2".to_string(),
+                            question: "On valide le déploiement ?".to_string(),
+                            options: vec![
+                                discord_core::messages::PollOptionSummary {
+                                    id: "opt1".to_string(),
+                                    label: "Oui".to_string(),
+                                    votes: 2,
+                                },
+                                discord_core::messages::PollOptionSummary {
+                                    id: "opt2".to_string(),
+                                    label: "Non".to_string(),
+                                    votes: 1,
+                                },
+                            ],
+                            total_votes: 3,
+                            user_vote_option_id: Some("opt1".to_string()),
+                        },
+                    );
                     screen.unread_boundary_ms = Some(3_723_500);
                     screen.status = "2 message(s)".to_string();
                     screen

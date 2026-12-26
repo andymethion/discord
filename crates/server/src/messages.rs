@@ -488,6 +488,17 @@ pub async fn create_poll(
 ) -> Result<PollRecord, MessageError> {
     let question = validate_poll_question(question)?;
     let options = validate_poll_options(options)?;
+    let encryption_mode: Option<String> =
+        sqlx::query_scalar("SELECT encryption_mode FROM servers WHERE id = $1")
+            .bind(server_id)
+            .fetch_optional(pool)
+            .await?;
+    if encryption_mode.as_deref() == Some("encrypted") {
+        return Err(MessageError::Validation {
+            field: "encryption_mode",
+            message: "polls are not supported on encrypted servers yet".to_string(),
+        });
+    }
     let message = send_message_in_server(
         pool,
         scylla,

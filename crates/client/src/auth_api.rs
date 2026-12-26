@@ -1295,6 +1295,64 @@ pub fn complete_server_icon(
     )
 }
 
+pub fn create_poll(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    question: &str,
+    options: &[String],
+) -> Result<discord_core::messages::PollSummary, String> {
+    let request = discord_core::messages::CreatePollRequest {
+        question: question.to_string(),
+        options: options.to_vec(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/polls"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_polls(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<Vec<discord_core::messages::PollSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/polls"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn vote_poll(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    poll_id: &str,
+    option_id: &str,
+) -> Result<discord_core::messages::PollSummary, String> {
+    let request = discord_core::messages::VotePollRequest {
+        option_id: option_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/polls/{poll_id}/vote"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 pub fn pin_message(
     base_url: &str,
     access_token: &str,
