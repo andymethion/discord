@@ -2080,6 +2080,37 @@ impl HomeScreen {
         }
     }
 
+    fn create_thread_from_message(
+        &mut self,
+        message_id: String,
+        body: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        let title = thread_title_from_body(&body);
+        match auth_api::create_thread(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &title,
+            Some(&message_id),
+        ) {
+            Ok(thread) => {
+                self.status = format!("Thread created: {}", thread.name);
+                self.load_threads();
+                self.select_channel(thread.id.clone(), cx);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_threads(&mut self) {
         self.threads.clear();
         if self.selected_server_encrypted() {
@@ -5108,6 +5139,16 @@ fn downloads_dir() -> std::path::PathBuf {
     }
 }
 
+/// Default thread title from a message body: its first line, trimmed
+/// and capped at the server's 100-character limit.
+fn thread_title_from_body(body: &str) -> String {
+    let first_line = body.lines().next().unwrap_or("").trim();
+    if first_line.is_empty() {
+        return "Thread".to_string();
+    }
+    first_line.chars().take(100).collect()
+}
+
 fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
     if edited_at_ms.is_some() {
         " (edited)"
@@ -7407,6 +7448,34 @@ impl Render for HomeScreen {
                                                             ),
                                                     );
                                                 }
+                                                {
+                                                    let thread_message_id = message.id.clone();
+                                                    let thread_body = message.body.clone();
+                                                    item = item.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .id(format!("thread-{}", message.id))
+                                                                    .px_2()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0xffffff22))
+                                                                    .text_sm()
+                                                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                        screen.create_thread_from_message(
+                                                                            thread_message_id.clone(),
+                                                                            thread_body.clone(),
+                                                                            cx,
+                                                                        )
+                                                                    }))
+                                                                    .child("Thread"),
+                                                            ),
+                                                    );
+                                                }
                                                 if screen.editing_message_id.as_deref()
                                                     == Some(message.id.as_str())
                                                 {
@@ -7644,10 +7713,24 @@ mod tests {
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
         decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
         guess_content_type, is_continuation, media_toggle_action, newest_scroll_target,
-        oldest_created_ms, server_unread_totals, sort_members_by_role, token_expiry_ms,
-        token_refresh_due, typing_due, unique_download_path, HomeMode, HomeScreen,
+        oldest_created_ms, server_unread_totals, sort_members_by_role, thread_title_from_body,
+        token_expiry_ms, token_refresh_due, typing_due, unique_download_path, HomeMode, HomeScreen,
         MediaToggleAction,
     };
+
+    #[test]
+    fn thread_title_from_body_rules() {
+        assert_eq!(thread_title_from_body("Hello world"), "Hello world");
+        assert_eq!(
+            thread_title_from_body("first line\nsecond line"),
+            "first line"
+        );
+        assert_eq!(thread_title_from_body("   "), "Thread");
+        assert_eq!(thread_title_from_body(""), "Thread");
+        let long = "x".repeat(150);
+        assert_eq!(thread_title_from_body(&long).chars().count(), 100);
+        assert_eq!(thread_title_from_body(" \t padded title  "), "padded title");
+    }
 
     #[test]
     fn edited_suffix_rules() {
