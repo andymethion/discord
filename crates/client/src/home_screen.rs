@@ -8102,17 +8102,6 @@ impl Render for HomeScreen {
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
-                                .on_drop(cx.listener(
-                                    |screen, paths: &gpui::ExternalPaths, _, cx| {
-                                        if let Some(path) = dropped_attachment_path(paths.paths()) {
-                                            screen
-                                                .attach_path_input
-                                                .update(cx, |input, _| input.set_content(&path));
-                                            screen.status = format!("Attachment ready: {path}");
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
                                 .child(div().flex_1().child(self.group_composer.clone()))
                                 .child(
                                     div()
@@ -8495,15 +8484,6 @@ impl Render for HomeScreen {
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .on_drop(cx.listener(|screen, paths: &gpui::ExternalPaths, _, cx| {
-                                if let Some(path) = dropped_attachment_path(paths.paths()) {
-                                    screen
-                                        .attach_path_input
-                                        .update(cx, |input, _| input.set_content(&path));
-                                    screen.status = format!("Attachment ready: {path}");
-                                    cx.notify();
-                                }
-                            }))
                             .child(div().flex_1().child(self.dm_composer.clone()))
                             .child(
                                 div()
@@ -8613,6 +8593,15 @@ impl Render for HomeScreen {
                     {
                         screen.jump_to_quick_target(target, cx);
                     }
+                }
+            }))
+            .on_drop(cx.listener(|screen, paths: &gpui::ExternalPaths, _, cx| {
+                if let Some(path) = dropped_attachment_path(paths.paths()) {
+                    screen
+                        .attach_path_input
+                        .update(cx, |input, _| input.set_content(&path));
+                    screen.status = format!("Attachment ready: {path}");
+                    cx.notify();
                 }
             }))
             .child(mode_column)
@@ -9556,15 +9545,6 @@ impl Render for HomeScreen {
                                         .flex_row()
                                         .items_center()
                                         .gap_2()
-                                        .on_drop(cx.listener(|screen, paths: &gpui::ExternalPaths, _, cx| {
-                                            if let Some(path) = dropped_attachment_path(paths.paths()) {
-                                                screen
-                                                    .attach_path_input
-                                                    .update(cx, |input, _| input.set_content(&path));
-                                                screen.status = format!("Attachment ready: {path}");
-                                                cx.notify();
-                                            }
-                                        }))
                                         .child(div().flex_1().child(self.composer_input.clone()))
                                         .child(
                                             div()
