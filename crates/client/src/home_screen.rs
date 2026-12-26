@@ -134,6 +134,7 @@ pub struct HomeScreen {
     show_quick_switch: bool,
     quick_query_input: Entity<TextInput>,
     last_quick_snapshot: String,
+    quick_selected: usize,
     last_composer_snapshot: String,
     status: String,
 }
@@ -260,6 +261,7 @@ impl HomeScreen {
             show_quick_switch: false,
             quick_query_input: cx.new(|cx| TextInput::new(cx, "Jump to...")),
             last_quick_snapshot: String::new(),
+            quick_selected: 0,
             last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
@@ -882,6 +884,7 @@ impl HomeScreen {
                         .read_with(cx, |input, _| input.content().to_string());
                     if content != screen.last_quick_snapshot {
                         screen.last_quick_snapshot = content;
+                        screen.quick_selected = 0;
                         changed = true;
                     }
                 }
@@ -2351,7 +2354,7 @@ impl HomeScreen {
                     .child("No matches"),
             );
         }
-        for target in targets {
+        for (index, target) in targets.into_iter().enumerate() {
             let target_label = target.label.clone();
             panel = panel.child(
                 div()
@@ -2360,7 +2363,11 @@ impl HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(crate::theme::BG_PANEL))
+                    .bg(if index == self.quick_selected {
+                        rgba(crate::theme::ACCENT)
+                    } else {
+                        rgba(crate::theme::BG_PANEL)
+                    })
                     .text_sm()
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.jump_to_quick_target(target.clone(), cx)
@@ -6035,6 +6042,14 @@ struct QuickTarget {
     server_id: Option<String>,
 }
 
+fn quick_move_selection(current: usize, delta: i32, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let next = current as i32 + delta;
+    next.clamp(0, len as i32 - 1) as usize
+}
+
 fn is_quick_switch_keystroke(key: &str, control: bool, platform: bool) -> bool {
     (control || platform) && key.eq_ignore_ascii_case("k")
 }
@@ -8284,12 +8299,61 @@ impl Render for HomeScreen {
                     keystroke.modifiers.platform,
                 ) {
                     screen.show_quick_switch = !screen.show_quick_switch;
+                    if screen.show_quick_switch {
+                        screen.quick_selected = 0;
+                    }
                     cx.notify();
                 } else if keystroke.key.eq_ignore_ascii_case("escape")
                     && screen.show_quick_switch
                 {
                     screen.show_quick_switch = false;
                     cx.notify();
+                } else if screen.show_quick_switch
+                    && (keystroke.key.eq_ignore_ascii_case("down")
+                        || keystroke.key.eq_ignore_ascii_case("up"))
+                {
+                    let query = screen
+                        .quick_query_input
+                        .read_with(cx, |input, _| input.content().to_string());
+                    let len = quick_targets(
+                        &query,
+                        &screen.channels,
+                        &screen.direct_conversations,
+                        &screen.groups,
+                        screen.selected_server_id.as_deref().unwrap_or_default(),
+                    )
+                    .len();
+                    let delta = if keystroke.key.eq_ignore_ascii_case("down") {
+                        1
+                    } else {
+                        -1
+                    };
+                    screen.quick_selected =
+                        quick_move_selection(screen.quick_selected, delta, len);
+                    cx.notify();
+                } else if screen.show_quick_switch
+                    && keystroke.key.eq_ignore_ascii_case("enter")
+                {
+                    let query = screen
+                        .quick_query_input
+                        .read_with(cx, |input, _| input.content().to_string());
+                    let targets = quick_targets(
+                        &query,
+                        &screen.channels,
+                        &screen.direct_conversations,
+                        &screen.groups,
+                        screen.selected_server_id.as_deref().unwrap_or_default(),
+                    );
+                    if let Some(target) = targets
+                        .get(
+                            screen
+                                .quick_selected
+                                .min(targets.len().saturating_sub(1)),
+                        )
+                        .cloned()
+                    {
+                        screen.jump_to_quick_target(target, cx);
+                    }
                 }
             }))
             .child(mode_column)
@@ -9282,9 +9346,9 @@ mod tests {
         category_move_label, decode_image, edited_suffix, format_datetime_ms, format_time_ms,
         format_typing_summary, forward_targets, group_reactions, guess_content_type,
         is_continuation, is_double_click_count, is_quick_switch_keystroke, media_toggle_action,
-        newest_scroll_target, oldest_created_ms, quick_targets, reply_jump_index,
-        server_unread_totals, sort_members_by_role, thread_title_from_body, tile_is_speaking,
-        token_expiry_ms, token_refresh_due, track_action_published, typing_due,
+        newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
+        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
         unique_download_path, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
         MediaToggleAction, QuickTarget, QuickTargetKind,
     };
@@ -9332,6 +9396,16 @@ mod tests {
         assert_eq!(targets[2].label, "#général");
         assert_eq!(targets[2].server_id.as_deref(), Some("srv1"));
         assert!(forward_targets(&[], &[], &[], "srv1").is_empty());
+    }
+
+    #[test]
+    fn quick_move_selection_rules() {
+        assert_eq!(quick_move_selection(0, 1, 3), 1);
+        assert_eq!(quick_move_selection(2, 1, 3), 2);
+        assert_eq!(quick_move_selection(0, -1, 3), 0);
+        assert_eq!(quick_move_selection(2, -1, 3), 1);
+        assert_eq!(quick_move_selection(5, 1, 0), 0);
+        assert_eq!(quick_move_selection(9, 1, 3), 2);
     }
 
     #[test]
