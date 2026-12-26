@@ -131,6 +131,9 @@ pub struct HomeScreen {
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
     forwarding_message: Option<ForwardingMessage>,
+    show_quick_switch: bool,
+    quick_query_input: Entity<TextInput>,
+    last_quick_snapshot: String,
     last_composer_snapshot: String,
     status: String,
 }
@@ -254,6 +257,9 @@ impl HomeScreen {
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
             forwarding_message: None,
+            show_quick_switch: false,
+            quick_query_input: cx.new(|cx| TextInput::new(cx, "Jump to...")),
+            last_quick_snapshot: String::new(),
             last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
@@ -869,6 +875,15 @@ impl HomeScreen {
                 }
                 if screen.maybe_send_typing(cx) {
                     changed = true;
+                }
+                if screen.show_quick_switch {
+                    let content = screen
+                        .quick_query_input
+                        .read_with(cx, |input, _| input.content().to_string());
+                    if content != screen.last_quick_snapshot {
+                        screen.last_quick_snapshot = content;
+                        changed = true;
+                    }
                 }
                 let current_speaking = screen
                     .voice_client
@@ -2263,6 +2278,97 @@ impl HomeScreen {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(body));
         self.status = "Copied to clipboard".to_string();
         cx.notify();
+    }
+
+    fn jump_to_quick_target(&mut self, target: QuickTarget, cx: &mut Context<Self>) {
+        self.show_quick_switch = false;
+        match target.kind {
+            QuickTargetKind::Channel => {
+                self.enter_servers_mode(cx);
+                if self.selected_server_id.as_deref() != target.server_id.as_deref() {
+                    if let Some(server_id) = target.server_id.clone() {
+                        self.select_server(server_id, cx);
+                    }
+                }
+                self.select_channel(target.id.clone(), cx);
+            }
+            QuickTargetKind::Direct => {
+                self.enter_direct_mode(cx);
+                if let Some(item) = self
+                    .direct_conversations
+                    .iter()
+                    .find(|item| item.conversation_id == target.id)
+                    .cloned()
+                {
+                    self.select_conversation(item, cx);
+                }
+            }
+            QuickTargetKind::Group => {
+                self.enter_groups_mode(cx);
+                if let Some(group) = self
+                    .groups
+                    .iter()
+                    .find(|group| group.id == target.id)
+                    .cloned()
+                {
+                    self.select_group(group, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn quick_switch_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !self.show_quick_switch {
+            return div().into_any_element();
+        }
+        let query = self
+            .quick_query_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let targets = quick_targets(
+            &query,
+            &self.channels,
+            &self.direct_conversations,
+            &self.groups,
+            self.selected_server_id.as_deref().unwrap_or_default(),
+        );
+        let mut panel = div()
+            .w_96()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded_lg()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .border_1()
+            .border_color(rgba(0xffffff22))
+            .child(self.quick_query_input.clone());
+        if targets.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child("No matches"),
+            );
+        }
+        for target in targets {
+            let target_label = target.label.clone();
+            panel = panel.child(
+                div()
+                    .id(format!("quick-target-{}", target.id))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_PANEL))
+                    .text_sm()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.jump_to_quick_target(target.clone(), cx)
+                    }))
+                    .child(target_label),
+            );
+        }
+        panel.into_any_element()
     }
 
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
@@ -5914,6 +6020,61 @@ fn forward_targets(
     targets
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuickTargetKind {
+    Channel,
+    Direct,
+    Group,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct QuickTarget {
+    kind: QuickTargetKind,
+    id: String,
+    label: String,
+    server_id: Option<String>,
+}
+
+fn is_quick_switch_keystroke(key: &str, control: bool, platform: bool) -> bool {
+    (control || platform) && key.eq_ignore_ascii_case("k")
+}
+
+/// Jump-to targets for the quick switcher: channels of the selected
+/// server, direct conversations and groups, filtered by the query.
+fn quick_targets(
+    query: &str,
+    channels: &[ChannelSummary],
+    directs: &[DirectConversationListItem],
+    groups: &[GroupSummary],
+    server_id: &str,
+) -> Vec<QuickTarget> {
+    let needle = query.trim().to_lowercase();
+    let mut targets: Vec<QuickTarget> = channels
+        .iter()
+        .map(|channel| QuickTarget {
+            kind: QuickTargetKind::Channel,
+            id: channel.id.clone(),
+            label: format!("#{}", channel.name),
+            server_id: Some(server_id.to_string()),
+        })
+        .collect();
+    targets.extend(directs.iter().map(|item| QuickTarget {
+        kind: QuickTargetKind::Direct,
+        id: item.conversation_id.clone(),
+        label: item.peer_display_name.clone(),
+        server_id: None,
+    }));
+    targets.extend(groups.iter().map(|group| QuickTarget {
+        kind: QuickTargetKind::Group,
+        id: group.id.clone(),
+        label: group.name.clone(),
+        server_id: None,
+    }));
+    targets.retain(|target| needle.is_empty() || target.label.to_lowercase().contains(&needle));
+    targets.truncate(12);
+    targets
+}
+
 fn category_move_label(category_name: Option<&str>) -> String {
     match category_name {
         Some(name) => format!("Move to {name}"),
@@ -8110,10 +8271,27 @@ impl Render for HomeScreen {
 
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_row()
             .bg(rgba(crate::theme::BG_APP))
             .text_color(rgba(crate::theme::TEXT))
+            .on_key_down(cx.listener(|screen, event: &gpui::KeyDownEvent, _, cx| {
+                let keystroke = &event.keystroke;
+                if is_quick_switch_keystroke(
+                    &keystroke.key,
+                    keystroke.modifiers.control,
+                    keystroke.modifiers.platform,
+                ) {
+                    screen.show_quick_switch = !screen.show_quick_switch;
+                    cx.notify();
+                } else if keystroke.key.eq_ignore_ascii_case("escape")
+                    && screen.show_quick_switch
+                {
+                    screen.show_quick_switch = false;
+                    cx.notify();
+                }
+            }))
             .child(mode_column)
             .child(match self.mode {
                 HomeMode::Direct => direct_layout,
@@ -9082,6 +9260,18 @@ impl Render for HomeScreen {
                     })
                     .child(self.members_panel(cx)),
             })
+            .child(
+                if self.show_quick_switch {
+                    div()
+                        .absolute()
+                        .top(gpui::px(72.0))
+                        .left(gpui::px(360.0))
+                        .child(self.quick_switch_panel(cx))
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                },
+            )
     }
 }
 
@@ -9091,11 +9281,12 @@ mod tests {
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
         category_move_label, decode_image, edited_suffix, format_datetime_ms, format_time_ms,
         format_typing_summary, forward_targets, group_reactions, guess_content_type,
-        is_continuation, is_double_click_count, media_toggle_action, newest_scroll_target,
-        oldest_created_ms, reply_jump_index, server_unread_totals, sort_members_by_role,
-        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
-        track_action_published, typing_due, unique_download_path, ForwardTarget, ForwardTargetKind,
-        HomeMode, HomeScreen, MediaToggleAction,
+        is_continuation, is_double_click_count, is_quick_switch_keystroke, media_toggle_action,
+        newest_scroll_target, oldest_created_ms, quick_targets, reply_jump_index,
+        server_unread_totals, sort_members_by_role, thread_title_from_body, tile_is_speaking,
+        token_expiry_ms, token_refresh_due, track_action_published, typing_due,
+        unique_download_path, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
+        MediaToggleAction, QuickTarget, QuickTargetKind,
     };
 
     #[test]
@@ -9141,6 +9332,57 @@ mod tests {
         assert_eq!(targets[2].label, "#général");
         assert_eq!(targets[2].server_id.as_deref(), Some("srv1"));
         assert!(forward_targets(&[], &[], &[], "srv1").is_empty());
+    }
+
+    #[test]
+    fn quick_switch_rules() {
+        assert!(is_quick_switch_keystroke("k", true, false));
+        assert!(is_quick_switch_keystroke("K", false, true));
+        assert!(!is_quick_switch_keystroke("k", false, false));
+        assert!(!is_quick_switch_keystroke("j", true, false));
+
+        let channel = |id: &str, name: &str, kind: &str| discord_core::servers::ChannelSummary {
+            id: id.to_string(),
+            server_id: "srv1".to_string(),
+            name: name.to_string(),
+            kind: kind.to_string(),
+            position: 0,
+            category_id: None,
+            is_private: false,
+            parent_id: None,
+            thread_root_message_id: None,
+            topic: String::new(),
+        };
+        let channels = vec![
+            channel("c1", "général", "text"),
+            channel("c2", "vocal", "voice"),
+        ];
+        let directs = vec![discord_core::conversations::DirectConversationListItem {
+            conversation_id: "d1".to_string(),
+            peer_user_id: "u1".to_string(),
+            peer_username: "marie".to_string(),
+            peer_display_name: "Marie Dupont".to_string(),
+        }];
+        let groups = vec![discord_core::groups::GroupSummary {
+            id: "g1".to_string(),
+            name: "Équipe projet".to_string(),
+            created_by: "u1".to_string(),
+            participant_count: 3,
+        }];
+
+        let all = quick_targets("", &channels, &directs, &groups, "srv1");
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].kind, QuickTargetKind::Channel);
+        assert_eq!(all[0].label, "#général");
+        assert_eq!(all[0].server_id.as_deref(), Some("srv1"));
+
+        let filtered = quick_targets("MARIE", &channels, &directs, &groups, "srv1");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].kind, QuickTargetKind::Direct);
+
+        let by_name = quick_targets("équipe", &channels, &directs, &groups, "srv1");
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].kind, QuickTargetKind::Group);
     }
 
     #[test]
@@ -9658,6 +9900,7 @@ mod tests {
                         message_created_at_ms: 3_780_000,
                     }];
                     screen.show_pinned = true;
+                    screen.show_quick_switch = true;
                     screen.status = "2 message(s)".to_string();
                     screen
                 })
