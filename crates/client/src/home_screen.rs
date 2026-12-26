@@ -123,6 +123,8 @@ pub struct HomeScreen {
     typing_authors: std::collections::HashMap<String, i64>,
     pinned_messages: Vec<PinnedMessageSummary>,
     user_statuses: std::collections::HashMap<String, String>,
+    avatar_files: std::collections::HashMap<String, String>,
+    avatar_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
     last_composer_snapshot: String,
@@ -240,6 +242,8 @@ impl HomeScreen {
             typing_authors: std::collections::HashMap::new(),
             pinned_messages: Vec::new(),
             user_statuses: std::collections::HashMap::new(),
+            avatar_files: std::collections::HashMap::new(),
+            avatar_images: std::collections::HashMap::new(),
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
             last_composer_snapshot: String::new(),
@@ -364,8 +368,18 @@ impl HomeScreen {
                             self.user_statuses
                                 .insert(member.user_id.clone(), member.status_text.clone());
                         }
+                        match &member.avatar_file_id {
+                            Some(file_id) => {
+                                self.avatar_files
+                                    .insert(member.user_id.clone(), file_id.clone());
+                            }
+                            None => {
+                                self.avatar_files.remove(&member.user_id);
+                            }
+                        }
                     }
                     self.server_members = members;
+                    self.load_avatar_images();
                 }
             }
             Err(error) => self.status = error,
@@ -434,16 +448,35 @@ impl HomeScreen {
                         .relative()
                         .flex_none()
                         .child(
-                            div()
-                                .w(gpui::px(32.0))
-                                .h(gpui::px(32.0))
-                                .rounded_full()
-                                .bg(rgba(author_color(&member.user_id)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(rgba(0xffffffff))
-                                .child(avatar_initials(&label)),
+                            if let Some(image) = member
+                                .avatar_file_id
+                                .as_ref()
+                                .and_then(|fid| self.avatar_images.get(fid))
+                            {
+                                div()
+                                    .w(gpui::px(32.0))
+                                    .h(gpui::px(32.0))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .child(
+                                        gpui::img(gpui::ImageSource::Render(image.clone()))
+                                            .w(gpui::px(32.0))
+                                            .h(gpui::px(32.0)),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .w(gpui::px(32.0))
+                                    .h(gpui::px(32.0))
+                                    .rounded_full()
+                                    .bg(rgba(author_color(&member.user_id)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(rgba(0xffffffff))
+                                    .child(avatar_initials(&label))
+                                    .into_any_element()
+                            },
                         )
                         .child(
                             div()
@@ -1757,7 +1790,7 @@ impl HomeScreen {
                 .flex()
                 .flex_row()
                 .gap_3()
-                .child(avatar_circle(&pin.author_id, &pin.author_display_name))
+                .child(self.avatar_element(&pin.author_id, &pin.author_display_name))
                 .child(
                     div()
                         .flex()
@@ -2055,6 +2088,52 @@ impl HomeScreen {
             }))
             .child(inner)
             .into_any_element()
+    }
+
+    fn fetch_avatar_image(&mut self, file_id: &str) {
+        if self.avatar_images.contains_key(file_id) {
+            return;
+        }
+        let downloaded = auth_api::download_url(&self.server_url, &self.access_token, file_id)
+            .and_then(|response| auth_api::download_bytes(&response.download_url));
+        if let Ok(bytes) = downloaded {
+            if let Ok(image) = decode_image(&bytes) {
+                self.avatar_images.insert(file_id.to_string(), image);
+            }
+        }
+    }
+
+    fn load_avatar_images(&mut self) {
+        let file_ids: Vec<String> = self.avatar_files.values().cloned().collect();
+        for file_id in file_ids {
+            self.fetch_avatar_image(&file_id);
+        }
+    }
+
+    pub(crate) fn set_avatar_file(&mut self, user_id: String, file_id: String) {
+        self.avatar_files.insert(user_id, file_id.clone());
+        self.fetch_avatar_image(&file_id);
+    }
+
+    /// Avatar image when cached for this user, otherwise the initials
+    /// circle used everywhere else.
+    fn avatar_element(&self, author_id: &str, label: &str) -> gpui::AnyElement {
+        if let Some(file_id) = self.avatar_files.get(author_id) {
+            if let Some(image) = self.avatar_images.get(file_id) {
+                return div()
+                    .w(gpui::px(40.0))
+                    .h(gpui::px(40.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .child(
+                        gpui::img(gpui::ImageSource::Render(image.clone()))
+                            .w(gpui::px(40.0))
+                            .h(gpui::px(40.0)),
+                    )
+                    .into_any_element();
+            }
+        }
+        avatar_circle(author_id, label).into_any_element()
     }
 
     fn load_attachment_images(&mut self) {
@@ -3091,6 +3170,11 @@ impl HomeScreen {
 
     fn select_peer(&mut self, peer: UserSummary, cx: &mut Context<Self>) {
         self.selected_peer = Some(peer.clone());
+        if let Some(file_id) = &peer.avatar_file_id {
+            self.avatar_files.insert(peer.id.clone(), file_id.clone());
+            let file_id = file_id.clone();
+            self.fetch_avatar_image(&file_id);
+        }
         match auth_api::list_user_devices(&self.server_url, &self.access_token, &peer.id) {
             Ok(devices) => self.peer_devices = devices,
             Err(error) => {
@@ -3847,7 +3931,19 @@ impl HomeScreen {
         if let Ok(members) =
             auth_api::list_group_members(&self.server_url, &self.access_token, &summary.id)
         {
+            for member in &members {
+                match &member.avatar_file_id {
+                    Some(file_id) => {
+                        self.avatar_files
+                            .insert(member.user_id.clone(), file_id.clone());
+                    }
+                    None => {
+                        self.avatar_files.remove(&member.user_id);
+                    }
+                }
+            }
             self.group_members = members;
+            self.load_avatar_images();
         }
         self.load_group_messages();
         self.start_realtime_listener(cx);
@@ -4884,7 +4980,7 @@ fn author_line(
         )
 }
 
-fn guess_content_type(path: &str) -> &'static str {
+pub(crate) fn guess_content_type(path: &str) -> &'static str {
     let lower = path.to_lowercase();
     if lower.ends_with(".png") {
         "image/png"
@@ -6104,16 +6200,35 @@ impl Render for HomeScreen {
                     div()
                         .relative()
                         .child(
-                            div()
-                                .w(gpui::px(40.0))
-                                .h(gpui::px(40.0))
-                                .rounded_full()
-                                .bg(rgba(author_color(&self.current_user_id)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(rgba(0xffffffff))
-                                .child("Y"),
+                            if let Some(image) = self
+                                .avatar_files
+                                .get(&self.current_user_id)
+                                .and_then(|fid| self.avatar_images.get(fid))
+                            {
+                                div()
+                                    .w(gpui::px(40.0))
+                                    .h(gpui::px(40.0))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .child(
+                                        gpui::img(gpui::ImageSource::Render(image.clone()))
+                                            .w(gpui::px(40.0))
+                                            .h(gpui::px(40.0)),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .w(gpui::px(40.0))
+                                    .h(gpui::px(40.0))
+                                    .rounded_full()
+                                    .bg(rgba(author_color(&self.current_user_id)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(rgba(0xffffffff))
+                                    .child("Y")
+                                    .into_any_element()
+                            },
                         )
                         .child(
                             div()
@@ -6652,9 +6767,12 @@ impl Render for HomeScreen {
                                             .flex_row()
                                             .gap_3()
                                             .child(if grouped {
-                                                div().w(gpui::px(40.0))
+                                                div().w(gpui::px(40.0)).into_any_element()
                                             } else {
-                                                avatar_circle(&message.sender_user_id, &author)
+                                                screen.avatar_element(
+                                                    &message.sender_user_id,
+                                                    &author,
+                                                )
                                             })
                                             .child(content),
                                     );
@@ -6919,9 +7037,9 @@ impl Render for HomeScreen {
                                             .flex_row()
                                             .gap_3()
                                             .child(if grouped {
-                                                div().w(gpui::px(40.0))
+                                                div().w(gpui::px(40.0)).into_any_element()
                                             } else {
-                                                avatar_circle(&message.sender_user_id, &author)
+                                                screen.avatar_element(&message.sender_user_id, &author)
                                             })
                                             .child(content),
                                     );
@@ -7332,9 +7450,9 @@ impl Render for HomeScreen {
                                                             .flex_row()
                                                             .gap_3()
                                                             .child(if grouped {
-                                                                div().w(gpui::px(40.0))
+                                                                div().w(gpui::px(40.0)).into_any_element()
                                                             } else {
-                                                                avatar_circle(&message.sender_user_id, &author)
+                                                                screen.avatar_element(&message.sender_user_id, &author)
                                                             })
                                                             .child(content),
                                                     );
@@ -7420,9 +7538,9 @@ impl Render for HomeScreen {
                                                 item = item
                                                     .child(div().child(message.body.clone()));
                                                 let avatar = if grouped {
-                                                    div().w(gpui::px(40.0))
+                                                    div().w(gpui::px(40.0)).into_any_element()
                                                 } else {
-                                                    avatar_circle(&message.author_id, &author_label)
+                                                    screen.avatar_element(&message.author_id, &author_label)
                                                 };
 
                                                 item = item.child(
@@ -7906,6 +8024,7 @@ mod tests {
             username: name.to_lowercase(),
             display_name: name.to_string(),
             role: role.to_string(),
+            avatar_file_id: None,
             status_text: String::new(),
         };
         let mut members = vec![
@@ -8089,6 +8208,7 @@ mod tests {
                         email: "moi@example.com".to_string(),
                         username: "moi".to_string(),
                         display_name: "Moi".to_string(),
+                        avatar_file_id: None,
                     };
                     screen.seed_signed_in_for_test(
                         user.clone(),
@@ -8162,6 +8282,7 @@ mod tests {
                             username: "moi".to_string(),
                             display_name: "Moi".to_string(),
                             role: "owner".to_string(),
+                            avatar_file_id: None,
                             status_text: String::new(),
                         },
                         discord_core::servers::MemberSummary {
@@ -8169,6 +8290,7 @@ mod tests {
                             username: "marie".to_string(),
                             display_name: "Marie Dupont".to_string(),
                             role: "member".to_string(),
+                            avatar_file_id: None,
                             status_text: "En réunion".to_string(),
                         },
                     ];
@@ -8245,6 +8367,7 @@ mod tests {
                         email: "marie@example.com".to_string(),
                         username: "marie".to_string(),
                         display_name: "Marie Dupont".to_string(),
+                        avatar_file_id: None,
                     });
                     screen.direct_messages = vec![
                         discord_core::conversations::DirectMessageSummary {
@@ -8342,6 +8465,7 @@ mod tests {
                         username: "marie".to_string(),
                         display_name: "Marie Dupont".to_string(),
                         role: "member".to_string(),
+                        avatar_file_id: None,
                         status_text: "En réunion".to_string(),
                     }];
                     screen

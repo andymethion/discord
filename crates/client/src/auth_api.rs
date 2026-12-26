@@ -62,6 +62,46 @@ pub fn me(base_url: &str, access_token: &str) -> Result<UserSummary, String> {
     request_json::<UserSummary>(base_url, "GET", "/auth/me", None, Some(access_token))
 }
 
+pub fn presign_avatar(
+    base_url: &str,
+    access_token: &str,
+    filename: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> Result<discord_core::servers::PresignAttachmentResponse, String> {
+    let request = discord_core::servers::PresignAttachmentRequest {
+        filename: filename.to_string(),
+        content_type: content_type.to_string(),
+        size_bytes,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/auth/me/avatar/presign",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn complete_avatar(
+    base_url: &str,
+    access_token: &str,
+    file_id: &str,
+) -> Result<discord_core::auth::UserSummary, String> {
+    let request = discord_core::auth::CompleteAvatarRequest {
+        file_id: file_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/auth/me/avatar/complete",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 pub fn set_status(
     base_url: &str,
     access_token: &str,

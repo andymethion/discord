@@ -24,6 +24,7 @@ pub struct AuthScreen {
     recovery_input: Entity<TextInput>,
     profile_name_input: Entity<TextInput>,
     status_input: Entity<TextInput>,
+    avatar_path_input: Entity<TextInput>,
     device_keys_missing: bool,
     status: String,
     recovery_phrase: Option<String>,
@@ -48,6 +49,7 @@ impl AuthScreen {
             recovery_input: cx.new(|cx| TextInput::new(cx, "Recovery phrase")),
             profile_name_input: cx.new(|cx| TextInput::new(cx, "Display name")),
             status_input: cx.new(|cx| TextInput::new(cx, "Status")),
+            avatar_path_input: cx.new(|cx| TextInput::new(cx, "Avatar image file path")),
             device_keys_missing,
             status: initial_status.clone(),
             recovery_phrase: None,
@@ -356,6 +358,65 @@ impl AuthScreen {
         cx.notify();
     }
 
+    fn upload_avatar(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let path = self
+            .avatar_path_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let path = path.trim().to_string();
+        if path.is_empty() {
+            self.status = "enter an avatar file path first".to_string();
+            cx.notify();
+            return;
+        }
+        let outcome = (|| -> Result<String, String> {
+            let bytes = std::fs::read(&path).map_err(|error| format!("read {path}: {error}"))?;
+            if bytes.len() > 2_000_000 {
+                return Err("avatar file is larger than 2 MB".to_string());
+            }
+            let filename = std::path::Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "avatar.png".to_string());
+            let content_type = crate::home_screen::guess_content_type(&path).to_string();
+            let presigned = auth_api::presign_avatar(
+                &self.server_url,
+                &session.access_token,
+                &filename,
+                &content_type,
+                bytes.len() as i64,
+            )?;
+            auth_api::upload_presigned(&presigned.upload_url, &content_type, &bytes)?;
+            Ok(presigned.file_id)
+        })();
+        match outcome {
+            Ok(file_id) => {
+                match auth_api::complete_avatar(&self.server_url, &session.access_token, &file_id) {
+                    Ok(user) => {
+                        self.user = Some(user.clone());
+                        if let Some(stored) = &mut self.session {
+                            stored.user = user;
+                            let stored = stored.clone();
+                            let _ = self.store.save(&stored);
+                        }
+                        if let Some(home) = self.home.clone() {
+                            let user_id = session.user.id.clone();
+                            home.update(cx, |home_screen, _| {
+                                home_screen.set_avatar_file(user_id, file_id);
+                            });
+                        }
+                        self.status = "Avatar updated".to_string();
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn save_status(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
@@ -586,6 +647,18 @@ impl Render for AuthScreen {
                         .bg(rgba(crate::theme::BG_RAISED))
                         .on_click(cx.listener(|screen, _, _, cx| screen.save_status(cx)))
                         .child("Save status"),
+                )
+                .child(field("Avatar file path", self.avatar_path_input.clone()))
+                .child(
+                    div()
+                        .id("upload-avatar")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::BG_RAISED))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.upload_avatar(cx)))
+                        .child("Upload avatar"),
                 )
                 .child(
                     div()

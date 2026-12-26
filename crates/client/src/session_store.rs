@@ -105,6 +105,7 @@ mod tests {
                 email: "alice@example.com".to_string(),
                 username: "alice".to_string(),
                 display_name: "Alice".to_string(),
+                avatar_file_id: None,
             },
         }
     }
