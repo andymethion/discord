@@ -5415,6 +5415,10 @@ fn tile_is_speaking(
     speaking.contains(identity)
 }
 
+fn is_double_click_count(click_count: usize) -> bool {
+    click_count >= 2
+}
+
 fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
     if edited_at_ms.is_some() {
         " (edited)"
@@ -6887,7 +6891,32 @@ impl Render for HomeScreen {
                                             message.edited_at_ms,
                                         ));
                                     }
-                                    content = content.child(quote).child(div().child(body));
+                                    let dbl_body = body.clone();
+                                    let dbl_id = message.id.clone();
+                                    let body_element: gpui::AnyElement = if message.sender_user_id
+                                        == screen.current_user_id
+                                    {
+                                        div()
+                                            .id(format!("body-{}", message.id))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |screen, event, _, cx| {
+                                                if let gpui::ClickEvent::Mouse(mouse) = event {
+                                                    if is_double_click_count(mouse.down.click_count)
+                                                    {
+                                                        screen.start_edit(
+                                                            dbl_id.clone(),
+                                                            dbl_body.clone(),
+                                                            cx,
+                                                        );
+                                                    }
+                                                }
+                                            }))
+                                            .child(body)
+                                            .into_any_element()
+                                    } else {
+                                        div().child(body).into_any_element()
+                                    };
+                                    content = content.child(quote).child(body_element);
                                     for file_id in &message.attachment_ids {
                                         content = content.child(screen.attachment_element(
                                             file_id,
@@ -7178,7 +7207,25 @@ impl Render for HomeScreen {
                                             message.edited_at_ms,
 ));
                                     }
-                                    content = content.child(quote).child(div().child(body));
+                                    let dbl_body = body.clone();
+                                    let dbl_id = message.id.clone();
+                                    let body_element: gpui::AnyElement = if message.sender_user_id == screen.current_user_id {
+                                        div()
+                                            .id(format!("body-{}", message.id))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |screen, event, _, cx| {
+                                                if let gpui::ClickEvent::Mouse(mouse) = event {
+                                                    if is_double_click_count(mouse.down.click_count) {
+                                                        screen.start_edit(dbl_id.clone(), dbl_body.clone(), cx);
+                                                    }
+                                                }
+                                            }))
+                                            .child(body)
+                                            .into_any_element()
+                                    } else {
+                                        div().child(body).into_any_element()
+                                    };
+                                    content = content.child(quote).child(body_element);
                                     for file_id in &message.attachment_ids {
                                         content = content.child(screen.attachment_element(file_id, screen.direct_group_id.clone(), cx));
                                     }
@@ -7591,7 +7638,25 @@ impl Render for HomeScreen {
                                                             message.edited_at_ms,
 ));
                                                     }
-                                                    content = content.child(quote).child(div().child(body));
+                                                    let dbl_body = body.clone();
+                                                    let dbl_id = message.id.clone();
+                                                    let body_element: gpui::AnyElement = if message.sender_user_id == screen.current_user_id {
+                                                        div()
+                                                            .id(format!("body-{}", message.id))
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(move |screen, event, _, cx| {
+                                                                if let gpui::ClickEvent::Mouse(mouse) = event {
+                                                                    if is_double_click_count(mouse.down.click_count) {
+                                                                        screen.start_edit(dbl_id.clone(), dbl_body.clone(), cx);
+                                                                    }
+                                                                }
+                                                            }))
+                                                            .child(body)
+                                                            .into_any_element()
+                                                    } else {
+                                                        div().child(body).into_any_element()
+                                                    };
+                                                    content = content.child(quote).child(body_element);
                                                     for file_id in &message.attachment_ids {
                                                         content = content.child(screen.attachment_element(file_id, screen.channel_mls_id.clone(), cx));
                                                     }
@@ -7831,8 +7896,25 @@ impl Render for HomeScreen {
                                                             ),
                                                     );
                                                 }
-                                                item = item
-                                                    .child(div().child(message.body.clone()));
+                                                let dbl_body = message.body.clone();
+                                                let dbl_id = message.id.clone();
+                                                let body_element: gpui::AnyElement = if message.author_id == screen.current_user_id {
+                                                    div()
+                                                        .id(format!("body-{}", message.id))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |screen, event, _, cx| {
+                                                            if let gpui::ClickEvent::Mouse(mouse) = event {
+                                                                if is_double_click_count(mouse.down.click_count) {
+                                                                    screen.start_edit(dbl_id.clone(), dbl_body.clone(), cx);
+                                                                }
+                                                            }
+                                                        }))
+                                                        .child(message.body.clone())
+                                                        .into_any_element()
+                                                } else {
+                                                    div().child(message.body.clone()).into_any_element()
+                                                };
+                                                item = item.child(body_element);
                                                 let avatar = if grouped {
                                                     div().w(gpui::px(40.0)).into_any_element()
                                                 } else {
@@ -8178,12 +8260,20 @@ mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
         decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
-        guess_content_type, is_continuation, media_toggle_action, newest_scroll_target,
-        oldest_created_ms, reply_jump_index, server_unread_totals, sort_members_by_role,
-        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
-        track_action_published, typing_due, unique_download_path, HomeMode, HomeScreen,
-        MediaToggleAction,
+        guess_content_type, is_continuation, is_double_click_count, media_toggle_action,
+        newest_scroll_target, oldest_created_ms, reply_jump_index, server_unread_totals,
+        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
+        token_refresh_due, track_action_published, typing_due, unique_download_path, HomeMode,
+        HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn double_click_count_rules() {
+        assert!(!is_double_click_count(0));
+        assert!(!is_double_click_count(1));
+        assert!(is_double_click_count(2));
+        assert!(is_double_click_count(3));
+    }
 
     #[test]
     fn reply_jump_index_rules() {
