@@ -137,6 +137,7 @@ pub struct HomeScreen {
     quick_query_input: Entity<TextInput>,
     last_quick_snapshot: String,
     quick_selected: usize,
+    show_shortcuts: bool,
     last_composer_snapshot: String,
     status: String,
 }
@@ -266,6 +267,7 @@ impl HomeScreen {
             quick_query_input: cx.new(|cx| TextInput::new(cx, "Jump to...")),
             last_quick_snapshot: String::new(),
             quick_selected: 0,
+            show_shortcuts: false,
             last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
@@ -2388,6 +2390,54 @@ impl HomeScreen {
                         screen.jump_to_quick_target(target.clone(), cx)
                     }))
                     .child(target_label),
+            );
+        }
+        panel.into_any_element()
+    }
+
+    fn shortcuts_panel(&self) -> gpui::AnyElement {
+        if !self.show_shortcuts {
+            return div().into_any_element();
+        }
+        let mut panel = div()
+            .w_112()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded_lg()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .border_1()
+            .border_color(rgba(0xffffff22))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .px_2()
+                    .child("Keyboard shortcuts"),
+            );
+        for (keys, label) in [
+            ("Ctrl+K / Cmd+K", "Quick switcher (channels, DMs, groups)"),
+            ("Up / Down + Enter", "Navigate and open"),
+            ("Esc", "Close the quick switcher or this panel"),
+            ("Double-click", "Edit your own message"),
+            ("?", "Toggle this help"),
+        ] {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_3()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .w(gpui::px(130.0))
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(keys),
+                    )
+                    .child(div().text_sm().child(label)),
             );
         }
         panel.into_any_element()
@@ -6132,6 +6182,10 @@ fn quick_move_selection(current: usize, delta: i32, len: usize) -> usize {
     next.clamp(0, len as i32 - 1) as usize
 }
 
+fn is_shortcuts_help_key(key: &str, control: bool, platform: bool) -> bool {
+    !control && !platform && key == "?"
+}
+
 fn is_quick_switch_keystroke(key: &str, control: bool, platform: bool) -> bool {
     (control || platform) && key.eq_ignore_ascii_case("k")
 }
@@ -8412,10 +8466,18 @@ impl Render for HomeScreen {
                         screen.quick_selected = 0;
                     }
                     cx.notify();
+                } else if is_shortcuts_help_key(
+                    &keystroke.key,
+                    keystroke.modifiers.control,
+                    keystroke.modifiers.platform,
+                ) {
+                    screen.show_shortcuts = !screen.show_shortcuts;
+                    cx.notify();
                 } else if keystroke.key.eq_ignore_ascii_case("escape")
-                    && screen.show_quick_switch
+                    && (screen.show_quick_switch || screen.show_shortcuts)
                 {
                     screen.show_quick_switch = false;
+                    screen.show_shortcuts = false;
                     cx.notify();
                 } else if screen.show_quick_switch
                     && (keystroke.key.eq_ignore_ascii_case("down")
@@ -9467,6 +9529,18 @@ impl Render for HomeScreen {
                     div().into_any_element()
                 },
             )
+            .child(
+                if self.show_shortcuts {
+                    div()
+                        .absolute()
+                        .top(gpui::px(72.0))
+                        .left(gpui::px(360.0))
+                        .child(self.shortcuts_panel())
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                },
+            )
     }
 }
 
@@ -9477,12 +9551,12 @@ mod tests {
         category_move_label, decode_image, edited_suffix, first_unread_render_index,
         format_datetime_ms, format_time_ms, format_typing_summary, forward_targets,
         group_reactions, guess_content_type, is_continuation, is_double_click_count,
-        is_quick_switch_keystroke, media_toggle_action, newest_scroll_target, oldest_created_ms,
-        quick_move_selection, quick_targets, reply_jump_index, server_unread_totals,
-        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
-        token_refresh_due, track_action_published, typing_due, unique_download_path,
-        unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
-        MediaToggleAction, QuickTarget, QuickTargetKind,
+        is_quick_switch_keystroke, is_shortcuts_help_key, media_toggle_action,
+        newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
+        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
+        unique_download_path, unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode,
+        HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind,
     };
 
     #[test]
@@ -9567,6 +9641,14 @@ mod tests {
         assert_eq!(quick_move_selection(2, -1, 3), 1);
         assert_eq!(quick_move_selection(5, 1, 0), 0);
         assert_eq!(quick_move_selection(9, 1, 3), 2);
+    }
+
+    #[test]
+    fn shortcuts_help_key_rules() {
+        assert!(is_shortcuts_help_key("?", false, false));
+        assert!(!is_shortcuts_help_key("?", true, false));
+        assert!(!is_shortcuts_help_key("?", false, true));
+        assert!(!is_shortcuts_help_key("k", false, false));
     }
 
     #[test]
@@ -10136,6 +10218,7 @@ mod tests {
                     }];
                     screen.show_pinned = true;
                     screen.show_quick_switch = true;
+                    screen.show_shortcuts = true;
                     screen.unread_boundary_ms = Some(3_723_500);
                     screen.status = "2 message(s)".to_string();
                     screen
