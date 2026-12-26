@@ -23,6 +23,13 @@ async fn add_attachment_ids_column(
     add_column_if_missing(session, table, "attachment_ids list<uuid>").await
 }
 
+async fn add_edited_at_column(
+    session: &Session,
+    table: &str,
+) -> Result<(), scylla::errors::ExecutionError> {
+    add_column_if_missing(session, table, "edited_at_ms bigint").await
+}
+
 async fn add_reply_to_column(
     session: &Session,
     table: &str,
@@ -83,5 +90,7 @@ pub async fn run_scylla_schema(session: &Session) -> Result<(), scylla::errors::
     add_reply_to_column(session, "discord.messages").await?;
     add_reply_to_column(session, "discord.direct_messages").await?;
     add_reply_to_column(session, "discord.group_messages").await?;
+    add_edited_at_column(session, "discord.direct_messages").await?;
+    add_edited_at_column(session, "discord.group_messages").await?;
     Ok(())
 }

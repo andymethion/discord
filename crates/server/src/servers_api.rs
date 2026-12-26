@@ -858,6 +858,7 @@ pub async fn edit_encrypted_channel_message_handler(
             .map(|id| id.to_string())
             .collect(),
         reply_to_id: record.reply_to_id.map(|id| id.to_string()),
+        edited_at_ms: record.edited_at_ms,
     };
     crate::realtime::publish_event(
         &state,
@@ -901,6 +902,7 @@ pub async fn delete_encrypted_channel_message_handler(
             .map(|id| id.to_string())
             .collect(),
         reply_to_id: record.reply_to_id.map(|id| id.to_string()),
+        edited_at_ms: record.edited_at_ms,
     };
     crate::realtime::publish_event(
         &state,
@@ -952,6 +954,7 @@ pub async fn send_encrypted_channel_message_handler(
             .map(|id| id.to_string())
             .collect(),
         reply_to_id: record.reply_to_id.map(|id| id.to_string()),
+        edited_at_ms: record.edited_at_ms,
     };
     crate::realtime::publish_event(
         &state,
@@ -1007,6 +1010,7 @@ pub async fn list_encrypted_channel_messages_handler(
                         .map(|id| id.to_string())
                         .collect(),
                     reply_to_id: record.reply_to_id.map(|id| id.to_string()),
+                    edited_at_ms: record.edited_at_ms,
                 },
             )
             .collect(),

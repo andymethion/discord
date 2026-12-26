@@ -4525,7 +4525,12 @@ fn is_continuation(
     )
 }
 
-fn author_line(author_id: &str, label: String, created_at_ms: i64) -> gpui::Div {
+fn author_line(
+    author_id: &str,
+    label: String,
+    created_at_ms: i64,
+    edited_at_ms: Option<i64>,
+) -> gpui::Div {
     div()
         .flex()
         .flex_row()
@@ -4542,7 +4547,11 @@ fn author_line(author_id: &str, label: String, created_at_ms: i64) -> gpui::Div 
             div()
                 .text_xs()
                 .text_color(rgba(crate::theme::TEXT_MUTED))
-                .child(format_time_ms(created_at_ms)),
+                .child(format!(
+                    "{}{}",
+                    format_time_ms(created_at_ms),
+                    edited_suffix(edited_at_ms)
+                )),
         )
 }
 
@@ -6153,6 +6162,7 @@ impl Render for HomeScreen {
                                             &message.sender_user_id,
                                             author.clone(),
                                             message.created_at_ms,
+                                            message.edited_at_ms,
                                         ));
                                     }
                                     content = content.child(quote).child(div().child(body));
@@ -6417,7 +6427,8 @@ impl Render for HomeScreen {
                                             &message.sender_user_id,
                                             author.clone(),
                                             message.created_at_ms,
-                                        ));
+                                            message.edited_at_ms,
+));
                                     }
                                     content = content.child(quote).child(div().child(body));
                                     for file_id in &message.attachment_ids {
@@ -6740,7 +6751,8 @@ impl Render for HomeScreen {
                                                             &message.sender_user_id,
                                                             author.clone(),
                                                             message.created_at_ms,
-                                                        ));
+                                                            message.edited_at_ms,
+));
                                                     }
                                                     content = content.child(quote).child(div().child(body));
                                                     for file_id in &message.attachment_ids {
@@ -7669,6 +7681,7 @@ mod tests {
                             created_at_ms: 3_724_000,
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
+                            edited_at_ms: Some(3_725_000),
                         },
                         discord_core::conversations::DirectMessageSummary {
                             id: "dmsg1".to_string(),
@@ -7678,6 +7691,7 @@ mod tests {
                             created_at_ms: 3_723_000,
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
+                            edited_at_ms: None,
                         },
                     ];
                     screen.direct_plaintext.insert(
@@ -7728,6 +7742,7 @@ mod tests {
                             created_at_ms: 3_781_000,
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
+                            edited_at_ms: None,
                         },
                         discord_core::groups::GroupMessageSummary {
                             id: "gmsg1".to_string(),
@@ -7737,6 +7752,7 @@ mod tests {
                             created_at_ms: 3_780_000,
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
+                            edited_at_ms: None,
                         },
                     ];
                     screen.group_plaintext.insert(

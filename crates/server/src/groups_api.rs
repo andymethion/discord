@@ -291,6 +291,7 @@ fn group_message_summary(
             .map(|id| id.to_string())
             .collect(),
         reply_to_id: record.reply_to_id.map(|id| id.to_string()),
+        edited_at_ms: record.edited_at_ms,
     }
 }
 

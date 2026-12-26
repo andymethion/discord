@@ -171,6 +171,7 @@ pub struct DirectMessageRecord {
     pub created_at_ms: i64,
     pub attachment_ids: Vec<Uuid>,
     pub reply_to_id: Option<Uuid>,
+    pub edited_at_ms: Option<i64>,
 }
 
 fn now_ms() -> i64 {
@@ -249,6 +250,7 @@ pub async fn send_direct_message(
         created_at_ms,
         attachment_ids: attachment_ids.to_vec(),
         reply_to_id,
+        edited_at_ms: None,
     })
 }
 
@@ -303,7 +305,7 @@ pub async fn list_direct_messages(
         Some(before_ms) => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.direct_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id, edited_at_ms FROM discord.direct_messages WHERE conversation_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (conversation_id, before_ms, limit),
                 )
                 .await
@@ -311,7 +313,7 @@ pub async fn list_direct_messages(
         None => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.direct_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id, edited_at_ms FROM discord.direct_messages WHERE conversation_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (conversation_id, limit),
                 )
                 .await
@@ -331,6 +333,7 @@ pub async fn list_direct_messages(
             i64,
             Option<Vec<Uuid>>,
             Option<Uuid>,
+            Option<i64>,
         )>()
         .map_err(|error| ConversationError::Store(error.to_string()))?;
 
@@ -344,6 +347,7 @@ pub async fn list_direct_messages(
             created_at_ms,
             attachment_ids,
             reply_to_id,
+            edited_at_ms,
         ) = row.map_err(|error| ConversationError::Store(error.to_string()))?;
         messages.push(DirectMessageRecord {
             id,
@@ -353,6 +357,7 @@ pub async fn list_direct_messages(
             created_at_ms,
             attachment_ids: attachment_ids.unwrap_or_default(),
             reply_to_id,
+            edited_at_ms,
         });
     }
     Ok(messages)
@@ -365,7 +370,7 @@ async fn find_direct_message(
 ) -> Result<Option<DirectMessageRecord>, ConversationError> {
     let result = scylla
         .query_unpaged(
-            "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.direct_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
+            "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id, edited_at_ms FROM discord.direct_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
             (conversation_id, message_id),
         )
         .await
@@ -382,6 +387,7 @@ async fn find_direct_message(
             i64,
             Option<Vec<Uuid>>,
             Option<Uuid>,
+            Option<i64>,
         )>()
         .map_err(|error| ConversationError::Store(error.to_string()))?;
     for row in rows {
@@ -393,6 +399,7 @@ async fn find_direct_message(
             created_at_ms,
             attachment_ids,
             reply_to_id,
+            edited_at_ms,
         ) = row.map_err(|error| ConversationError::Store(error.to_string()))?;
         return Ok(Some(DirectMessageRecord {
             id,
@@ -402,6 +409,7 @@ async fn find_direct_message(
             created_at_ms,
             attachment_ids: attachment_ids.unwrap_or_default(),
             reply_to_id,
+            edited_at_ms,
         }));
     }
     Ok(None)
@@ -444,11 +452,13 @@ pub async fn edit_direct_message(
     let mut existing =
         require_own_direct_message(pool, scylla, conversation_id, actor_user_id, message_id)
             .await?;
+    let edited_at_ms = now_ms();
     scylla
         .query_unpaged(
-            "UPDATE discord.direct_messages SET ciphertext = ? WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            "UPDATE discord.direct_messages SET ciphertext = ?, edited_at_ms = ? WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
             (
                 ciphertext,
+                edited_at_ms,
                 conversation_id,
                 existing.created_at_ms,
                 message_id,
@@ -457,6 +467,7 @@ pub async fn edit_direct_message(
         .await
         .map_err(|error| ConversationError::Store(error.to_string()))?;
     existing.ciphertext = ciphertext.to_vec();
+    existing.edited_at_ms = Some(edited_at_ms);
     Ok(existing)
 }
 

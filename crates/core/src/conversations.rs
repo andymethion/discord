@@ -52,6 +52,8 @@ pub struct DirectMessageSummary {
     pub attachment_ids: Vec<String>,
     #[serde(default)]
     pub reply_to_id: Option<String>,
+    #[serde(default)]
+    pub edited_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -768,6 +768,7 @@ pub struct EncryptedChannelMessageRecord {
     pub created_at_ms: i64,
     pub attachment_ids: Vec<Uuid>,
     pub reply_to_id: Option<Uuid>,
+    pub edited_at_ms: Option<i64>,
 }
 
 pub async fn send_encrypted_channel_message(
@@ -847,6 +848,7 @@ pub async fn send_encrypted_channel_message(
         created_at_ms,
         attachment_ids: attachment_ids.to_vec(),
         reply_to_id,
+        edited_at_ms: None,
     })
 }
 
@@ -909,7 +911,7 @@ pub async fn list_encrypted_channel_messages(
         Some(before_ms) => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id, edited_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? AND created_at_ms < ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (channel_id, joined_at_ms, before_ms, limit),
                 )
                 .await
@@ -917,7 +919,7 @@ pub async fn list_encrypted_channel_messages(
         None => {
             scylla
                 .query_unpaged(
-                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
+                    "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id, edited_at_ms FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms >= ? ORDER BY created_at_ms DESC, id DESC LIMIT ?",
                     (channel_id, joined_at_ms, limit),
                 )
                 .await
@@ -937,6 +939,7 @@ pub async fn list_encrypted_channel_messages(
             i64,
             Option<Vec<Uuid>>,
             Option<Uuid>,
+            Option<i64>,
         )>()
         .map_err(|error| ServerError::Store(error.to_string()))?;
 
@@ -950,6 +953,7 @@ pub async fn list_encrypted_channel_messages(
             created_at_ms,
             attachment_ids,
             reply_to_id,
+            edited_at_ms,
         ) = row.map_err(|error| ServerError::Store(error.to_string()))?;
         messages.push(EncryptedChannelMessageRecord {
             id,
@@ -959,6 +963,7 @@ pub async fn list_encrypted_channel_messages(
             created_at_ms,
             attachment_ids: attachment_ids.unwrap_or_default(),
             reply_to_id,
+            edited_at_ms,
         });
     }
     Ok(messages)
@@ -1005,7 +1010,7 @@ async fn find_encrypted_channel_message(
 ) -> Result<Option<EncryptedChannelMessageRecord>, ServerError> {
     let result = scylla
         .query_unpaged(
-            "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.group_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
+            "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id, edited_at_ms FROM discord.group_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
             (channel_id, message_id),
         )
         .await
@@ -1022,6 +1027,7 @@ async fn find_encrypted_channel_message(
             i64,
             Option<Vec<Uuid>>,
             Option<Uuid>,
+            Option<i64>,
         )>()
         .map_err(|error| ServerError::Store(error.to_string()))?;
     for row in rows {
@@ -1033,6 +1039,7 @@ async fn find_encrypted_channel_message(
             created_at_ms,
             attachment_ids,
             reply_to_id,
+            edited_at_ms,
         ) = row.map_err(|error| ServerError::Store(error.to_string()))?;
         return Ok(Some(EncryptedChannelMessageRecord {
             id,
@@ -1042,6 +1049,7 @@ async fn find_encrypted_channel_message(
             created_at_ms,
             attachment_ids: attachment_ids.unwrap_or_default(),
             reply_to_id,
+            edited_at_ms,
         }));
     }
     Ok(None)
@@ -1089,11 +1097,16 @@ pub async fn edit_encrypted_channel_message(
         message_id,
     )
     .await?;
+    let edited_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
     scylla
         .query_unpaged(
-            "UPDATE discord.group_messages SET ciphertext = ? WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            "UPDATE discord.group_messages SET ciphertext = ?, edited_at_ms = ? WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
             (
                 ciphertext,
+                edited_at_ms,
                 channel_id,
                 existing.created_at_ms,
                 message_id,
@@ -1102,6 +1115,7 @@ pub async fn edit_encrypted_channel_message(
         .await
         .map_err(|error| ServerError::Store(error.to_string()))?;
     existing.ciphertext = ciphertext.to_vec();
+    existing.edited_at_ms = Some(edited_at_ms);
     Ok(existing)
 }
 

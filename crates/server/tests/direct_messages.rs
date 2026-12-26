@@ -245,6 +245,7 @@ async fn author_can_edit_and_delete_direct_message() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
+    assert!(body["edited_at_ms"].is_null(), "fresh message edited_at_ms");
     let message_id = body["id"].as_str().unwrap().to_string();
     let message_uri = format!("{messages_uri}/{message_id}");
 
@@ -280,6 +281,7 @@ async fn author_can_edit_and_delete_direct_message() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ciphertext_b64"], "ZWRpdGVkLXRleHQ=");
+    assert!(body["edited_at_ms"].is_number(), "edited message timestamp");
 
     let (status, body) = call(
         state.clone(),
@@ -293,6 +295,7 @@ async fn author_can_edit_and_delete_direct_message() {
     let messages = body.as_array().unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["ciphertext_b64"], "ZWRpdGVkLXRleHQ=");
+    assert!(messages[0]["edited_at_ms"].is_number());
 
     // The author deletes: the message disappears, a second delete 404s.
     let (status, _) = call(
