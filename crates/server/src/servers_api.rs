@@ -105,6 +105,7 @@ fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
         is_private: channel.is_private,
         parent_id: channel.parent_id.map(|id| id.to_string()),
         thread_root_message_id: channel.thread_root_message_id.map(|id| id.to_string()),
+        topic: channel.topic.clone(),
     }
 }
 
@@ -155,6 +156,24 @@ pub async fn delete_server_handler(
         .await
         .map_err(map_server_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn set_channel_topic_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::SetChannelTopicRequest>,
+) -> ApiResult<Json<ChannelSummary>> {
+    let channel = crate::servers::set_channel_topic(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        &request.topic,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(channel_summary(&channel)))
 }
 
 pub async fn rename_channel_handler(

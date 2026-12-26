@@ -59,6 +59,7 @@ pub struct HomeScreen {
     attach_path_input: Entity<TextInput>,
     server_name_input: Entity<TextInput>,
     rename_channel_input: Entity<TextInput>,
+    channel_topic_input: Entity<TextInput>,
     show_new_group: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
@@ -172,6 +173,7 @@ impl HomeScreen {
             attach_path_input: cx.new(|cx| TextInput::new(cx, "File path to attach (optional)")),
             server_name_input: cx.new(|cx| TextInput::new(cx, "New server name")),
             rename_channel_input: cx.new(|cx| TextInput::new(cx, "New channel name")),
+            channel_topic_input: cx.new(|cx| TextInput::new(cx, "Channel topic")),
             show_new_group: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
@@ -4249,6 +4251,34 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn set_selected_channel_topic(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let topic = self
+            .channel_topic_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::set_channel_topic(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &topic,
+        ) {
+            Ok(_) => {
+                self.status = "Channel topic updated".to_string();
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn rename_selected_channel(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -5200,6 +5230,25 @@ impl Render for HomeScreen {
                                 cx.listener(|screen, _, _, cx| screen.delete_selected_channel(cx)),
                             )
                             .child("Delete selected channel"),
+                    )
+                    .child(labelled_field(
+                        "Channel topic (empty clears)",
+                        self.channel_topic_input.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("set-channel-topic")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| {
+                                    screen.set_selected_channel_topic(cx)
+                                }),
+                            )
+                            .child("Set channel topic"),
                     )
                     .child(labelled_field(
                         "Grant access",
@@ -6586,6 +6635,12 @@ impl Render for HomeScreen {
             .as_ref()
             .and_then(|id| self.channels.iter().find(|channel| &channel.id == id))
             .map(|channel| channel.name.clone());
+        let selected_channel_topic = self
+            .selected_channel_id
+            .as_ref()
+            .and_then(|id| self.channels.iter().find(|channel| &channel.id == id))
+            .map(|channel| channel.topic.clone())
+            .filter(|topic| !topic.is_empty());
 
         div()
             .size_full()
@@ -6627,6 +6682,15 @@ impl Render for HomeScreen {
                                         .flex_col()
                                         .gap_1()
                                         .child(div().text_xl().child(format!("#{name}")))
+                                        .child(if let Some(topic) = &selected_channel_topic {
+                                            div()
+                                                .text_sm()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .child(topic.clone())
+                                                .into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        })
                                         .child(if self.selected_server_encrypted() {
                                             div()
                                                 .text_sm()
@@ -7582,6 +7646,7 @@ mod tests {
                             is_private: false,
                             parent_id: None,
                             thread_root_message_id: None,
+                            topic: "Bienvenue à tous !".to_string(),
                         },
                         discord_core::servers::ChannelSummary {
                             id: "chan2".to_string(),
@@ -7593,6 +7658,7 @@ mod tests {
                             is_private: false,
                             parent_id: None,
                             thread_root_message_id: None,
+                            topic: String::new(),
                         },
                     ];
                     screen.selected_channel_id = Some("chan1".to_string());

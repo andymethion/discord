@@ -31,6 +31,11 @@ pub struct CreateChannelRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetChannelTopicRequest {
+    pub topic: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateChannelRequest {
     pub name: String,
 }
@@ -85,6 +90,8 @@ pub struct ChannelSummary {
     pub parent_id: Option<String>,
     #[serde(default)]
     pub thread_root_message_id: Option<String>,
+    #[serde(default)]
+    pub topic: String,
 }
 
 pub const PERM_VIEW_CHANNELS: i64 = 1;

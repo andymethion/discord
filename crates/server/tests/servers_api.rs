@@ -345,3 +345,106 @@ async fn rename_and_delete_server_and_channel_over_http() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn channel_topic_set_clear_and_permissions_over_http() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let owner_token = register(state.clone(), "wanda@example.com", "wanda").await;
+    let guest_token = register(state.clone(), "xavier@example.com", "xavier").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name": "Topic club"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"general"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["topic"], "");
+    let channel_id = body["id"].as_str().unwrap().to_string();
+    let topic_uri = format!("/servers/{server_id}/channels/{channel_id}/topic");
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        &topic_uri,
+        Some(&guest_token),
+        json!({"topic": "Hacked"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        &topic_uri,
+        Some(&owner_token),
+        json!({"topic": "  Bienvenue !  "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["topic"], "Bienvenue !");
+
+    let (status, long_body) = call(
+        state.clone(),
+        "PATCH",
+        &topic_uri,
+        Some(&owner_token),
+        json!({"topic": "x".repeat(201)}),
+    )
+    .await;
+    let _ = long_body;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let channels = body.as_array().unwrap();
+    assert_eq!(channels[0]["topic"], "Bienvenue !");
+
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        &topic_uri,
+        Some(&owner_token),
+        json!({"topic": ""}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["topic"], "");
+}

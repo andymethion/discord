@@ -1073,6 +1073,26 @@ pub fn rename_channel(
     )
 }
 
+pub fn set_channel_topic(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    topic: &str,
+) -> Result<discord_core::servers::ChannelSummary, String> {
+    let request = discord_core::servers::SetChannelTopicRequest {
+        topic: topic.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        &format!("/servers/{server_id}/channels/{channel_id}/topic"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 pub fn delete_channel(
     base_url: &str,
     access_token: &str,

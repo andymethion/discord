@@ -132,6 +132,7 @@ pub struct ChannelRecord {
     pub is_private: bool,
     pub parent_id: Option<Uuid>,
     pub thread_root_message_id: Option<Uuid>,
+    pub topic: String,
 }
 
 pub fn validate_channel_name(name: &str) -> Result<String, ServerError> {
@@ -151,6 +152,17 @@ pub fn validate_channel_name(name: &str) -> Result<String, ServerError> {
         });
     }
     Ok(normalized)
+}
+
+pub fn validate_channel_topic(topic: &str) -> Result<String, ServerError> {
+    let trimmed = topic.trim();
+    if trimmed.chars().count() > 200 {
+        return Err(ServerError::Validation {
+            field: "topic",
+            message: "must be at most 200 characters".to_string(),
+        });
+    }
+    Ok(trimmed.to_string())
 }
 
 pub async fn create_channel(
@@ -247,7 +259,7 @@ pub async fn create_channel_full(
     .await?;
 
     let channel = sqlx::query_as::<_, ChannelRecord>(
-        "INSERT INTO channels (server_id, name, kind, is_private, position) VALUES ($1, $2, $3, $4, $5) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
+        "INSERT INTO channels (server_id, name, kind, is_private, position) VALUES ($1, $2, $3, $4, $5) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic",
     )
     .bind(server_id)
     .bind(name)
@@ -457,7 +469,7 @@ pub async fn list_channels_for_member(
 ) -> Result<Vec<ChannelRecord>, ServerError> {
     let membership = get_server_with_role(pool, server_id, user_id).await?;
     let channels = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND kind IN ('text', 'forum', 'voice') ORDER BY position, id",
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic FROM channels WHERE server_id = $1 AND kind IN ('text', 'forum', 'voice') ORDER BY position, id",
     )
     .bind(server_id)
     .fetch_all(pool)
@@ -582,7 +594,7 @@ pub async fn rename_channel(
     require_server_admin(pool, server_id, actor_id).await?;
     let name = validate_channel_name(name)?;
     let record = sqlx::query_as::<_, ChannelRecord>(
-        "UPDATE channels SET name = $1 WHERE id = $2 AND server_id = $3 RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
+        "UPDATE channels SET name = $1 WHERE id = $2 AND server_id = $3 RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic",
     )
     .bind(name)
     .bind(channel_id)
@@ -611,6 +623,29 @@ pub async fn delete_channel(
         return Err(ServerError::ChannelNotFound);
     }
     Ok(())
+}
+
+pub async fn set_channel_topic(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    topic: &str,
+) -> Result<ChannelRecord, ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let topic = validate_channel_topic(topic)?;
+    let record = sqlx::query_as::<_, ChannelRecord>(
+        "UPDATE channels SET topic = $1 WHERE id = $2 AND server_id = $3 RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic",
+    )
+    .bind(topic)
+    .bind(channel_id)
+    .bind(server_id)
+    .fetch_optional(pool)
+    .await?;
+    match record {
+        Some(record) => Ok(record),
+        None => Err(ServerError::ChannelNotFound),
+    }
 }
 
 pub async fn require_encrypted_channel_member(
@@ -1260,7 +1295,7 @@ pub async fn assign_channel_category(
         }
     }
     let record = sqlx::query_as::<_, ChannelRecord>(
-        "UPDATE channels SET category_id = $3 WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
+        "UPDATE channels SET category_id = $3 WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic",
     )
     .bind(channel_id)
     .bind(server_id)
@@ -1815,7 +1850,7 @@ pub async fn create_thread(
     .fetch_one(pool)
     .await?;
     let record = sqlx::query_as::<_, ChannelRecord>(
-        "INSERT INTO channels (server_id, name, kind, position, parent_id, thread_root_message_id) VALUES ($1, $2, 'thread', $3, $4, $5) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id",
+        "INSERT INTO channels (server_id, name, kind, position, parent_id, thread_root_message_id) VALUES ($1, $2, 'thread', $3, $4, $5) RETURNING id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic",
     )
     .bind(server_id)
     .bind(title)
@@ -1838,7 +1873,7 @@ pub async fn list_threads(
         return Err(ServerError::Forbidden);
     }
     let records = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND parent_id = $2 AND kind = 'thread' ORDER BY created_at, id",
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic FROM channels WHERE server_id = $1 AND parent_id = $2 AND kind = 'thread' ORDER BY created_at, id",
     )
     .bind(server_id)
     .bind(parent_channel_id)
@@ -1976,7 +2011,7 @@ pub async fn list_forum_topics(
 ) -> Result<Vec<(ChannelRecord, Vec<String>)>, ServerError> {
     require_forum(pool, server_id, forum_id, actor_id).await?;
     let topics = sqlx::query_as::<_, ChannelRecord>(
-        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id FROM channels WHERE server_id = $1 AND parent_id = $2 AND kind = 'thread' ORDER BY created_at, id",
+        "SELECT id, server_id, name, kind, position, category_id, is_private, parent_id, thread_root_message_id, topic FROM channels WHERE server_id = $1 AND parent_id = $2 AND kind = 'thread' ORDER BY created_at, id",
     )
     .bind(server_id)
     .bind(forum_id)
@@ -1998,8 +2033,8 @@ pub async fn list_forum_topics(
 #[cfg(test)]
 mod tests {
     use super::{
-        generate_invite_code, hash_invite_code, validate_channel_name, validate_server_name,
-        EncryptionMode,
+        generate_invite_code, hash_invite_code, validate_channel_name, validate_channel_topic,
+        validate_server_name, EncryptionMode,
     };
 
     #[test]
@@ -2018,6 +2053,17 @@ mod tests {
         assert!(validate_channel_name("has space").is_err());
         assert!(validate_channel_name("").is_err());
         assert!(validate_channel_name(&"x".repeat(33)).is_err());
+    }
+
+    #[test]
+    fn channel_topic_is_trimmed_and_bounded() {
+        assert_eq!(
+            validate_channel_topic("  Bienvenue !  ").unwrap(),
+            "Bienvenue !"
+        );
+        assert_eq!(validate_channel_topic("   ").unwrap(), "");
+        assert!(validate_channel_topic(&"x".repeat(200)).is_ok());
+        assert!(validate_channel_topic(&"x".repeat(201)).is_err());
     }
 
     #[test]

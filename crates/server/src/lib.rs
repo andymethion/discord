@@ -99,6 +99,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::patch(servers_api::rename_channel_handler)
                 .delete(servers_api::delete_channel_handler),
         )
+        .route(
+            "/servers/{id}/channels/{channel_id}/topic",
+            axum::routing::patch(servers_api::set_channel_topic_handler),
+        )
         .route("/servers/{id}/members", get(servers_api::list_members))
         .route(
             "/servers/{id}/members/{user_id}",
