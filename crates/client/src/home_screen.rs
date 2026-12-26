@@ -54,6 +54,7 @@ pub struct HomeScreen {
     show_server_tools: bool,
     show_emoji_picker: bool,
     history_exhausted: bool,
+    auto_load_armed: bool,
     attach_path_input: Entity<TextInput>,
     server_name_input: Entity<TextInput>,
     rename_channel_input: Entity<TextInput>,
@@ -165,6 +166,7 @@ impl HomeScreen {
             show_server_tools: false,
             show_emoji_picker: false,
             history_exhausted: false,
+            auto_load_armed: true,
             attach_path_input: cx.new(|cx| TextInput::new(cx, "File path to attach (optional)")),
             server_name_input: cx.new(|cx| TextInput::new(cx, "New server name")),
             rename_channel_input: cx.new(|cx| TextInput::new(cx, "New channel name")),
@@ -1069,7 +1071,83 @@ impl HomeScreen {
             )
     }
 
+    /// When the user scrolls back to the very top of the message list,
+    /// loads the next older page once (re-armed after leaving the top)
+    /// and keeps the previously-first message at the top.
+    fn maybe_auto_load_older(&mut self) {
+        let (top_index, len) = self.active_list_scroll_state();
+        if top_index > 0 {
+            self.auto_load_armed = true;
+            return;
+        }
+        if !auto_load_fires(top_index, self.auto_load_armed, self.history_exhausted, len) {
+            return;
+        }
+        self.auto_load_armed = false;
+        self.load_older_messages();
+        let added = self.active_list_len().saturating_sub(len);
+        if added > 0 {
+            self.active_scroll_handle()
+                .scroll_to_item_strict(added, gpui::ScrollStrategy::Top);
+        }
+    }
+
+    fn active_list_scroll_state(&self) -> (usize, usize) {
+        match self.mode {
+            HomeMode::Servers => {
+                if self.selected_server_encrypted() {
+                    (
+                        self.encrypted_messages_scroll.logical_scroll_top_index(),
+                        self.encrypted_messages.len(),
+                    )
+                } else {
+                    (
+                        self.messages_scroll.logical_scroll_top_index(),
+                        self.messages.len(),
+                    )
+                }
+            }
+            HomeMode::Direct => (
+                self.direct_messages_scroll.logical_scroll_top_index(),
+                self.direct_messages.len(),
+            ),
+            HomeMode::Groups => (
+                self.group_messages_scroll.logical_scroll_top_index(),
+                self.group_messages.len(),
+            ),
+        }
+    }
+
+    fn active_list_len(&self) -> usize {
+        match self.mode {
+            HomeMode::Servers => {
+                if self.selected_server_encrypted() {
+                    self.encrypted_messages.len()
+                } else {
+                    self.messages.len()
+                }
+            }
+            HomeMode::Direct => self.direct_messages.len(),
+            HomeMode::Groups => self.group_messages.len(),
+        }
+    }
+
+    fn active_scroll_handle(&self) -> &gpui::UniformListScrollHandle {
+        match self.mode {
+            HomeMode::Servers => {
+                if self.selected_server_encrypted() {
+                    &self.encrypted_messages_scroll
+                } else {
+                    &self.messages_scroll
+                }
+            }
+            HomeMode::Direct => &self.direct_messages_scroll,
+            HomeMode::Groups => &self.group_messages_scroll,
+        }
+    }
+
     fn load_older_messages(&mut self) {
+        self.auto_load_armed = false;
         match self.mode {
             HomeMode::Servers => {
                 if self.selected_server_encrypted() {
@@ -4217,6 +4295,13 @@ pub(crate) fn token_expiry_ms(now_ms: i64, expires_in_s: u64) -> i64 {
     now_ms + (expires_in_s.saturating_sub(60) * 1000) as i64
 }
 
+/// Whether scrolling to the top should auto-load an older page: only
+/// once per arrival at the top (armed), only with a full page loaded
+/// and more history believed available.
+fn auto_load_fires(top_index: usize, armed: bool, exhausted: bool, len: usize) -> bool {
+    top_index == 0 && armed && !exhausted && len >= 50
+}
+
 /// User ids whose typing state is still fresh, sorted for determinism.
 fn active_typing_ids(typing: &std::collections::HashMap<String, i64>, now_ms: i64) -> Vec<String> {
     let mut ids: Vec<String> = typing
@@ -4277,6 +4362,7 @@ impl Render for HomeScreen {
         if self.realtime_key.is_none() {
             self.start_realtime_listener(cx);
         }
+        self.maybe_auto_load_older();
         let mut sidebar = div()
             .flex()
             .flex_col()
@@ -6346,11 +6432,26 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_typing_ids, append_older_page, decode_image, format_time_ms, format_typing_summary,
-        group_reactions, guess_content_type, is_continuation, media_toggle_action,
-        newest_scroll_target, oldest_created_ms, server_unread_totals, sort_members_by_role,
-        token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen, MediaToggleAction,
+        active_typing_ids, append_older_page, auto_load_fires, decode_image, format_time_ms,
+        format_typing_summary, group_reactions, guess_content_type, is_continuation,
+        media_toggle_action, newest_scroll_target, oldest_created_ms, server_unread_totals,
+        sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
+        MediaToggleAction,
     };
+
+    #[test]
+    fn auto_load_older_rules() {
+        // At the very top, armed, more history available, full page loaded.
+        assert!(auto_load_fires(0, true, false, 50));
+        // Not at the top yet.
+        assert!(!auto_load_fires(3, true, false, 50));
+        // Already fired for this arrival at the top.
+        assert!(!auto_load_fires(0, false, false, 50));
+        // History exhausted.
+        assert!(!auto_load_fires(0, true, true, 50));
+        // Short first page: nothing more to load.
+        assert!(!auto_load_fires(0, true, false, 12));
+    }
 
     #[test]
     fn typing_summary_formatting() {
