@@ -6507,6 +6507,7 @@ impl Render for HomeScreen {
             let selected =
                 self.selected_conversation_id.as_deref() == Some(item.conversation_id.as_str());
             let clicked = item.clone();
+            let item_unread = self.unread_for("direct", &item.conversation_id);
             conversation_list = conversation_list.child(
                 div()
                     .id(format!("conversation-{}", item.conversation_id))
@@ -6514,6 +6515,11 @@ impl Render for HomeScreen {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
+                    .font_weight(if item_unread > 0 {
+                        gpui::FontWeight::BOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
                     .bg(if selected {
                         rgba(0x5865f2ff)
                     } else {
@@ -6522,7 +6528,11 @@ impl Render for HomeScreen {
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_conversation(clicked.clone(), cx)
                     }))
-                    .child(item.peer_display_name.clone()),
+                    .child(if item_unread > 0 {
+                        format!("{} ({})", item.peer_display_name, item_unread)
+                    } else {
+                        item.peer_display_name.clone()
+                    }),
             );
         }
 
@@ -6603,6 +6613,7 @@ impl Render for HomeScreen {
         for group in &self.groups {
             let selected = self.selected_group_id.as_deref() == Some(group.id.as_str());
             let clicked = group.clone();
+            let group_unread = self.unread_for("group", &group.id);
             group_list =
                 group_list.child(
                     div()
@@ -6611,6 +6622,11 @@ impl Render for HomeScreen {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
+                        .font_weight(if group_unread > 0 {
+                            gpui::FontWeight::BOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
                         .bg(if selected {
                             rgba(0x5865f2ff)
                         } else {
@@ -6619,7 +6635,14 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.select_group(clicked.clone(), cx)
                         }))
-                        .child(format!("{} ({})", group.name, group.participant_count)),
+                        .child(if group_unread > 0 {
+                            format!(
+                                "{} ({}) \u{00b7} {}",
+                                group.name, group.participant_count, group_unread
+                            )
+                        } else {
+                            format!("{} ({})", group.name, group.participant_count)
+                        }),
                 );
         }
         if self.groups.is_empty() {
@@ -7434,7 +7457,11 @@ impl Render for HomeScreen {
                                                                 div()
                                                                     .text_sm()
                                                                     .text_color(rgba(0xa6adc8ff))
-                                                                    .child(identity),
+                                                                    .child(if identity == "local" {
+                                                                        "You".to_string()
+                                                                    } else {
+                                                                        identity
+                                                                    }),
                                                             ),
                                                     );
                                                 }
@@ -8680,6 +8707,7 @@ mod tests {
                             peer_display_name: "Marie Dupont".to_string(),
                         }];
                     screen.selected_conversation_id = Some("conv1".to_string());
+                    screen.unread_counts.insert("direct:conv1".to_string(), 3);
                     screen.selected_peer = Some(discord_core::auth::UserSummary {
                         id: "user2".to_string(),
                         email: "marie@example.com".to_string(),
@@ -8748,6 +8776,7 @@ mod tests {
                         participant_count: 3,
                     }];
                     screen.selected_group_id = Some("grp1".to_string());
+                    screen.unread_counts.insert("group:grp1".to_string(), 2);
                     screen.group_messages = vec![
                         discord_core::groups::GroupMessageSummary {
                             id: "gmsg2".to_string(),
