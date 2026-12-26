@@ -229,6 +229,7 @@ async fn author_can_edit_and_delete_group_message() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ciphertext_b64"], "ZWRpdGVkLXRleHQ=");
+    assert!(body["edited_at_ms"].is_number(), "edited timestamp");
 
     let (status, body) = call(
         state.clone(),
@@ -242,6 +243,7 @@ async fn author_can_edit_and_delete_group_message() {
     let messages = body.as_array().unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["ciphertext_b64"], "ZWRpdGVkLXRleHQ=");
+    assert!(messages[0]["edited_at_ms"].is_number());
 
     let (status, _) = call(
         state.clone(),
