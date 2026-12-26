@@ -4801,6 +4801,14 @@ fn downloads_dir() -> std::path::PathBuf {
     }
 }
 
+fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
+    if edited_at_ms.is_some() {
+        " (edited)"
+    } else {
+        ""
+    }
+}
+
 fn typing_due(last_sent_ms: Option<i64>, now_ms: i64) -> bool {
     last_sent_ms.is_none_or(|last| now_ms - last >= 3_000)
 }
@@ -6912,8 +6920,14 @@ impl Render for HomeScreen {
                                                                     .text_color(rgba(
                                                                         crate::theme::TEXT_MUTED,
                                                                     ))
-                                                                    .child(format_time_ms(
-                                                                        message.created_at_ms,
+                                                                    .child(format!(
+                                                                        "{}{}",
+                                                                        format_time_ms(
+                                                                            message.created_at_ms,
+                                                                        ),
+                                                                        edited_suffix(
+                                                                            message.edited_at_ms
+                                                                        ),
                                                                     )),
                                                             ),
                                                     );
@@ -7185,11 +7199,18 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
-        decode_image, format_time_ms, format_typing_summary, group_reactions, guess_content_type,
-        is_continuation, media_toggle_action, newest_scroll_target, oldest_created_ms,
-        server_unread_totals, sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due,
-        unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
+        decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
+        guess_content_type, is_continuation, media_toggle_action, newest_scroll_target,
+        oldest_created_ms, server_unread_totals, sort_members_by_role, token_expiry_ms,
+        token_refresh_due, typing_due, unique_download_path, HomeMode, HomeScreen,
+        MediaToggleAction,
     };
+
+    #[test]
+    fn edited_suffix_rules() {
+        assert_eq!(edited_suffix(None), "");
+        assert_eq!(edited_suffix(Some(1_700_000_000_000)), " (edited)");
+    }
 
     #[test]
     fn attachment_download_naming_rules() {
@@ -7598,7 +7619,7 @@ mod tests {
                             author_id: "user2".to_string(),
                             body: "Merci, tout fonctionne parfaitement.".to_string(),
                             created_at_ms: 3_780_000,
-                            edited_at_ms: None,
+                            edited_at_ms: Some(3_800_000),
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
                         },
