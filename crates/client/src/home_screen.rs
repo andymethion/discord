@@ -5149,6 +5149,21 @@ fn thread_title_from_body(body: &str) -> String {
     first_line.chars().take(100).collect()
 }
 
+/// Whether a video tile (keyed by LiveKit identity, "local" for our own
+/// camera) belongs to a currently-speaking participant.
+fn tile_is_speaking(
+    speaking: &std::collections::HashSet<String>,
+    tile_identity: &str,
+    current_user_id: &str,
+) -> bool {
+    let identity = if tile_identity == "local" {
+        current_user_id
+    } else {
+        tile_identity
+    };
+    speaking.contains(identity)
+}
+
 fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
     if edited_at_ms.is_some() {
         " (edited)"
@@ -7025,11 +7040,24 @@ impl Render for HomeScreen {
                                                 div().flex().flex_row().gap_2().px_4();
                                             if let Some(client) = &self.voice_client {
                                                 for (identity, frame) in client.video_frames() {
+                                                    let speaking = tile_is_speaking(
+                                                        &self.voice_speaking_snapshot,
+                                                        &identity,
+                                                        &self.current_user_id,
+                                                    );
                                                     row = row.child(
                                                         div()
                                                             .flex()
                                                             .flex_col()
                                                             .gap_1()
+                                                            .border_2()
+                                                            .border_color(if speaking {
+                                                                rgba(crate::theme::SUCCESS)
+                                                            } else {
+                                                                rgba(0x00000000)
+                                                            })
+                                                            .rounded_md()
+                                                            .p_1()
                                                             .child(
                                                                 gpui::img(
                                                                     gpui::ImageSource::Render(
@@ -7714,9 +7742,23 @@ mod tests {
         decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
         guess_content_type, is_continuation, media_toggle_action, newest_scroll_target,
         oldest_created_ms, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        token_expiry_ms, token_refresh_due, typing_due, unique_download_path, HomeMode, HomeScreen,
-        MediaToggleAction,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due, unique_download_path,
+        HomeMode, HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn tile_speaking_rules() {
+        let speaking: std::collections::HashSet<String> =
+            ["me".to_string(), "peer".to_string()].into_iter().collect();
+        assert!(tile_is_speaking(&speaking, "local", "me"));
+        assert!(tile_is_speaking(&speaking, "peer", "me"));
+        assert!(!tile_is_speaking(&speaking, "other", "me"));
+        assert!(!tile_is_speaking(
+            &std::collections::HashSet::new(),
+            "local",
+            "me"
+        ));
+    }
 
     #[test]
     fn thread_title_from_body_rules() {
