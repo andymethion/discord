@@ -886,7 +886,32 @@ impl HomeScreen {
 
     fn apply_realtime_event(&mut self, event: discord_core::realtime::RealtimeEvent) {
         match event.event_type.as_str() {
+            "typing.start" => {
+                let matches = match self.mode {
+                    HomeMode::Servers => {
+                        self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
+                    }
+                    HomeMode::Direct => {
+                        self.selected_conversation_id.as_deref() == Some(event.channel_id.as_str())
+                    }
+                    HomeMode::Groups => {
+                        self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
+                    }
+                };
+                if matches {
+                    if let Some(author_id) = event.author_id.as_deref() {
+                        if author_id != self.current_user_id {
+                            self.typing_authors
+                                .insert(author_id.to_string(), now_ms() + 4_000);
+                        }
+                    }
+                }
+                return;
+            }
             "direct_message.created" => {
+                if let Some(author_id) = event.author_id.clone() {
+                    self.typing_authors.remove(&author_id);
+                }
                 if self.selected_conversation_id.as_deref() == Some(event.channel_id.as_str()) {
                     self.load_direct_messages();
                 } else {
@@ -907,6 +932,9 @@ impl HomeScreen {
                 return;
             }
             "encrypted_channel_message.created" => {
+                if let Some(author_id) = event.author_id.clone() {
+                    self.typing_authors.remove(&author_id);
+                }
                 if self.mode == HomeMode::Servers
                     && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
                 {
@@ -931,6 +959,9 @@ impl HomeScreen {
                 return;
             }
             "group_message.created" => {
+                if let Some(author_id) = event.author_id.clone() {
+                    self.typing_authors.remove(&author_id);
+                }
                 if self.mode == HomeMode::Groups
                     && self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
                 {
@@ -1010,14 +1041,6 @@ impl HomeScreen {
             "message.deleted" => {
                 if let Some(deleted) = event.message {
                     self.messages.retain(|message| message.id != deleted.id);
-                }
-            }
-            "typing.start" => {
-                if let Some(author_id) = event.author_id.as_deref() {
-                    if author_id != self.current_user_id {
-                        self.typing_authors
-                            .insert(author_id.to_string(), now_ms() + 4_000);
-                    }
                 }
             }
             _ => {}
@@ -1451,16 +1474,50 @@ impl HomeScreen {
         let mut names: Vec<String> = active_typing_ids(&self.typing_authors, now)
             .into_iter()
             .map(|id| {
-                self.server_members
+                if let Some(member) = self
+                    .server_members
                     .iter()
                     .find(|member| member.user_id == id)
-                    .map(|member| member.display_name.clone())
-                    .unwrap_or_else(|| id.chars().take(8).collect())
+                {
+                    return member.display_name.clone();
+                }
+                if self.mode == HomeMode::Direct {
+                    if let Some(peer) = &self.selected_peer {
+                        if peer.id == id {
+                            return peer.display_name.clone();
+                        }
+                    }
+                }
+                if self.mode == HomeMode::Groups {
+                    if let Some(member) = self
+                        .group_members
+                        .iter()
+                        .find(|member| member.user_id == id)
+                    {
+                        return member.display_name.clone();
+                    }
+                }
+                id.chars().take(8).collect()
             })
             .collect();
         names.sort_by_key(|name| name.to_lowercase());
         names.dedup();
         format_typing_summary(&names)
+    }
+
+    fn typing_line_element(&mut self) -> gpui::AnyElement {
+        if let Some(text) = self.typing_summary_line() {
+            div()
+                .w_full()
+                .px_4()
+                .py_1()
+                .text_xs()
+                .text_color(rgba(crate::theme::TEXT_MUTED))
+                .child(text)
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        }
     }
 
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
@@ -2844,6 +2901,7 @@ impl HomeScreen {
     }
 
     fn select_conversation(&mut self, item: DirectConversationListItem, cx: &mut Context<Self>) {
+        self.typing_authors.clear();
         self.replying_to_id = None;
         self.replying_to_preview.clear();
         self.selected_conversation_id = Some(item.conversation_id.clone());
@@ -3403,6 +3461,7 @@ impl HomeScreen {
     }
 
     fn select_group(&mut self, summary: GroupSummary, cx: &mut Context<Self>) {
+        self.typing_authors.clear();
         self.replying_to_id = None;
         self.replying_to_preview.clear();
         self.selected_group_id = Some(summary.id.clone());
@@ -6047,6 +6106,7 @@ impl Render for HomeScreen {
                     }))
                     .child(self.search_row(cx))
                     .child(self.search_results_list(cx))
+                    .child(self.typing_line_element())
                     .child(
                         div()
                             .w_full()
@@ -6312,6 +6372,7 @@ impl Render for HomeScreen {
                     }))
                     .child(self.search_row(cx))
                     .child(self.search_results_list(cx))
+                    .child(self.typing_line_element())
                     .child(
                         div()
                             .w_full()
@@ -7434,6 +7495,9 @@ mod tests {
                         "Oui, je viens de la pousser !".to_string(),
                     );
                     screen
+                        .typing_authors
+                        .insert("user2".to_string(), crate::home_screen::now_ms() + 60_000);
+                    screen
                 })
             })
             .expect("open direct window");
@@ -7489,6 +7553,15 @@ mod tests {
                         "gmsg2".to_string(),
                         "Parfait, j'apporte les captures.".to_string(),
                     );
+                    screen.group_members = vec![discord_core::servers::MemberSummary {
+                        user_id: "user2".to_string(),
+                        username: "marie".to_string(),
+                        display_name: "Marie Dupont".to_string(),
+                        role: "member".to_string(),
+                    }];
+                    screen
+                        .typing_authors
+                        .insert("user2".to_string(), crate::home_screen::now_ms() + 60_000);
                     screen
                 })
             })
