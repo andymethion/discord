@@ -5134,6 +5134,20 @@ fn is_continuation(
     )
 }
 
+struct TooltipText(String);
+
+impl Render for TooltipText {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .text_xs()
+            .child(self.0.clone())
+    }
+}
+
 fn author_line(
     author_id: &str,
     label: String,
@@ -5154,8 +5168,16 @@ fn author_line(
         )
         .child(
             div()
+                .id(format!("timestamp-{author_id}-{created_at_ms}"))
                 .text_xs()
                 .text_color(rgba(crate::theme::TEXT_MUTED))
+                .tooltip({
+                    let full = format_datetime_ms(created_at_ms);
+                    move |_window, cx| {
+                        let full = full.clone();
+                        cx.new(move |_| TooltipText(full)).into()
+                    }
+                })
                 .child(format!(
                     "{}{}",
                     format_time_ms(created_at_ms),
@@ -5473,6 +5495,27 @@ fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
 
 fn typing_due(last_sent_ms: Option<i64>, now_ms: i64) -> bool {
     last_sent_ms.is_none_or(|last| now_ms - last >= 3_000)
+}
+
+/// Full UTC date/time ("2023-11-14 22:13") for tooltips; the civil
+/// conversion uses Howard Hinnant's days-from-civil inverse.
+fn format_datetime_ms(created_at_ms: i64) -> String {
+    let total_seconds = created_at_ms.div_euclid(1000);
+    let days = total_seconds.div_euclid(86_400);
+    let secs_of_day = total_seconds.rem_euclid(86_400);
+    let hours = secs_of_day / 3600;
+    let minutes = (secs_of_day % 3600) / 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}")
 }
 
 fn format_time_ms(created_at_ms: i64) -> String {
@@ -7928,6 +7971,14 @@ impl Render for HomeScreen {
                                                                     .text_color(rgba(
                                                                         crate::theme::TEXT_MUTED,
                                                                     ))
+                                                                    .id(format!("timestamp-{}", message.id))
+                                                                    .tooltip({
+                                                                        let full = format_datetime_ms(message.created_at_ms);
+                                                                        move |_window, cx| {
+                                                                            let full = full.clone();
+                                                                            cx.new(move |_| TooltipText(full)).into()
+                                                                        }
+                                                                    })
                                                                     .child(format!(
                                                                         "{}{}",
                                                                         format_time_ms(
@@ -8303,13 +8354,21 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
-        decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
-        guess_content_type, is_continuation, is_double_click_count, media_toggle_action,
-        newest_scroll_target, oldest_created_ms, reply_jump_index, server_unread_totals,
-        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
-        token_refresh_due, track_action_published, typing_due, unique_download_path, HomeMode,
-        HomeScreen, MediaToggleAction,
+        decode_image, edited_suffix, format_datetime_ms, format_time_ms, format_typing_summary,
+        group_reactions, guess_content_type, is_continuation, is_double_click_count,
+        media_toggle_action, newest_scroll_target, oldest_created_ms, reply_jump_index,
+        server_unread_totals, sort_members_by_role, thread_title_from_body, tile_is_speaking,
+        token_expiry_ms, token_refresh_due, track_action_published, typing_due,
+        unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn datetime_formatting_rules() {
+        assert_eq!(format_datetime_ms(0), "1970-01-01 00:00");
+        assert_eq!(format_datetime_ms(3_723_000), "1970-01-01 01:02");
+        assert_eq!(format_datetime_ms(1_700_000_000_000), "2023-11-14 22:13");
+        assert_eq!(format_datetime_ms(951_782_400_000), "2000-02-29 00:00");
+    }
 
     #[test]
     fn double_click_count_rules() {
