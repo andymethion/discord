@@ -50,6 +50,7 @@ pub struct HomeScreen {
     voice_camera_on: bool,
     voice_mic_on: bool,
     voice_camera_published: bool,
+    voice_camera_capture_stopped: bool,
     voice_speaking_snapshot: std::collections::HashSet<String>,
     voice_screen_published: bool,
     voice_screen_capture_stopped: bool,
@@ -172,6 +173,7 @@ impl HomeScreen {
             voice_camera_on: false,
             voice_mic_on: true,
             voice_camera_published: false,
+            voice_camera_capture_stopped: false,
             voice_speaking_snapshot: std::collections::HashSet::new(),
             voice_screen_published: false,
             voice_screen_capture_stopped: false,
@@ -2315,6 +2317,7 @@ impl HomeScreen {
                         client.set_mic_muted(!self.voice_mic_on);
                         client.set_camera_muted(!self.voice_camera_on);
                         self.voice_camera_published = self.voice_camera_on;
+                        self.voice_camera_capture_stopped = false;
                         client.set_screen_muted(!self.voice_screen_on);
                         self.voice_screen_published = self.voice_screen_on;
                         self.voice_screen_capture_stopped = false;
@@ -2362,6 +2365,7 @@ impl HomeScreen {
                 }
                 self.joined_voice_channel_id = None;
                 self.voice_camera_published = false;
+                self.voice_camera_capture_stopped = false;
                 self.voice_screen_published = false;
                 self.voice_screen_capture_stopped = false;
                 self.refresh_voice_participants();
@@ -5317,7 +5321,7 @@ fn thread_title_from_body(body: &str) -> String {
 /// camera) belongs to a currently-speaking participant.
 /// Whether the screen track can still be toggled live: published at
 /// join and its capture task has not been stopped by an earlier mute.
-fn screen_action_published(published: bool, capture_stopped: bool) -> bool {
+fn track_action_published(published: bool, capture_stopped: bool) -> bool {
     published && !capture_stopped
 }
 
@@ -6002,14 +6006,18 @@ impl Render for HomeScreen {
                                     screen.status = "Camera applies on next join".to_string();
                                 } else {
                                     match media_toggle_action(
-                                        screen.voice_camera_published,
+                                        track_action_published(
+                                            screen.voice_camera_published,
+                                            screen.voice_camera_capture_stopped,
+                                        ),
                                         screen.voice_camera_on,
                                     ) {
                                         MediaToggleAction::Mute => {
                                             if let Some(client) = &screen.voice_client {
                                                 client.set_camera_muted(true);
                                             }
-                                            screen.status = "Camera muted".to_string();
+                                            screen.voice_camera_capture_stopped = true;
+                                            screen.status = "Camera stopped".to_string();
                                         }
                                         MediaToggleAction::Unmute => {
                                             if let Some(client) = &screen.voice_client {
@@ -6045,7 +6053,7 @@ impl Render for HomeScreen {
                                     screen.status = "Screen share applies on next join".to_string();
                                 } else {
                                     match media_toggle_action(
-                                        screen_action_published(
+                                        track_action_published(
                                             screen.voice_screen_published,
                                             screen.voice_screen_capture_stopped,
                                         ),
@@ -7971,17 +7979,17 @@ mod tests {
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
         decode_image, edited_suffix, format_time_ms, format_typing_summary, group_reactions,
         guess_content_type, is_continuation, media_toggle_action, newest_scroll_target,
-        oldest_created_ms, screen_action_published, server_unread_totals, sort_members_by_role,
-        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due,
+        oldest_created_ms, server_unread_totals, sort_members_by_role, thread_title_from_body,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
         unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
     };
 
     #[test]
-    fn screen_action_published_rules() {
-        assert!(screen_action_published(true, false));
-        assert!(!screen_action_published(true, true));
-        assert!(!screen_action_published(false, false));
-        assert!(!screen_action_published(false, true));
+    fn track_action_published_rules() {
+        assert!(track_action_published(true, false));
+        assert!(!track_action_published(true, true));
+        assert!(!track_action_published(false, false));
+        assert!(!track_action_published(false, true));
     }
 
     #[test]

@@ -255,6 +255,7 @@ struct RoomSession {
     frames: VideoFrames,
     speaking: SpeakingIdentities,
     screen_stop: Arc<AtomicBool>,
+    camera_stop: Arc<AtomicBool>,
     _silence_task: Option<tokio::task::JoinHandle<()>>,
     _video_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -312,6 +313,9 @@ impl RoomSession {
                     }
                 }
                 applied_camera_mute = Some(muted);
+                if muted {
+                    self.camera_stop.store(true, Ordering::SeqCst);
+                }
             }
             if let Some(muted) =
                 mic_mute_to_apply(applied_screen_mute, screen_muted.load(Ordering::SeqCst))
@@ -599,8 +603,8 @@ async fn connect_room(
     }
 
     let mut video_tasks = Vec::new();
-    let stop_flag = Arc::new(AtomicBool::new(false));
     let screen_stop = Arc::new(AtomicBool::new(false));
+    let camera_stop = Arc::new(AtomicBool::new(false));
     if camera {
         let source = NativeVideoSource::new(
             VideoResolution {
@@ -624,7 +628,7 @@ async fn connect_room(
         video_tasks.push(spawn_camera_capture(
             source,
             frames.clone(),
-            stop_flag.clone(),
+            camera_stop.clone(),
         ));
     }
     if screen {
@@ -666,6 +670,7 @@ async fn connect_room(
         frames,
         speaking: Arc::new(Mutex::new(std::collections::HashSet::new())),
         screen_stop,
+        camera_stop,
         _silence_task: silence_task,
         _video_tasks: video_tasks,
     })
