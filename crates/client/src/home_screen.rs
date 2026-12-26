@@ -5757,6 +5757,13 @@ fn author_line(
 
 pub(crate) const MAX_ATTACHMENT_BYTES: usize = 100 * 1024 * 1024;
 
+/// First dropped file path as display text, for the attach field.
+fn dropped_attachment_path(paths: &[std::path::PathBuf]) -> Option<String> {
+    paths
+        .first()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 fn attachment_too_large(size_bytes: usize) -> bool {
     size_bytes > MAX_ATTACHMENT_BYTES
 }
@@ -8045,6 +8052,17 @@ impl Render for HomeScreen {
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
+                                .on_drop(cx.listener(
+                                    |screen, paths: &gpui::ExternalPaths, _, cx| {
+                                        if let Some(path) = dropped_attachment_path(paths.paths()) {
+                                            screen
+                                                .attach_path_input
+                                                .update(cx, |input, _| input.set_content(&path));
+                                            screen.status = format!("Attachment ready: {path}");
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
                                 .child(div().flex_1().child(self.group_composer.clone()))
                                 .child(
                                     div()
@@ -8427,6 +8445,15 @@ impl Render for HomeScreen {
                             .flex_row()
                             .items_center()
                             .gap_2()
+                            .on_drop(cx.listener(|screen, paths: &gpui::ExternalPaths, _, cx| {
+                                if let Some(path) = dropped_attachment_path(paths.paths()) {
+                                    screen
+                                        .attach_path_input
+                                        .update(cx, |input, _| input.set_content(&path));
+                                    screen.status = format!("Attachment ready: {path}");
+                                    cx.notify();
+                                }
+                            }))
                             .child(div().flex_1().child(self.dm_composer.clone()))
                             .child(
                                 div()
@@ -9477,6 +9504,15 @@ impl Render for HomeScreen {
                                         .flex_row()
                                         .items_center()
                                         .gap_2()
+                                        .on_drop(cx.listener(|screen, paths: &gpui::ExternalPaths, _, cx| {
+                                            if let Some(path) = dropped_attachment_path(paths.paths()) {
+                                                screen
+                                                    .attach_path_input
+                                                    .update(cx, |input, _| input.set_content(&path));
+                                                screen.status = format!("Attachment ready: {path}");
+                                                cx.notify();
+                                            }
+                                        }))
                                         .child(div().flex_1().child(self.composer_input.clone()))
                                         .child(
                                             div()
@@ -9557,7 +9593,7 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, attachment_too_large,
-        auto_load_fires, category_move_label, decode_image, edited_suffix,
+        auto_load_fires, category_move_label, decode_image, dropped_attachment_path, edited_suffix,
         first_unread_render_index, format_datetime_ms, format_time_ms, format_typing_summary,
         forward_targets, group_reactions, guess_content_type, is_continuation,
         is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
@@ -9651,6 +9687,23 @@ mod tests {
         assert_eq!(quick_move_selection(2, -1, 3), 1);
         assert_eq!(quick_move_selection(5, 1, 0), 0);
         assert_eq!(quick_move_selection(9, 1, 3), 2);
+    }
+
+    #[test]
+    fn dropped_attachment_path_rules() {
+        assert_eq!(dropped_attachment_path(&[]), None);
+        assert_eq!(
+            dropped_attachment_path(&[std::path::PathBuf::from("/tmp/photo.png")]).as_deref(),
+            Some("/tmp/photo.png")
+        );
+        assert_eq!(
+            dropped_attachment_path(&[
+                std::path::PathBuf::from("/tmp/a.txt"),
+                std::path::PathBuf::from("/tmp/b.txt"),
+            ])
+            .as_deref(),
+            Some("/tmp/a.txt")
+        );
     }
 
     #[test]
