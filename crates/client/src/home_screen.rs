@@ -2333,6 +2333,10 @@ impl HomeScreen {
                     self.select_conversation(item, cx);
                 }
             }
+            QuickTargetKind::Server => {
+                self.enter_servers_mode(cx);
+                self.select_server(target.id.clone(), cx);
+            }
             QuickTargetKind::Group => {
                 self.enter_groups_mode(cx);
                 if let Some(group) = self
@@ -2360,6 +2364,7 @@ impl HomeScreen {
             &self.channels,
             &self.direct_conversations,
             &self.groups,
+            &self.servers,
             self.selected_server_id.as_deref().unwrap_or_default(),
         );
         let mut panel = div()
@@ -6190,6 +6195,7 @@ enum QuickTargetKind {
     Channel,
     Direct,
     Group,
+    Server,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -6223,6 +6229,7 @@ fn quick_targets(
     channels: &[ChannelSummary],
     directs: &[DirectConversationListItem],
     groups: &[GroupSummary],
+    servers: &[discord_core::servers::ServerSummary],
     server_id: &str,
 ) -> Vec<QuickTarget> {
     let needle = query.trim().to_lowercase();
@@ -6246,6 +6253,12 @@ fn quick_targets(
         id: group.id.clone(),
         label: group.name.clone(),
         server_id: None,
+    }));
+    targets.extend(servers.iter().map(|server| QuickTarget {
+        kind: QuickTargetKind::Server,
+        id: server.id.clone(),
+        label: server.name.clone(),
+        server_id: Some(server.id.clone()),
     }));
     targets.retain(|target| needle.is_empty() || target.label.to_lowercase().contains(&needle));
     targets.truncate(12);
@@ -8564,6 +8577,7 @@ impl Render for HomeScreen {
                         &screen.channels,
                         &screen.direct_conversations,
                         &screen.groups,
+                        &screen.servers,
                         screen.selected_server_id.as_deref().unwrap_or_default(),
                     )
                     .len();
@@ -8586,6 +8600,7 @@ impl Render for HomeScreen {
                         &screen.channels,
                         &screen.direct_conversations,
                         &screen.groups,
+                        &screen.servers,
                         screen.selected_server_id.as_deref().unwrap_or_default(),
                     );
                     if let Some(target) = targets
@@ -9808,17 +9823,27 @@ mod tests {
             participant_count: 3,
         }];
 
-        let all = quick_targets("", &channels, &directs, &groups, "srv1");
-        assert_eq!(all.len(), 4);
+        let servers = vec![discord_core::servers::ServerSummary {
+            id: "srv1".to_string(),
+            name: "Communauté du samedi".to_string(),
+            encryption_mode: "unencrypted".to_string(),
+            owner_id: "u1".to_string(),
+            role: "owner".to_string(),
+            icon_file_id: None,
+        }];
+        let all = quick_targets("", &channels, &directs, &groups, &servers, "srv1");
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[4].kind, QuickTargetKind::Server);
+        assert_eq!(all[4].label, "Communauté du samedi");
         assert_eq!(all[0].kind, QuickTargetKind::Channel);
         assert_eq!(all[0].label, "#général");
         assert_eq!(all[0].server_id.as_deref(), Some("srv1"));
 
-        let filtered = quick_targets("MARIE", &channels, &directs, &groups, "srv1");
+        let filtered = quick_targets("MARIE", &channels, &directs, &groups, &servers, "srv1");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].kind, QuickTargetKind::Direct);
 
-        let by_name = quick_targets("équipe", &channels, &directs, &groups, "srv1");
+        let by_name = quick_targets("équipe", &channels, &directs, &groups, &servers, "srv1");
         assert_eq!(by_name.len(), 1);
         assert_eq!(by_name[0].kind, QuickTargetKind::Group);
     }
