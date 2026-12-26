@@ -1008,6 +1008,7 @@ mod tests {
         let _ = pump_task.await;
     }
 
+    #[cfg(feature = "capture")]
     #[tokio::test]
     #[ignore = "requires a running LiveKit server with the client built with the capture feature"]
     async fn screen_mute_propagates_to_other_participants() {
