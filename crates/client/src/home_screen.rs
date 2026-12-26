@@ -901,6 +901,15 @@ impl HomeScreen {
 
     fn apply_realtime_event(&mut self, event: discord_core::realtime::RealtimeEvent) {
         match event.event_type.as_str() {
+            "connection.resynced" => {
+                match self.mode {
+                    HomeMode::Servers => self.load_messages(),
+                    HomeMode::Direct => self.load_direct_messages(),
+                    HomeMode::Groups => self.load_group_messages(),
+                }
+                self.refresh_unread_counters();
+                return;
+            }
             "typing.start" => {
                 let matches = match self.mode {
                     HomeMode::Servers => {

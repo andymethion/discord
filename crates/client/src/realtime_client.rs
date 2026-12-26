@@ -56,6 +56,12 @@ pub fn spawn_listener(
 
                 match tokio_tungstenite::connect_async(request).await {
                     Ok((mut socket, _)) => {
+                        let resync = RealtimeEvent::connection_resynced(
+                            channel_ids.first().map(|id| id.as_str()).unwrap_or_default(),
+                        );
+                        if sender.send(resync).is_err() {
+                            return;
+                        }
                         while !stop.load(Ordering::SeqCst) {
                             tokio::select! {
                                 incoming = socket.next() => {

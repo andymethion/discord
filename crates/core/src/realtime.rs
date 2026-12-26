@@ -190,6 +190,20 @@ impl RealtimeEvent {
         }
     }
 
+    /// Synthetic client-side event emitted after each (re)connect so the
+    /// UI reloads the current context and picks up missed messages.
+    pub fn connection_resynced(channel_id: &str) -> Self {
+        Self {
+            event_type: "connection.resynced".to_string(),
+            channel_id: channel_id.to_string(),
+            author_id: None,
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+        }
+    }
+
     pub fn typing_start(channel_id: &str, author_id: &str) -> Self {
         Self {
             event_type: "typing.start".to_string(),
@@ -200,5 +214,22 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RealtimeEvent;
+
+    #[test]
+    fn connection_resynced_event_shape() {
+        let event = RealtimeEvent::connection_resynced("chan-1");
+        assert_eq!(event.event_type, "connection.resynced");
+        assert_eq!(event.channel_id, "chan-1");
+        assert!(event.author_id.is_none());
+        assert!(event.message.is_none());
+        assert!(event.direct_message.is_none());
+        assert!(event.group_message.is_none());
+        assert!(event.encrypted_channel_message.is_none());
     }
 }
