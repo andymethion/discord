@@ -32,6 +32,7 @@ pub struct HomeScreen {
     channels: Vec<ChannelSummary>,
     server_members: Vec<MemberSummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
+    collapsed_categories: std::collections::HashSet<String>,
     roles: Vec<discord_core::servers::RoleSummary>,
     threads: Vec<ChannelSummary>,
     thread_title_input: Entity<TextInput>,
@@ -163,6 +164,7 @@ impl HomeScreen {
             channels: Vec::new(),
             server_members: Vec::new(),
             categories: Vec::new(),
+            collapsed_categories: std::collections::HashSet::new(),
             roles: Vec::new(),
             threads: Vec::new(),
             thread_title_input: cx.new(|cx| TextInput::new(cx, "Thread title")),
@@ -616,6 +618,14 @@ impl HomeScreen {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        if let Some(category_id) = self
+            .channels
+            .iter()
+            .find(|channel| channel.id == channel_id)
+            .and_then(|channel| channel.category_id.clone())
+        {
+            self.collapsed_categories.remove(&category_id);
+        }
         self.typing_authors.clear();
         self.replying_to_id = None;
         self.replying_to_preview.clear();
@@ -6242,6 +6252,13 @@ fn quick_targets(
     targets
 }
 
+fn channel_in_collapsed_category(
+    category_id: Option<&str>,
+    collapsed: &std::collections::HashSet<String>,
+) -> bool {
+    category_id.is_some_and(|id| collapsed.contains(id))
+}
+
 fn category_move_label(category_name: Option<&str>) -> String {
     match category_name {
         Some(name) => format!("Move to {name}"),
@@ -6403,14 +6420,34 @@ impl Render for HomeScreen {
         let mut channel_list = div().flex().flex_col().gap_1();
         let mut grouped_channels: Vec<(&ChannelSummary, Option<String>)> = Vec::new();
         for category in &self.categories {
+            let category_id = category.id.clone();
+            let is_collapsed = self.collapsed_categories.contains(&category.id);
             channel_list = channel_list.child(
                 div()
+                    .id(format!("category-{}", category.id))
                     .px_3()
                     .pt_2()
                     .text_sm()
+                    .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgba(0xa6adc8ff))
-                    .child(category.name.to_uppercase()),
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        if screen.collapsed_categories.contains(&category_id) {
+                            screen.collapsed_categories.remove(&category_id);
+                        } else {
+                            screen.collapsed_categories.insert(category_id.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(format!(
+                        "{} {}",
+                        if is_collapsed { "\u{25b8}" } else { "\u{25be}" },
+                        category.name.to_uppercase()
+                    )),
             );
+            if is_collapsed {
+                continue;
+            }
             for channel in self
                 .channels
                 .iter()
@@ -9593,16 +9630,16 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, attachment_too_large,
-        auto_load_fires, category_move_label, decode_image, dropped_attachment_path, edited_suffix,
-        first_unread_render_index, format_datetime_ms, format_time_ms, format_typing_summary,
-        forward_targets, group_reactions, guess_content_type, is_continuation,
-        is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
-        media_toggle_action, newest_scroll_target, oldest_created_ms, quick_move_selection,
-        quick_targets, reply_jump_index, server_unread_totals, sort_members_by_role,
-        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
-        track_action_published, typing_due, unique_download_path, unread_total_for_kind,
-        ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, MediaToggleAction, QuickTarget,
-        QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        auto_load_fires, category_move_label, channel_in_collapsed_category, decode_image,
+        dropped_attachment_path, edited_suffix, first_unread_render_index, format_datetime_ms,
+        format_time_ms, format_typing_summary, forward_targets, group_reactions,
+        guess_content_type, is_continuation, is_double_click_count, is_quick_switch_keystroke,
+        is_shortcuts_help_key, media_toggle_action, newest_scroll_target, oldest_created_ms,
+        quick_move_selection, quick_targets, reply_jump_index, server_unread_totals,
+        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
+        token_refresh_due, track_action_published, typing_due, unique_download_path,
+        unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
+        MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -9687,6 +9724,19 @@ mod tests {
         assert_eq!(quick_move_selection(2, -1, 3), 1);
         assert_eq!(quick_move_selection(5, 1, 0), 0);
         assert_eq!(quick_move_selection(9, 1, 3), 2);
+    }
+
+    #[test]
+    fn collapsed_category_rules() {
+        let collapsed: std::collections::HashSet<String> =
+            ["cat1".to_string()].into_iter().collect();
+        assert!(channel_in_collapsed_category(Some("cat1"), &collapsed));
+        assert!(!channel_in_collapsed_category(Some("cat2"), &collapsed));
+        assert!(!channel_in_collapsed_category(None, &collapsed));
+        assert!(!channel_in_collapsed_category(
+            Some("cat1"),
+            &std::collections::HashSet::new()
+        ));
     }
 
     #[test]
@@ -10210,7 +10260,7 @@ mod tests {
                             name: "général".to_string(),
                             kind: "text".to_string(),
                             position: 0,
-                            category_id: None,
+                            category_id: Some("cat1".to_string()),
                             is_private: false,
                             parent_id: None,
                             thread_root_message_id: None,
@@ -10229,6 +10279,13 @@ mod tests {
                             topic: String::new(),
                         },
                     ];
+                    screen.categories = vec![discord_core::servers::CategorySummary {
+                        id: "cat1".to_string(),
+                        server_id: "srv1".to_string(),
+                        name: "Textuels".to_string(),
+                        position: 0,
+                    }];
+                    screen.collapsed_categories.insert("cat1".to_string());
                     screen.selected_channel_id = Some("chan1".to_string());
                     screen.show_server_tools = true;
                     screen.show_new_server = true;
