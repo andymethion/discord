@@ -4994,6 +4994,35 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn assign_selected_channel_category(
+        &mut self,
+        category_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        match auth_api::assign_channel_category(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            category_id.as_deref(),
+        ) {
+            Ok(_) => {
+                self.status = "Channel moved".to_string();
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn grant_role_to_channel(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -5483,6 +5512,13 @@ fn tile_is_speaking(
 
 fn is_double_click_count(click_count: usize) -> bool {
     click_count >= 2
+}
+
+fn category_move_label(category_name: Option<&str>) -> String {
+    match category_name {
+        Some(name) => format!("Move to {name}"),
+        None => "Move to no category".to_string(),
+    }
 }
 
 fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
@@ -6023,6 +6059,38 @@ impl Render for HomeScreen {
                             )
                             .child("Grant role to selected channel"),
                     );
+                for category in &self.categories {
+                    let move_category_id = category.id.clone();
+                    channel_column = channel_column.child(
+                        div()
+                            .id(format!("move-category-{}", category.id))
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.assign_selected_channel_category(
+                                    Some(move_category_id.clone()),
+                                    cx,
+                                )
+                            }))
+                            .child(category_move_label(Some(&category.name))),
+                    );
+                }
+                channel_column = channel_column.child(
+                    div()
+                        .id("move-category-none")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.assign_selected_channel_category(None, cx)
+                        }))
+                        .child(category_move_label(None)),
+                );
             }
             for thread in &self.threads {
                 let thread_id = thread.id.clone();
@@ -8354,13 +8422,19 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
-        decode_image, edited_suffix, format_datetime_ms, format_time_ms, format_typing_summary,
-        group_reactions, guess_content_type, is_continuation, is_double_click_count,
-        media_toggle_action, newest_scroll_target, oldest_created_ms, reply_jump_index,
-        server_unread_totals, sort_members_by_role, thread_title_from_body, tile_is_speaking,
-        token_expiry_ms, token_refresh_due, track_action_published, typing_due,
+        category_move_label, decode_image, edited_suffix, format_datetime_ms, format_time_ms,
+        format_typing_summary, group_reactions, guess_content_type, is_continuation,
+        is_double_click_count, media_toggle_action, newest_scroll_target, oldest_created_ms,
+        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
         unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn category_move_label_rules() {
+        assert_eq!(category_move_label(Some("Annonces")), "Move to Annonces");
+        assert_eq!(category_move_label(None), "Move to no category");
+    }
 
     #[test]
     fn datetime_formatting_rules() {
