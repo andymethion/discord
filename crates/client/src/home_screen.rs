@@ -1916,6 +1916,12 @@ impl HomeScreen {
         panel
     }
 
+    fn copy_message_text(&mut self, body: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(body));
+        self.status = "Copied to clipboard".to_string();
+        cx.notify();
+    }
+
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
         self.reactions_by_message.clear();
         if let Ok(reactions) = auth_api::list_reactions(
@@ -6867,6 +6873,29 @@ impl Render for HomeScreen {
                                         ));
                                     }
                                     content = content.child(chips);
+                                    let copy_id = message.id.clone();
+                                    let copy_body = screen
+                                        .group_plaintext
+                                        .get(&message.id)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    content = content.child(
+                                        div().flex().flex_row().gap_2().child(
+                                            div()
+                                                .id(format!("copy-{}", message.id))
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgba(0xffffff22))
+                                                .text_sm()
+                                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                                    screen.copy_message_text(copy_body.clone(), cx)
+                                                }))
+                                                .child("Copy"),
+                                        ),
+                                    );
+
                                     if message.sender_user_id == screen.current_user_id {
                                         if screen.editing_message_id.as_deref()
                                             == Some(message.id.as_str())
@@ -7131,6 +7160,29 @@ impl Render for HomeScreen {
                                         content = content.child(screen.attachment_element(file_id, screen.direct_group_id.clone(), cx));
                                     }
                                     content = content.child(chips);
+                                    let copy_id = message.id.clone();
+                                    let copy_body = screen.direct_plaintext.get(&message.id).cloned().unwrap_or_default();
+                                    content = content.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .id(format!("copy-{}", message.id))
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .bg(rgba(0xffffff22))
+                                                    .text_sm()
+                                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                                        screen.copy_message_text(copy_body.clone(), cx)
+                                                    }))
+                                                    .child("Copy"),
+                                            ),
+                                        );
+
                                     if message.sender_user_id == screen.current_user_id {
                                         if screen.editing_message_id.as_deref()
                                             == Some(message.id.as_str())
@@ -7517,6 +7569,29 @@ impl Render for HomeScreen {
                                                         content = content.child(screen.attachment_element(file_id, screen.channel_mls_id.clone(), cx));
                                                     }
                                                     content = content.child(chips);
+                                                    let copy_id = message.id.clone();
+                                                    let copy_body = screen.encrypted_plaintext.get(&message.id).cloned().unwrap_or_default();
+                                                    content = content.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .id(format!("copy-{}", message.id))
+                                                                    .px_2()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0xffffff22))
+                                                                    .text_sm()
+                                                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                        screen.copy_message_text(copy_body.clone(), cx)
+                                                                    }))
+                                                                    .child("Copy"),
+                                                            ),
+                                                        );
+
                                     if screen.can_manage_pins() {
                                         let pin_id = message.id.clone();
                                         content = content.child(
@@ -7762,6 +7837,29 @@ impl Render for HomeScreen {
                                                     cx,
                                                 ));
 
+                                                {
+                                                    let copy_body = message.body.clone();
+                                                    item = item.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .id(format!("copy-{}", message.id))
+                                                                    .px_2()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0xffffff22))
+                                                                    .text_sm()
+                                                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                        screen.copy_message_text(copy_body.clone(), cx)
+                                                                    }))
+                                                                    .child("Copy"),
+                                                            ),
+                                                    );
+                                                }
                                                 if screen.can_manage_pins() {
                                                     let pin_id = message.id.clone();
                                                     item = item.child(
