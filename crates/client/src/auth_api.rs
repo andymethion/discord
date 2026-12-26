@@ -62,6 +62,24 @@ pub fn me(base_url: &str, access_token: &str) -> Result<UserSummary, String> {
     request_json::<UserSummary>(base_url, "GET", "/auth/me", None, Some(access_token))
 }
 
+pub fn set_status(
+    base_url: &str,
+    access_token: &str,
+    status_text: &str,
+) -> Result<discord_core::auth::StatusTextResponse, String> {
+    let request = discord_core::auth::SetStatusRequest {
+        status_text: status_text.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        "/auth/me/status",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 pub fn update_profile(
     base_url: &str,
     access_token: &str,

@@ -265,3 +265,81 @@ async fn update_display_name_over_http() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["display_name"], "Erin M.");
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn update_status_text_over_http() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email":"sofia@example.com","username":"sofia","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let access = body["access_token"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        "/auth/me/status",
+        None,
+        json!({"status_text": "Busy"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        "/auth/me/status",
+        Some(&access),
+        json!({"status_text": "  Busy atm  "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status_text"], "Busy atm");
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        "/auth/me/status",
+        Some(&access),
+        json!({"status_text": "x".repeat(101)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        "/auth/me/status",
+        Some(&access),
+        json!({"status_text": ""}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status_text"], "");
+}

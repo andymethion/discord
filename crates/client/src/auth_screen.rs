@@ -23,6 +23,7 @@ pub struct AuthScreen {
     confirm_password: Entity<TextInput>,
     recovery_input: Entity<TextInput>,
     profile_name_input: Entity<TextInput>,
+    status_input: Entity<TextInput>,
     device_keys_missing: bool,
     status: String,
     recovery_phrase: Option<String>,
@@ -46,6 +47,7 @@ impl AuthScreen {
             confirm_password: cx.new(|cx| TextInput::new(cx, "Confirm password")),
             recovery_input: cx.new(|cx| TextInput::new(cx, "Recovery phrase")),
             profile_name_input: cx.new(|cx| TextInput::new(cx, "Display name")),
+            status_input: cx.new(|cx| TextInput::new(cx, "Status")),
             device_keys_missing,
             status: initial_status.clone(),
             recovery_phrase: None,
@@ -354,6 +356,29 @@ impl AuthScreen {
         cx.notify();
     }
 
+    fn save_status(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let text = self
+            .status_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::set_status(&self.server_url, &session.access_token, &text) {
+            Ok(response) => {
+                self.status = "Status updated".to_string();
+                if let Some(home) = self.home.clone() {
+                    let user_id = session.user.id.clone();
+                    let status_text = response.status_text;
+                    home.update(cx, |home_screen, _| {
+                        home_screen.set_user_status(user_id, status_text);
+                    });
+                }
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn save_profile_name(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
@@ -549,6 +574,18 @@ impl Render for AuthScreen {
                         .bg(rgba(crate::theme::BG_RAISED))
                         .on_click(cx.listener(|screen, _, _, cx| screen.save_profile_name(cx)))
                         .child("Save profile"),
+                )
+                .child(field("Status", self.status_input.clone()))
+                .child(
+                    div()
+                        .id("save-status")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::BG_RAISED))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.save_status(cx)))
+                        .child("Save status"),
                 )
                 .child(
                     div()

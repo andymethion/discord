@@ -122,6 +122,7 @@ pub struct HomeScreen {
     last_typing_sent_ms: Option<i64>,
     typing_authors: std::collections::HashMap<String, i64>,
     pinned_messages: Vec<PinnedMessageSummary>,
+    user_statuses: std::collections::HashMap<String, String>,
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
     last_composer_snapshot: String,
@@ -238,6 +239,7 @@ impl HomeScreen {
             last_typing_sent_ms: None,
             typing_authors: std::collections::HashMap::new(),
             pinned_messages: Vec::new(),
+            user_statuses: std::collections::HashMap::new(),
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
             last_composer_snapshot: String::new(),
@@ -355,6 +357,14 @@ impl HomeScreen {
                     auth_api::list_server_members(&self.server_url, &self.access_token, &server_id)
                 {
                     sort_members_by_role(&mut members);
+                    for member in &members {
+                        if member.status_text.is_empty() {
+                            self.user_statuses.remove(&member.user_id);
+                        } else {
+                            self.user_statuses
+                                .insert(member.user_id.clone(), member.status_text.clone());
+                        }
+                    }
                     self.server_members = members;
                 }
             }
@@ -463,6 +473,24 @@ impl HomeScreen {
                                 .text_xs()
                                 .text_color(rgba(crate::theme::TEXT_MUTED))
                                 .child(member.role.clone()),
+                        )
+                        .child(
+                            if let Some(status) = self
+                                .user_statuses
+                                .get(&member.user_id)
+                                .filter(|status| !status.is_empty())
+                                .or_else(|| {
+                                    (!member.status_text.is_empty()).then_some(&member.status_text)
+                                })
+                            {
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                                    .child(status.clone())
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            },
                         ),
                 );
             if is_me && my_role != "owner" {
@@ -1027,6 +1055,18 @@ impl HomeScreen {
                 }
                 return;
             }
+            "presence.status" => {
+                if let (Some(author_id), Some(status_text)) =
+                    (event.author_id.clone(), event.status_text.clone())
+                {
+                    if status_text.is_empty() {
+                        self.user_statuses.remove(&author_id);
+                    } else {
+                        self.user_statuses.insert(author_id, status_text);
+                    }
+                }
+                return;
+            }
             "presence.online" => {
                 if let Some(author) = &event.author_id {
                     self.online_users.insert(author.clone());
@@ -1559,6 +1599,14 @@ impl HomeScreen {
                 .into_any_element()
         } else {
             div().into_any_element()
+        }
+    }
+
+    pub(crate) fn set_user_status(&mut self, user_id: String, status_text: String) {
+        if status_text.is_empty() {
+            self.user_statuses.remove(&user_id);
+        } else {
+            self.user_statuses.insert(user_id, status_text);
         }
     }
 
@@ -6029,6 +6077,17 @@ impl Render for HomeScreen {
                         .text_xs()
                         .text_color(rgba(crate::theme::TEXT_SECONDARY))
                         .child("You"),
+                )
+                .child(
+                    if let Some(status) = self.user_statuses.get(&self.current_user_id) {
+                        div()
+                            .text_xs()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .child(status.clone())
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    },
                 ),
         );
         let mut direct_results = div().flex().flex_col().gap_1();
@@ -7722,6 +7781,7 @@ mod tests {
             username: name.to_lowercase(),
             display_name: name.to_string(),
             role: role.to_string(),
+            status_text: String::new(),
         };
         let mut members = vec![
             member("1", "Zoe", "member"),
@@ -7977,12 +8037,14 @@ mod tests {
                             username: "moi".to_string(),
                             display_name: "Moi".to_string(),
                             role: "owner".to_string(),
+                            status_text: String::new(),
                         },
                         discord_core::servers::MemberSummary {
                             user_id: "user2".to_string(),
                             username: "marie".to_string(),
                             display_name: "Marie Dupont".to_string(),
                             role: "member".to_string(),
+                            status_text: "En réunion".to_string(),
                         },
                     ];
                     screen
@@ -8155,6 +8217,7 @@ mod tests {
                         username: "marie".to_string(),
                         display_name: "Marie Dupont".to_string(),
                         role: "member".to_string(),
+                        status_text: "En réunion".to_string(),
                     }];
                     screen
                         .typing_authors

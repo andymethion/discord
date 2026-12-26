@@ -130,6 +130,41 @@ pub async fn update_display_name(
     .ok_or(AuthError::InvalidSession)
 }
 
+pub fn validate_status_text(status_text: &str) -> Result<String, AuthError> {
+    let trimmed = status_text.trim();
+    if trimmed.chars().count() > 100 {
+        return Err(AuthError::Validation {
+            field: "status_text",
+            message: "status_text must be at most 100 characters".to_string(),
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn set_status_text(
+    pool: &PgPool,
+    user_id: Uuid,
+    status_text: &str,
+) -> Result<String, AuthError> {
+    let status_text = validate_status_text(status_text)?;
+    let updated: Option<String> =
+        sqlx::query_scalar("UPDATE users SET status_text = $1 WHERE id = $2 RETURNING status_text")
+            .bind(&status_text)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    updated.ok_or(AuthError::InvalidSession)
+}
+
+pub async fn server_ids_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Uuid>, AuthError> {
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM server_members WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(pool)
+            .await?;
+    Ok(ids)
+}
+
 pub async fn set_recovery_vault(
     pool: &PgPool,
     user_id: Uuid,
@@ -225,7 +260,7 @@ pub fn validate_password(password: &str) -> Result<(), AuthError> {
 mod tests {
     use super::{
         normalize_email, normalize_username, validate_display_name, validate_password,
-        validate_profile,
+        validate_profile, validate_status_text,
     };
 
     #[test]
@@ -258,6 +293,14 @@ mod tests {
     fn short_password_is_rejected() {
         assert!(validate_password("short").is_err());
         assert!(validate_password("long-enough-password").is_ok());
+    }
+
+    #[test]
+    fn status_text_is_trimmed_and_bounded() {
+        assert_eq!(validate_status_text("  Busy atm  ").unwrap(), "Busy atm");
+        assert_eq!(validate_status_text("   ").unwrap(), "");
+        assert!(validate_status_text(&"x".repeat(100)).is_ok());
+        assert!(validate_status_text(&"x".repeat(101)).is_err());
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub struct RealtimeEvent {
     pub group_message: Option<GroupMessageSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted_channel_message: Option<EncryptedChannelMessageSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_text: Option<String>,
 }
 
 impl RealtimeEvent {
@@ -31,6 +33,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -43,6 +46,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -55,6 +59,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -67,6 +72,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -79,6 +85,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -91,6 +98,7 @@ impl RealtimeEvent {
             direct_message: Some(message),
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -103,6 +111,7 @@ impl RealtimeEvent {
             direct_message: Some(message),
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -115,6 +124,7 @@ impl RealtimeEvent {
             direct_message: Some(message),
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -127,6 +137,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: Some(message),
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -139,6 +150,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: Some(message),
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -151,6 +163,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: Some(message),
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -163,6 +176,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: Some(message),
+            status_text: None,
         }
     }
 
@@ -175,6 +189,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: Some(message),
+            status_text: None,
         }
     }
 
@@ -187,6 +202,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: Some(message),
+            status_text: None,
         }
     }
 
@@ -201,6 +217,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -213,6 +230,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 
@@ -225,6 +243,20 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
+        }
+    }
+
+    pub fn presence_status(server_id: &str, user_id: &str, status_text: &str) -> Self {
+        Self {
+            event_type: "presence.status".to_string(),
+            channel_id: server_id.to_string(),
+            author_id: Some(user_id.to_string()),
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+            status_text: Some(status_text.to_string()),
         }
     }
 
@@ -237,6 +269,7 @@ impl RealtimeEvent {
             direct_message: None,
             group_message: None,
             encrypted_channel_message: None,
+            status_text: None,
         }
     }
 }

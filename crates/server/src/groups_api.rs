@@ -151,6 +151,7 @@ pub async fn list_members(
                 username: participant.username,
                 display_name: participant.display_name,
                 role: "member".to_string(),
+                status_text: participant.status_text.clone(),
             })
             .collect(),
     ))

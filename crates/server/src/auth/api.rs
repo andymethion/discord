@@ -14,7 +14,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{
     AuthResponse, DeviceSummary, KeyPackageResponse, LoginRequest, LogoutRequest,
     PublishKeyPackageRequest, RecoveryVaultResponse, RefreshRequest, RegisterDeviceRequest,
-    RegisterRequest, SetRecoveryVaultRequest, UpdateProfileRequest, UserSummary,
+    RegisterRequest, SetRecoveryVaultRequest, SetStatusRequest, StatusTextResponse,
+    UpdateProfileRequest, UserSummary,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -254,6 +255,31 @@ pub async fn logout(
         .await
         .map_err(map_auth_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn update_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<SetStatusRequest>,
+) -> ApiResult<Json<StatusTextResponse>> {
+    let status_text =
+        super::users::set_status_text(&state.pool, user.user_id, &request.status_text)
+            .await
+            .map_err(map_auth_error)?;
+    if let Ok(server_ids) = super::users::server_ids_for_user(&state.pool, user.user_id).await {
+        for server_id in server_ids {
+            crate::realtime::publish_event(
+                &state,
+                crate::realtime::RealtimeEvent::presence_status(
+                    &server_id.to_string(),
+                    &user.user_id.to_string(),
+                    &status_text,
+                ),
+            )
+            .await;
+        }
+    }
+    Ok(Json(StatusTextResponse { status_text }))
 }
 
 pub async fn register_device(

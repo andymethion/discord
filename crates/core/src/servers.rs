@@ -308,4 +308,6 @@ pub struct MemberSummary {
     pub username: String,
     pub display_name: String,
     pub role: String,
+    #[serde(default)]
+    pub status_text: String,
 }
