@@ -6272,6 +6272,25 @@ fn channel_in_collapsed_category(
     category_id.is_some_and(|id| collapsed.contains(id))
 }
 
+fn window_title_text(
+    mode: HomeMode,
+    channel_label: Option<&str>,
+    server_name: Option<&str>,
+    peer_or_group_name: Option<&str>,
+) -> String {
+    match mode {
+        HomeMode::Servers => match (channel_label, server_name) {
+            (Some(channel), Some(server)) => format!("{channel} \u{2014} {server}"),
+            (Some(channel), None) => channel.to_string(),
+            (None, Some(server)) => server.to_string(),
+            (None, None) => "Discord".to_string(),
+        },
+        HomeMode::Direct | HomeMode::Groups => peer_or_group_name
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| "Discord".to_string()),
+    }
+}
+
 fn category_move_label(category_name: Option<&str>) -> String {
     match category_name {
         Some(name) => format!("Move to {name}"),
@@ -6429,6 +6448,7 @@ impl Render for HomeScreen {
             .as_ref()
             .and_then(|id| self.servers.iter().find(|server| &server.id == id))
             .map(|server| server.name.clone());
+        let selected_server_name_for_title = selected_server_name.clone();
 
         let mut channel_list = div().flex().flex_col().gap_1();
         let mut grouped_channels: Vec<(&ChannelSummary, Option<String>)> = Vec::new();
@@ -8513,6 +8533,24 @@ impl Render for HomeScreen {
             .map(|channel| channel.topic.clone())
             .filter(|topic| !topic.is_empty());
 
+        {
+            let channel_label = selected_channel_name
+                .as_ref()
+                .map(|name| format!("#{name}"));
+            let context_name = match self.mode {
+                HomeMode::Servers => None,
+                HomeMode::Direct => selected_direct_peer_name.clone(),
+                HomeMode::Groups => selected_group_name.clone(),
+            };
+            let title = window_title_text(
+                self.mode,
+                channel_label.as_deref(),
+                selected_server_name_for_title.as_deref(),
+                context_name.as_deref(),
+            );
+            _window.set_window_title(&title);
+        }
+
         div()
             .size_full()
             .relative()
@@ -9633,8 +9671,8 @@ mod tests {
         quick_move_selection, quick_targets, reply_jump_index, server_unread_totals,
         sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
         token_refresh_due, track_action_published, typing_due, unique_download_path,
-        unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
-        MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        unread_total_for_kind, window_title_text, ForwardTarget, ForwardTargetKind, HomeMode,
+        HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -9732,6 +9770,39 @@ mod tests {
             Some("cat1"),
             &std::collections::HashSet::new()
         ));
+    }
+
+    #[test]
+    fn window_title_rules() {
+        assert_eq!(
+            window_title_text(
+                HomeMode::Servers,
+                Some("#général"),
+                Some("Communauté du samedi"),
+                None
+            ),
+            "#général — Communauté du samedi"
+        );
+        assert_eq!(
+            window_title_text(HomeMode::Servers, Some("#général"), None, None),
+            "#général"
+        );
+        assert_eq!(
+            window_title_text(HomeMode::Direct, None, None, Some("Marie Dupont")),
+            "Marie Dupont"
+        );
+        assert_eq!(
+            window_title_text(HomeMode::Groups, None, None, Some("Équipe projet")),
+            "Équipe projet"
+        );
+        assert_eq!(
+            window_title_text(HomeMode::Servers, None, None, None),
+            "Discord"
+        );
+        assert_eq!(
+            window_title_text(HomeMode::Direct, None, None, None),
+            "Discord"
+        );
     }
 
     #[test]
