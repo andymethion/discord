@@ -5,8 +5,8 @@ use crate::session_store::{default_store, SessionStore, StoredSession};
 use crate::text_input::TextInput;
 use discord_core::auth::{RegisterDeviceRequest, RegisterRequest, UserSummary};
 use gpui::{
-    div, px, rgba, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window,
+    div, px, rgba, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -564,6 +564,10 @@ fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
         .child(input)
 }
 
+fn is_auth_submit_enter(key: &str, shift: bool) -> bool {
+    !shift && key.eq_ignore_ascii_case("enter")
+}
+
 fn status_color(status: &str) -> u32 {
     let lowered = status.to_lowercase();
     if lowered.contains("error")
@@ -591,7 +595,31 @@ impl Render for AuthScreen {
             .justify_center()
             .gap_4()
             .bg(rgba(crate::theme::BG_APP))
-            .text_color(rgba(crate::theme::TEXT));
+            .text_color(rgba(crate::theme::TEXT))
+            .on_key_down(
+                cx.listener(|screen, event: &gpui::KeyDownEvent, window, cx| {
+                    if screen.user.is_some() {
+                        return;
+                    }
+                    if !is_auth_submit_enter(&event.keystroke.key, event.keystroke.modifiers.shift)
+                    {
+                        return;
+                    }
+                    let focused = [
+                        &screen.email,
+                        &screen.username,
+                        &screen.password,
+                        &screen.confirm_password,
+                    ]
+                    .iter()
+                    .any(|input| {
+                        input.read_with(cx, |input, cx| input.focus_handle(cx).is_focused(window))
+                    });
+                    if focused {
+                        screen.submit(cx);
+                    }
+                }),
+            );
 
         if let Some(user) = &self.user {
             // Top-aligned (not centered) so the home screen below the
@@ -919,5 +947,18 @@ impl Render for AuthScreen {
             ),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_auth_submit_enter;
+
+    #[test]
+    fn auth_submit_enter_rules() {
+        assert!(is_auth_submit_enter("enter", false));
+        assert!(is_auth_submit_enter("Enter", false));
+        assert!(!is_auth_submit_enter("enter", true));
+        assert!(!is_auth_submit_enter("k", false));
     }
 }
