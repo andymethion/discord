@@ -130,7 +130,7 @@ pub struct HomeScreen {
     avatar_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
-    forwarding_body: Option<String>,
+    forwarding_message: Option<ForwardingMessage>,
     last_composer_snapshot: String,
     status: String,
 }
@@ -253,7 +253,7 @@ impl HomeScreen {
             avatar_images: std::collections::HashMap::new(),
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
-            forwarding_body: None,
+            forwarding_message: None,
             last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
@@ -1925,88 +1925,110 @@ impl HomeScreen {
         target_server_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(body) = self.forwarding_body.clone() else {
+        let Some(forward) = self.forwarding_message.clone() else {
             return;
         };
-        // Plaintext channels need no MLS encryption.
-        if kind == ForwardTargetKind::Channel && !self.selected_server_encrypted() {
-            let Some(server_id) = target_server_id else {
-                self.status = "select a server first".to_string();
-                cx.notify();
-                return;
-            };
-            match auth_api::send_message_with_attachments(
-                &self.server_url,
-                &self.access_token,
-                &server_id,
-                &target_id,
-                &body,
-                &[],
-                None,
-            ) {
-                Ok(_) => {
-                    self.forwarding_body = None;
-                    self.status = "Message forwarded".to_string();
-                    if self.selected_channel_id.as_deref() == Some(target_id.as_str()) {
-                        self.load_messages();
-                    }
-                }
-                Err(error) => self.status = error,
-            }
-            cx.notify();
-            return;
-        }
-        let Some(keys) = self.device_keys_or_status() else {
-            cx.notify();
-            return;
+        let encrypted_target = match kind {
+            ForwardTargetKind::Channel => self.selected_server_encrypted(),
+            ForwardTargetKind::Direct | ForwardTargetKind::Group => true,
         };
-        let provider =
+        let keys_needed = forward.source_group_id.is_some() || encrypted_target;
+        let provider = if keys_needed {
             match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
-                Ok(provider) => provider,
+                Ok(provider) => Some(provider),
                 Err(error) => {
                     self.status = format!("MLS storage unavailable: {error}");
                     cx.notify();
                     return;
                 }
-            };
-        let Some(mls_id) =
-            crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
-                .get(&target_id)
-                .cloned()
-        else {
-            self.status = "You have not joined that conversation yet".to_string();
-            cx.notify();
-            return;
+            }
+        } else {
+            None
         };
-        let (_credential, signer) =
-            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
-                Ok(pair) => pair,
+        let signer = if keys_needed {
+            let Some(keys) = self.device_keys_or_status() else {
+                cx.notify();
+                return;
+            };
+            match crate::mls_keys::credential_and_signer(
+                provider.as_ref().unwrap(),
+                &self.current_user_id,
+                &keys,
+            ) {
+                Ok((_credential, signer)) => Some(signer),
                 Err(error) => {
                     self.status = error;
                     cx.notify();
                     return;
                 }
-            };
-        let ciphertext = match crate::mls_session::encrypt_direct(
-            &provider,
-            &mls_id,
-            &signer,
-            body.as_bytes(),
-        ) {
-            Ok(ciphertext) => ciphertext,
-            Err(error) => {
-                self.status = error;
-                cx.notify();
-                return;
             }
+        } else {
+            None
         };
+        let target_mls_id = if encrypted_target {
+            match crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
+                .get(&target_id)
+                .cloned()
+            {
+                Some(mls_id) => Some(mls_id),
+                None => {
+                    self.status = "You have not joined that conversation yet".to_string();
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
+        // Re-upload each attachment into the target context (decrypting
+        // from the source group and re-encrypting for the target group
+        // when either side is encrypted).
+        let body_ciphertext: Option<Vec<u8>> = if encrypted_target {
+            match crate::mls_session::encrypt_direct(
+                provider.as_ref().unwrap(),
+                target_mls_id.as_deref().unwrap(),
+                signer.as_ref().unwrap(),
+                forward.body.as_bytes(),
+            ) {
+                Ok(ciphertext) => Some(ciphertext),
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let mut new_attachment_ids: Vec<String> = Vec::new();
+        for file_id in &forward.attachment_ids {
+            match self.forward_one_attachment(
+                file_id,
+                &forward,
+                kind,
+                &target_id,
+                target_server_id.as_deref(),
+                provider.as_ref(),
+                signer.as_ref(),
+                target_mls_id.as_deref(),
+            ) {
+                Ok(new_id) => new_attachment_ids.push(new_id),
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         let result = match kind {
             ForwardTargetKind::Direct => auth_api::send_direct_message_with_attachments(
                 &self.server_url,
                 &self.access_token,
                 &target_id,
-                &ciphertext,
-                &[],
+                body_ciphertext.as_deref().unwrap_or(&[]),
+                &new_attachment_ids,
                 None,
             )
             .map(|_| ()),
@@ -2014,28 +2036,41 @@ impl HomeScreen {
                 &self.server_url,
                 &self.access_token,
                 &target_id,
-                &ciphertext,
-                &[],
+                body_ciphertext.as_deref().unwrap_or(&[]),
+                &new_attachment_ids,
                 None,
             )
             .map(|_| ()),
             ForwardTargetKind::Channel => {
                 let server_id = target_server_id.clone().unwrap_or_default();
-                auth_api::send_encrypted_channel_message_with_attachments(
-                    &self.server_url,
-                    &self.access_token,
-                    &server_id,
-                    &target_id,
-                    &ciphertext,
-                    &[],
-                    None,
-                )
-                .map(|_| ())
+                if encrypted_target {
+                    auth_api::send_encrypted_channel_message_with_attachments(
+                        &self.server_url,
+                        &self.access_token,
+                        &server_id,
+                        &target_id,
+                        body_ciphertext.as_deref().unwrap_or(&[]),
+                        &new_attachment_ids,
+                        None,
+                    )
+                    .map(|_| ())
+                } else {
+                    auth_api::send_message_with_attachments(
+                        &self.server_url,
+                        &self.access_token,
+                        &server_id,
+                        &target_id,
+                        &forward.body,
+                        &new_attachment_ids,
+                        None,
+                    )
+                    .map(|_| ())
+                }
             }
         };
         match result {
             Ok(()) => {
-                self.forwarding_body = None;
+                self.forwarding_message = None;
                 self.status = "Message forwarded".to_string();
                 match kind {
                     ForwardTargetKind::Direct => {
@@ -2060,8 +2095,104 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn forward_one_attachment(
+        &self,
+        file_id: &str,
+        forward: &ForwardingMessage,
+        kind: ForwardTargetKind,
+        target_id: &str,
+        target_server_id: Option<&str>,
+        provider: Option<&crate::mls_keys::MlsProvider>,
+        signer: Option<&openmls_basic_credential::SignatureKeyPair>,
+        target_mls_id: Option<&str>,
+    ) -> Result<String, String> {
+        let response = auth_api::download_url(&self.server_url, &self.access_token, file_id)?;
+        let filename = attachment_download_name(&response.download_url, file_id);
+        let bytes = auth_api::download_bytes(&response.download_url)?;
+        let plain = match &forward.source_group_id {
+            Some(source_group) => crate::mls_session::decrypt_file(
+                provider.expect("provider for encrypted source"),
+                source_group,
+                &bytes,
+            )?,
+            None => bytes,
+        };
+        let encrypted_target = target_mls_id.is_some();
+        let (upload_bytes, content_type) = if encrypted_target {
+            let encrypted = crate::mls_session::encrypt_file(
+                provider.expect("provider for encrypted target"),
+                target_mls_id.unwrap(),
+                signer.expect("signer for encrypted target"),
+                &plain,
+            )?;
+            (encrypted, "application/octet-stream".to_string())
+        } else {
+            (plain, guess_content_type(&filename).to_string())
+        };
+        let completed = match kind {
+            ForwardTargetKind::Direct => {
+                let presigned = auth_api::presign_direct_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    target_id,
+                    &filename,
+                    &content_type,
+                    upload_bytes.len() as i64,
+                )?;
+                auth_api::upload_presigned(&presigned.upload_url, &content_type, &upload_bytes)?;
+                auth_api::complete_direct_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    target_id,
+                    &presigned.file_id,
+                    None,
+                )?
+            }
+            ForwardTargetKind::Group => {
+                let presigned = auth_api::presign_group_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    target_id,
+                    &filename,
+                    &content_type,
+                    upload_bytes.len() as i64,
+                )?;
+                auth_api::upload_presigned(&presigned.upload_url, &content_type, &upload_bytes)?;
+                auth_api::complete_group_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    target_id,
+                    &presigned.file_id,
+                    None,
+                )?
+            }
+            ForwardTargetKind::Channel => {
+                let server_id = target_server_id.unwrap_or_default();
+                let presigned = auth_api::presign_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    server_id,
+                    target_id,
+                    &filename,
+                    &content_type,
+                    upload_bytes.len() as i64,
+                )?;
+                auth_api::upload_presigned(&presigned.upload_url, &content_type, &upload_bytes)?;
+                auth_api::complete_attachment(
+                    &self.server_url,
+                    &self.access_token,
+                    server_id,
+                    target_id,
+                    &presigned.file_id,
+                    None,
+                )?
+            }
+        };
+        Ok(completed.id)
+    }
+
     fn forward_picker(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.forwarding_body.is_none() {
+        if self.forwarding_message.is_none() {
             return div().into_any_element();
         }
         let mut panel = div()
@@ -2120,7 +2251,7 @@ impl HomeScreen {
                     .bg(rgba(crate::theme::BG_PANEL))
                     .text_sm()
                     .on_click(cx.listener(move |screen, _, _, cx| {
-                        screen.forwarding_body = None;
+                        screen.forwarding_message = None;
                         cx.notify();
                     }))
                     .child("Cancel"),
@@ -5734,6 +5865,13 @@ enum ForwardTargetKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct ForwardingMessage {
+    body: String,
+    attachment_ids: Vec<String>,
+    source_group_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct ForwardTarget {
     kind: ForwardTargetKind,
     id: String,
@@ -7220,136 +7358,143 @@ impl Render for HomeScreen {
                 })),
         );
 
-        let group_layout = div()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .h_full()
-            .child(group_left)
-            .child(
-                group_main
-                    .child(
-                        if !self.history_exhausted && !self.group_messages.is_empty() {
-                            self.older_messages_button(cx).into_any_element()
+        let group_layout =
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .h_full()
+                .child(group_left)
+                .child(
+                    group_main
+                        .child(
+                            if !self.history_exhausted && !self.group_messages.is_empty() {
+                                self.older_messages_button(cx).into_any_element()
+                            } else {
+                                div().into_any_element()
+                            },
+                        )
+                        .child(div().flex_1().child(if self.group_messages.is_empty() {
+                            div()
+                                .px_4()
+                                .py_3()
+                                .text_color(rgba(0xa6adc8ff))
+                                .child("No encrypted messages yet")
+                                .into_any_element()
                         } else {
-                            div().into_any_element()
-                        },
-                    )
-                    .child(div().flex_1().child(if self.group_messages.is_empty() {
-                        div()
-                            .px_4()
-                            .py_3()
-                            .text_color(rgba(0xa6adc8ff))
-                            .child("No encrypted messages yet")
-                            .into_any_element()
-                    } else {
-                        uniform_list(
-                            "group-messages",
-                            self.group_messages.len(),
-                            cx.processor(|screen, range, _window, cx| {
-                                let mut items = Vec::new();
-                                for ix in range {
-                                    let Some(message): Option<&GroupMessageSummary> = screen
-                                        .group_messages
-                                        .get(screen.group_messages.len() - 1 - ix)
-                                    else {
-                                        continue;
-                                    };
-                                    let author = screen
-                                        .group_members
-                                        .iter()
-                                        .find(|member| member.user_id == message.sender_user_id)
-                                        .map(|member| member.display_name.clone())
-                                        .unwrap_or_else(|| {
-                                            message.sender_user_id.chars().take(8).collect()
-                                        });
-                                    let body = screen
-                                        .group_plaintext
-                                        .get(&message.id)
-                                        .cloned()
-                                        .unwrap_or_else(|| "[encrypted message]".to_string());
-                                    let quote = screen.quote_element(
-                                        "group",
-                                        message.reply_to_id.as_deref(),
-                                        cx,
-                                    );
-                                    let chips = screen.reaction_row(
-                                        "group",
-                                        &message.conversation_id.clone(),
-                                        &message.id.clone(),
-                                        &body.clone(),
-                                        cx,
-                                    );
-                                    let previous: Option<
-                                        &discord_core::groups::GroupMessageSummary,
-                                    > = if ix > 0 {
-                                        Some(
-                                            &screen.group_messages
-                                                [screen.group_messages.len() - ix],
-                                        )
-                                    } else {
-                                        None
-                                    };
-                                    let grouped = previous.is_some_and(|prev| {
-                                        should_group(
-                                            &prev.sender_user_id,
-                                            prev.created_at_ms,
-                                            &message.sender_user_id,
-                                            message.created_at_ms,
-                                            message.reply_to_id.is_some(),
-                                        )
-                                    });
-                                    let mut content = div().flex().flex_col().gap_1().flex_1();
-                                    if !grouped {
-                                        content = content.child(author_line(
-                                            &message.sender_user_id,
-                                            author.clone(),
-                                            message.created_at_ms,
-                                            message.edited_at_ms,
-                                        ));
-                                    }
-                                    let dbl_body = body.clone();
-                                    let dbl_id = message.id.clone();
-                                    let body_element: gpui::AnyElement = if message.sender_user_id
-                                        == screen.current_user_id
-                                    {
-                                        div()
-                                            .id(format!("body-{}", message.id))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |screen, event, _, cx| {
-                                                if let gpui::ClickEvent::Mouse(mouse) = event {
-                                                    if is_double_click_count(mouse.down.click_count)
-                                                    {
-                                                        screen.start_edit(
-                                                            dbl_id.clone(),
-                                                            dbl_body.clone(),
-                                                            cx,
-                                                        );
-                                                    }
-                                                }
-                                            }))
-                                            .child(body)
-                                            .into_any_element()
-                                    } else {
-                                        div().child(body).into_any_element()
-                                    };
-                                    content = content.child(quote).child(body_element);
-                                    for file_id in &message.attachment_ids {
-                                        content = content.child(screen.attachment_element(
-                                            file_id,
-                                            screen.group_mls_id.clone(),
+                            uniform_list(
+                                "group-messages",
+                                self.group_messages.len(),
+                                cx.processor(|screen, range, _window, cx| {
+                                    let mut items = Vec::new();
+                                    for ix in range {
+                                        let Some(message): Option<&GroupMessageSummary> = screen
+                                            .group_messages
+                                            .get(screen.group_messages.len() - 1 - ix)
+                                        else {
+                                            continue;
+                                        };
+                                        let author = screen
+                                            .group_members
+                                            .iter()
+                                            .find(|member| member.user_id == message.sender_user_id)
+                                            .map(|member| member.display_name.clone())
+                                            .unwrap_or_else(|| {
+                                                message.sender_user_id.chars().take(8).collect()
+                                            });
+                                        let body = screen
+                                            .group_plaintext
+                                            .get(&message.id)
+                                            .cloned()
+                                            .unwrap_or_else(|| "[encrypted message]".to_string());
+                                        let quote = screen.quote_element(
+                                            "group",
+                                            message.reply_to_id.as_deref(),
                                             cx,
-                                        ));
-                                    }
-                                    content = content.child(chips);
-                                    let copy_id = message.id.clone();
-                                    let copy_body = screen
-                                        .group_plaintext
-                                        .get(&message.id)
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    let forward_body = copy_body.clone();
-                                    content = content.child(
+                                        );
+                                        let chips = screen.reaction_row(
+                                            "group",
+                                            &message.conversation_id.clone(),
+                                            &message.id.clone(),
+                                            &body.clone(),
+                                            cx,
+                                        );
+                                        let previous: Option<
+                                            &discord_core::groups::GroupMessageSummary,
+                                        > = if ix > 0 {
+                                            Some(
+                                                &screen.group_messages
+                                                    [screen.group_messages.len() - ix],
+                                            )
+                                        } else {
+                                            None
+                                        };
+                                        let grouped = previous.is_some_and(|prev| {
+                                            should_group(
+                                                &prev.sender_user_id,
+                                                prev.created_at_ms,
+                                                &message.sender_user_id,
+                                                message.created_at_ms,
+                                                message.reply_to_id.is_some(),
+                                            )
+                                        });
+                                        let mut content = div().flex().flex_col().gap_1().flex_1();
+                                        if !grouped {
+                                            content = content.child(author_line(
+                                                &message.sender_user_id,
+                                                author.clone(),
+                                                message.created_at_ms,
+                                                message.edited_at_ms,
+                                            ));
+                                        }
+                                        let dbl_body = body.clone();
+                                        let dbl_id = message.id.clone();
+                                        let body_element: gpui::AnyElement =
+                                            if message.sender_user_id == screen.current_user_id {
+                                                div()
+                                                    .id(format!("body-{}", message.id))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(
+                                                        move |screen, event, _, cx| {
+                                                            if let gpui::ClickEvent::Mouse(mouse) =
+                                                                event
+                                                            {
+                                                                if is_double_click_count(
+                                                                    mouse.down.click_count,
+                                                                ) {
+                                                                    screen.start_edit(
+                                                                        dbl_id.clone(),
+                                                                        dbl_body.clone(),
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            }
+                                                        },
+                                                    ))
+                                                    .child(body)
+                                                    .into_any_element()
+                                            } else {
+                                                div().child(body).into_any_element()
+                                            };
+                                        content = content.child(quote).child(body_element);
+                                        for file_id in &message.attachment_ids {
+                                            content = content.child(screen.attachment_element(
+                                                file_id,
+                                                screen.group_mls_id.clone(),
+                                                cx,
+                                            ));
+                                        }
+                                        content = content.child(chips);
+                                        let copy_id = message.id.clone();
+                                        let copy_body = screen
+                                            .group_plaintext
+                                            .get(&message.id)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let forward_body = copy_body.clone();
+                                        let fwd_id = message.id.clone();
+                                        let fwd_kind = "group";
+                                        content = content.child(
                                         div()
                                             .flex()
                                             .flex_row()
@@ -7384,8 +7529,51 @@ impl Render for HomeScreen {
                                                     .text_sm()
                                                     .on_click(cx.listener(
                                                         move |screen, _, _, cx| {
-                                                            screen.forwarding_body =
-                                                                Some(forward_body.clone());
+                                                            screen.forwarding_message = Some({
+    let (attachments, source_group) = match fwd_kind {
+        "group" => (
+            screen
+                .group_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.group_mls_id.clone(),
+        ),
+        "direct" => (
+            screen
+                .direct_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.direct_group_id.clone(),
+        ),
+        "encrypted" => (
+            screen
+                .encrypted_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.channel_mls_id.clone(),
+        ),
+        _ => (
+            screen
+                .messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            None,
+        ),
+    };
+    ForwardingMessage {
+        body: forward_body.clone(),
+        attachment_ids: attachments,
+        source_group_id: source_group,
+    }
+});
                                                             cx.notify();
                                                         },
                                                     ))
@@ -7393,46 +7581,46 @@ impl Render for HomeScreen {
                                             ),
                                     );
 
-                                    if message.sender_user_id == screen.current_user_id {
-                                        if screen.editing_message_id.as_deref()
-                                            == Some(message.id.as_str())
-                                        {
-                                            content = content.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .child(screen.edit_input.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id("save-group-edit")
-                                                            .px_3()
-                                                            .py_1()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(0x5865f2ff))
-                                                            .on_click(cx.listener(
-                                                                |screen, _, _, cx| {
-                                                                    screen.save_group_edit(cx)
-                                                                },
-                                                            ))
-                                                            .child("Save"),
-                                                    ),
-                                            );
-                                        } else {
-                                            let edit_id = message.id.clone();
-                                            let edit_body = screen
-                                                .group_plaintext
-                                                .get(&message.id)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            let delete_id = message.id.clone();
-                                            content = content.child(
+                                        if message.sender_user_id == screen.current_user_id {
+                                            if screen.editing_message_id.as_deref()
+                                                == Some(message.id.as_str())
+                                            {
+                                                content = content.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .child(screen.edit_input.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("save-group-edit")
+                                                                .px_3()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(rgba(0x5865f2ff))
+                                                                .on_click(cx.listener(
+                                                                    |screen, _, _, cx| {
+                                                                        screen.save_group_edit(cx)
+                                                                    },
+                                                                ))
+                                                                .child("Save"),
+                                                        ),
+                                                );
+                                            } else {
+                                                let edit_id = message.id.clone();
+                                                let edit_body = screen
+                                                    .group_plaintext
+                                                    .get(&message.id)
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                let delete_id = message.id.clone();
+                                                content = content.child(
                                             div()
                                                 .flex()
                                                 .flex_row()
@@ -7477,65 +7665,65 @@ impl Render for HomeScreen {
                                                         .child("Delete"),
                                                 ),
                                         );
+                                            }
                                         }
+                                        items.push(
+                                            div()
+                                                .px_4()
+                                                .py_1()
+                                                .flex()
+                                                .flex_row()
+                                                .gap_3()
+                                                .child(if grouped {
+                                                    div().w(gpui::px(40.0)).into_any_element()
+                                                } else {
+                                                    screen.avatar_element(
+                                                        &message.sender_user_id,
+                                                        &author,
+                                                    )
+                                                })
+                                                .child(content),
+                                        );
                                     }
-                                    items.push(
-                                        div()
-                                            .px_4()
-                                            .py_1()
-                                            .flex()
-                                            .flex_row()
-                                            .gap_3()
-                                            .child(if grouped {
-                                                div().w(gpui::px(40.0)).into_any_element()
-                                            } else {
-                                                screen.avatar_element(
-                                                    &message.sender_user_id,
-                                                    &author,
-                                                )
-                                            })
-                                            .child(content),
-                                    );
-                                }
-                                items
-                            }),
-                        )
-                        .track_scroll(&self.group_messages_scroll)
-                        .h_full()
-                        .into_any_element()
-                    }))
-                    .child(self.search_row(cx))
-                    .child(self.search_results_list(cx))
-                    .child(self.forward_picker(cx))
-                    .child(self.typing_line_element())
-                    .child(
-                        div()
-                            .w_full()
-                            .px_4()
-                            .py_3()
-                            .border_t_1()
-                            .bg(rgba(crate::theme::BG_PANEL))
-                            .border_color(rgba(0xffffff22))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child(self.group_composer.clone()))
-                            .child(
-                                div()
-                                    .id("send-group-message")
-                                    .px_4()
-                                    .py_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(rgba(0x5865f2ff))
-                                    .on_click(cx.listener(|screen, _, _, cx| {
-                                        screen.send_current_group_message(cx)
-                                    }))
-                                    .child("Send"),
-                            ),
-                    ),
-            );
+                                    items
+                                }),
+                            )
+                            .track_scroll(&self.group_messages_scroll)
+                            .h_full()
+                            .into_any_element()
+                        }))
+                        .child(self.search_row(cx))
+                        .child(self.search_results_list(cx))
+                        .child(self.forward_picker(cx))
+                        .child(self.typing_line_element())
+                        .child(
+                            div()
+                                .w_full()
+                                .px_4()
+                                .py_3()
+                                .border_t_1()
+                                .bg(rgba(crate::theme::BG_PANEL))
+                                .border_color(rgba(0xffffff22))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().child(self.group_composer.clone()))
+                                .child(
+                                    div()
+                                        .id("send-group-message")
+                                        .px_4()
+                                        .py_2()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgba(0x5865f2ff))
+                                        .on_click(cx.listener(|screen, _, _, cx| {
+                                            screen.send_current_group_message(cx)
+                                        }))
+                                        .child("Send"),
+                                ),
+                        ),
+                );
 
         let direct_layout = div()
             .flex()
@@ -7679,6 +7867,8 @@ impl Render for HomeScreen {
                                     let copy_id = message.id.clone();
                                     let copy_body = screen.direct_plaintext.get(&message.id).cloned().unwrap_or_default();
                                     let forward_body = copy_body.clone();
+                                    let fwd_id = message.id.clone();
+                                    let fwd_kind = "direct";
                                     content = content.child(
                                         div()
                                             .flex()
@@ -7708,7 +7898,51 @@ impl Render for HomeScreen {
                                                             .bg(rgba(0xffffff22))
                                                             .text_sm()
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                screen.forwarding_body = Some(forward_body.clone());
+                                                                screen.forwarding_message = Some({
+    let (attachments, source_group) = match fwd_kind {
+        "group" => (
+            screen
+                .group_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.group_mls_id.clone(),
+        ),
+        "direct" => (
+            screen
+                .direct_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.direct_group_id.clone(),
+        ),
+        "encrypted" => (
+            screen
+                .encrypted_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.channel_mls_id.clone(),
+        ),
+        _ => (
+            screen
+                .messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            None,
+        ),
+    };
+    ForwardingMessage {
+        body: forward_body.clone(),
+        attachment_ids: attachments,
+        source_group_id: source_group,
+    }
+});
                                                                 cx.notify();
                                                             }))
                                                             .child("Forward"),
@@ -8127,6 +8361,8 @@ impl Render for HomeScreen {
                                                     let copy_id = message.id.clone();
                                                     let copy_body = screen.encrypted_plaintext.get(&message.id).cloned().unwrap_or_default();
                                                     let forward_body = copy_body.clone();
+                                                    let fwd_id = message.id.clone();
+                                                    let fwd_kind = "encrypted";
                                                     content = content.child(
                                                         div()
                                                             .flex()
@@ -8156,7 +8392,51 @@ impl Render for HomeScreen {
                                                                             .bg(rgba(0xffffff22))
                                                                             .text_sm()
                                                                             .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                                screen.forwarding_body = Some(forward_body.clone());
+                                                                                screen.forwarding_message = Some({
+    let (attachments, source_group) = match fwd_kind {
+        "group" => (
+            screen
+                .group_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.group_mls_id.clone(),
+        ),
+        "direct" => (
+            screen
+                .direct_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.direct_group_id.clone(),
+        ),
+        "encrypted" => (
+            screen
+                .encrypted_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.channel_mls_id.clone(),
+        ),
+        _ => (
+            screen
+                .messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            None,
+        ),
+    };
+    ForwardingMessage {
+        body: forward_body.clone(),
+        attachment_ids: attachments,
+        source_group_id: source_group,
+    }
+});
                                                                                 cx.notify();
                                                                             }))
                                                                             .child("Forward"),
@@ -8436,6 +8716,8 @@ impl Render for HomeScreen {
                                                 {
                                                     let copy_body = message.body.clone();
                                                     let forward_body = copy_body.clone();
+                                                    let fwd_id = message.id.clone();
+                                                    let fwd_kind = "channel";
                                                     item = item.child(
                                                         div()
                                                             .flex()
@@ -8465,7 +8747,51 @@ impl Render for HomeScreen {
                                                                             .bg(rgba(0xffffff22))
                                                                             .text_sm()
                                                                             .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                                screen.forwarding_body = Some(forward_body.clone());
+                                                                                screen.forwarding_message = Some({
+    let (attachments, source_group) = match fwd_kind {
+        "group" => (
+            screen
+                .group_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.group_mls_id.clone(),
+        ),
+        "direct" => (
+            screen
+                .direct_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.direct_group_id.clone(),
+        ),
+        "encrypted" => (
+            screen
+                .encrypted_messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            screen.channel_mls_id.clone(),
+        ),
+        _ => (
+            screen
+                .messages
+                .iter()
+                .find(|m| m.id == fwd_id)
+                .map(|m| m.attachment_ids.clone())
+                .unwrap_or_default(),
+            None,
+        ),
+    };
+    ForwardingMessage {
+        body: forward_body.clone(),
+        attachment_ids: attachments,
+        source_group_id: source_group,
+    }
+});
                                                                                 cx.notify();
                                                                             }))
                                                                             .child("Forward"),
