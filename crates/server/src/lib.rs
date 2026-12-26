@@ -63,6 +63,12 @@ pub fn app(state: AppState) -> Router {
             "/auth/me/avatar/complete",
             axum::routing::post(auth::api::complete_avatar),
         )
+        .route("/users/blocked", get(auth::api::list_blocked_users_handler))
+        .route(
+            "/users/{id}/block",
+            axum::routing::post(auth::api::block_user_handler)
+                .delete(auth::api::unblock_user_handler),
+        )
         .route("/users/search", get(auth::api::search_users_handler))
         .route(
             "/users/{id}/devices",

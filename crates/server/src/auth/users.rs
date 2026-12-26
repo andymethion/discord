@@ -191,6 +191,76 @@ pub async fn set_avatar_file(pool: &PgPool, user_id: Uuid, file_id: Uuid) -> Res
     Ok(())
 }
 
+pub async fn block_user(
+    pool: &PgPool,
+    blocker_id: Uuid,
+    blocked_id: Uuid,
+) -> Result<(), AuthError> {
+    if blocker_id == blocked_id {
+        return Err(AuthError::Validation {
+            field: "blocked_id",
+            message: "cannot block yourself".to_string(),
+        });
+    }
+    if find_user_summary(pool, blocked_id).await?.is_none() {
+        return Err(AuthError::Validation {
+            field: "blocked_id",
+            message: "user not found".to_string(),
+        });
+    }
+    sqlx::query(
+        "INSERT INTO blocked_users (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT (blocker_id, blocked_id) DO NOTHING",
+    )
+    .bind(blocker_id)
+    .bind(blocked_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn unblock_user(
+    pool: &PgPool,
+    blocker_id: Uuid,
+    blocked_id: Uuid,
+) -> Result<(), AuthError> {
+    let result = sqlx::query("DELETE FROM blocked_users WHERE blocker_id = $1 AND blocked_id = $2")
+        .bind(blocker_id)
+        .bind(blocked_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AuthError::Validation {
+            field: "blocked_id",
+            message: "user is not blocked".to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub async fn list_blocked_users(
+    pool: &PgPool,
+    blocker_id: Uuid,
+) -> Result<Vec<discord_core::auth::UserSummary>, AuthError> {
+    let rows: Vec<(Uuid, String, String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT u.id, u.email, u.username, u.display_name, u.avatar_file_id FROM blocked_users b JOIN users u ON u.id = b.blocked_id WHERE b.blocker_id = $1 ORDER BY u.username",
+    )
+    .bind(blocker_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, email, username, display_name, avatar_file_id)| {
+            discord_core::auth::UserSummary {
+                id: id.to_string(),
+                email,
+                username,
+                display_name,
+                avatar_file_id: avatar_file_id.map(|value| value.to_string()),
+            }
+        })
+        .collect())
+}
+
 pub async fn set_recovery_vault(
     pool: &PgPool,
     user_id: Uuid,

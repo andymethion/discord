@@ -5,7 +5,7 @@ use super::sessions::{
 use super::users::{find_user_summary, register_user, update_display_name, AuthError, NewUser};
 use crate::AppState;
 use axum::{
-    extract::{FromRequestParts, State},
+    extract::{FromRequestParts, Path, State},
     http::{header, request::Parts, StatusCode},
     response::IntoResponse,
     Json,
@@ -320,6 +320,38 @@ pub async fn complete_avatar(
         .await
         .map_err(map_auth_error)?;
     summary_response(&state, user.user_id).await
+}
+
+pub async fn block_user_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(blocked_id): Path<Uuid>,
+) -> ApiResult<Json<UserSummary>> {
+    super::users::block_user(&state.pool, user.user_id, blocked_id)
+        .await
+        .map_err(map_auth_error)?;
+    summary_response(&state, blocked_id).await
+}
+
+pub async fn unblock_user_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(blocked_id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    super::users::unblock_user(&state.pool, user.user_id, blocked_id)
+        .await
+        .map_err(map_auth_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_blocked_users_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<UserSummary>>> {
+    let users = super::users::list_blocked_users(&state.pool, user.user_id)
+        .await
+        .map_err(map_auth_error)?;
+    Ok(Json(users))
 }
 
 pub async fn register_device(

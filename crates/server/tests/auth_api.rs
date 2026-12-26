@@ -343,3 +343,126 @@ async fn update_status_text_over_http() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status_text"], "");
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn block_unblock_and_list_blocked_users() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let register = |email: &'static str, username: &'static str| {
+        let state = state.clone();
+        async move {
+            let (status, body) = call(
+                state,
+                "POST",
+                "/auth/register",
+                None,
+                json!({"email": email, "username": username, "password": "super-secret-password"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            (
+                body["access_token"].as_str().unwrap().to_string(),
+                body["user"]["id"].as_str().unwrap().to_string(),
+            )
+        }
+    };
+    let (alice_token, alice_id) = register("nadia2@example.com", "nadia2").await;
+    let (_bob_token, bob_id) = register("boris@example.com", "boris").await;
+
+    // Blocking yourself is rejected.
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/users/{alice_id}/block"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/users/{bob_id}/block"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], bob_id.as_str());
+
+    // Idempotent.
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/users/{bob_id}/block"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/users/blocked",
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let blocked = body.as_array().unwrap();
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0]["id"], bob_id.as_str());
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/users/{bob_id}/block"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/users/blocked",
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/users/{bob_id}/block"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
