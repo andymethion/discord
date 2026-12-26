@@ -117,6 +117,7 @@ pub struct HomeScreen {
     realtime_outbound: Option<tokio::sync::mpsc::Sender<String>>,
     online_users: std::collections::HashSet<String>,
     last_typing_sent_ms: Option<i64>,
+    typing_authors: std::collections::HashMap<String, i64>,
     last_composer_snapshot: String,
     status: String,
 }
@@ -226,6 +227,7 @@ impl HomeScreen {
             realtime_outbound: None,
             online_users: std::collections::HashSet::new(),
             last_typing_sent_ms: None,
+            typing_authors: std::collections::HashMap::new(),
             last_composer_snapshot: String::new(),
             status: "Loading servers...".to_string(),
         };
@@ -518,6 +520,7 @@ impl HomeScreen {
     }
 
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        self.typing_authors.clear();
         self.replying_to_id = None;
         self.replying_to_preview.clear();
         self.selected_channel_id = Some(channel_id.clone());
@@ -956,6 +959,9 @@ impl HomeScreen {
         }
         match event.event_type.as_str() {
             "message.created" => {
+                if let Some(author_id) = event.author_id.clone() {
+                    self.typing_authors.remove(&author_id);
+                }
                 if let Some(message) = event.message {
                     if self
                         .messages
@@ -983,14 +989,12 @@ impl HomeScreen {
                 }
             }
             "typing.start" => {
-                let author: String = event
-                    .author_id
-                    .as_deref()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(8)
-                    .collect();
-                self.status = format!("{author} is typing...");
+                if let Some(author_id) = event.author_id.as_deref() {
+                    if author_id != self.current_user_id {
+                        self.typing_authors
+                            .insert(author_id.to_string(), now_ms() + 4_000);
+                    }
+                }
             }
             _ => {}
         }
@@ -1334,6 +1338,29 @@ impl HomeScreen {
             }
             self.load_reactions_for("group", &group_id);
         }
+    }
+
+    /// Prunes expired typing entries and formats the "X is typing..."
+    /// line shown above the composer, resolving ids to display names.
+    fn typing_summary_line(&mut self) -> Option<String> {
+        let now = now_ms();
+        self.typing_authors.retain(|_, expires| *expires > now);
+        if self.typing_authors.is_empty() {
+            return None;
+        }
+        let mut names: Vec<String> = active_typing_ids(&self.typing_authors, now)
+            .into_iter()
+            .map(|id| {
+                self.server_members
+                    .iter()
+                    .find(|member| member.user_id == id)
+                    .map(|member| member.display_name.clone())
+                    .unwrap_or_else(|| id.chars().take(8).collect())
+            })
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        format_typing_summary(&names)
     }
 
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
@@ -4190,6 +4217,35 @@ pub(crate) fn token_expiry_ms(now_ms: i64, expires_in_s: u64) -> i64 {
     now_ms + (expires_in_s.saturating_sub(60) * 1000) as i64
 }
 
+/// User ids whose typing state is still fresh, sorted for determinism.
+fn active_typing_ids(typing: &std::collections::HashMap<String, i64>, now_ms: i64) -> Vec<String> {
+    let mut ids: Vec<String> = typing
+        .iter()
+        .filter(|(_, expires)| **expires > now_ms)
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn format_typing_summary(names: &[String]) -> Option<String> {
+    match names.len() {
+        0 => None,
+        1 => Some(format!("{} is typing\u{2026}", names[0])),
+        2 => Some(format!("{} and {} are typing\u{2026}", names[0], names[1])),
+        3 => Some(format!(
+            "{}, {} and {} are typing\u{2026}",
+            names[0], names[1], names[2]
+        )),
+        n => Some(format!(
+            "{}, {} and {} others are typing\u{2026}",
+            names[0],
+            names[1],
+            n - 2
+        )),
+    }
+}
+
 fn typing_due(last_sent_ms: Option<i64>, now_ms: i64) -> bool {
     last_sent_ms.is_none_or(|last| now_ms - last >= 3_000)
 }
@@ -6211,6 +6267,18 @@ impl Render for HomeScreen {
                                 } else {
                                     div().into_any_element()
                                 })
+                                .child(if let Some(text) = self.typing_summary_line() {
+                                    div()
+                                        .w_full()
+                                        .px_4()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                                        .child(text)
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
                                 .child(
                                     div()
                                         .w_full()
@@ -6278,11 +6346,47 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_older_page, decode_image, format_time_ms, group_reactions, guess_content_type,
-        is_continuation, media_toggle_action, newest_scroll_target, oldest_created_ms,
-        server_unread_totals, sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due,
-        HomeMode, HomeScreen, MediaToggleAction,
+        active_typing_ids, append_older_page, decode_image, format_time_ms, format_typing_summary,
+        group_reactions, guess_content_type, is_continuation, media_toggle_action,
+        newest_scroll_target, oldest_created_ms, server_unread_totals, sort_members_by_role,
+        token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn typing_summary_formatting() {
+        assert_eq!(format_typing_summary(&[]), None);
+        assert_eq!(
+            format_typing_summary(&["Alice".to_string()]).as_deref(),
+            Some("Alice is typing\u{2026}")
+        );
+        assert_eq!(
+            format_typing_summary(&["Alice".to_string(), "Bob".to_string()]).as_deref(),
+            Some("Alice and Bob are typing\u{2026}")
+        );
+        assert_eq!(
+            format_typing_summary(&["Alice".to_string(), "Bob".to_string(), "Carol".to_string()])
+                .as_deref(),
+            Some("Alice, Bob and Carol are typing\u{2026}")
+        );
+        assert_eq!(
+            format_typing_summary(&[
+                "Alice".to_string(),
+                "Bob".to_string(),
+                "Carol".to_string(),
+                "Dan".to_string(),
+                "Eve".to_string()
+            ])
+            .as_deref(),
+            Some("Alice, Bob and 3 others are typing\u{2026}")
+        );
+
+        let mut typing = std::collections::HashMap::new();
+        typing.insert("bob".to_string(), 5_000);
+        typing.insert("alice".to_string(), 9_000);
+        typing.insert("carol".to_string(), 1_000);
+        assert_eq!(active_typing_ids(&typing, 4_000), vec!["alice", "bob"]);
+        assert!(active_typing_ids(&typing, 9_000).is_empty());
+    }
 
     #[test]
     fn media_toggle_action_rules() {
@@ -6586,6 +6690,9 @@ mod tests {
                             role: "member".to_string(),
                         },
                     ];
+                    screen
+                        .typing_authors
+                        .insert("user2".to_string(), crate::home_screen::now_ms() + 60_000);
                     screen.messages = vec![
                         discord_core::messages::MessageSummary {
                             id: "msg1".to_string(),
