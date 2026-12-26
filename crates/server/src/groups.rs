@@ -517,6 +517,123 @@ pub async fn list_group_messages(
     Ok(messages)
 }
 
+async fn find_group_message(
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    message_id: Uuid,
+) -> Result<Option<GroupMessageRecord>, GroupError> {
+    let result = scylla
+        .query_unpaged(
+            "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.group_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
+            (group_id, message_id),
+        )
+        .await
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(
+            Uuid,
+            Uuid,
+            Uuid,
+            Vec<u8>,
+            i64,
+            Option<Vec<Uuid>>,
+            Option<Uuid>,
+        )>()
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+    for row in rows {
+        let (
+            id,
+            conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+            attachment_ids,
+            reply_to_id,
+        ) = row.map_err(|error| GroupError::Store(error.to_string()))?;
+        return Ok(Some(GroupMessageRecord {
+            id,
+            conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+            attachment_ids: attachment_ids.unwrap_or_default(),
+            reply_to_id,
+        }));
+    }
+    Ok(None)
+}
+
+async fn require_own_group_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+) -> Result<GroupMessageRecord, GroupError> {
+    require_participant(pool, group_id, actor_user_id).await?;
+    let existing = find_group_message(scylla, group_id, message_id)
+        .await?
+        .ok_or(GroupError::NotFound)?;
+    if existing.sender_user_id != actor_user_id {
+        return Err(GroupError::Forbidden);
+    }
+    Ok(existing)
+}
+
+pub async fn edit_group_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+    ciphertext: &[u8],
+) -> Result<GroupMessageRecord, GroupError> {
+    if ciphertext.is_empty() || ciphertext.len() > 65_536 {
+        return Err(GroupError::Validation {
+            field: "ciphertext",
+            message: "must be 1-65536 bytes".to_string(),
+        });
+    }
+    let mut existing =
+        require_own_group_message(pool, scylla, group_id, actor_user_id, message_id).await?;
+    scylla
+        .query_unpaged(
+            "UPDATE discord.group_messages SET ciphertext = ? WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            (
+                ciphertext,
+                group_id,
+                existing.created_at_ms,
+                message_id,
+            ),
+        )
+        .await
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+    existing.ciphertext = ciphertext.to_vec();
+    Ok(existing)
+}
+
+pub async fn delete_group_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+) -> Result<GroupMessageRecord, GroupError> {
+    let existing =
+        require_own_group_message(pool, scylla, group_id, actor_user_id, message_id).await?;
+    scylla
+        .query_unpaged(
+            "DELETE FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            (group_id, existing.created_at_ms, message_id),
+        )
+        .await
+        .map_err(|error| GroupError::Store(error.to_string()))?;
+    Ok(existing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{normalize_participants, validate_group_name};

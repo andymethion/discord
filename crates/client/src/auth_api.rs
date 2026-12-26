@@ -844,6 +844,45 @@ pub fn send_group_message_with_attachments(
     )
 }
 
+pub fn edit_group_message(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    message_id: &str,
+    ciphertext: &[u8],
+) -> Result<discord_core::groups::GroupMessageSummary, String> {
+    let request = discord_core::groups::EditGroupMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        &format!("/groups/{group_id}/messages/{message_id}"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn delete_group_message(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/groups/{group_id}/messages/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn list_group_messages(
     base_url: &str,
     access_token: &str,

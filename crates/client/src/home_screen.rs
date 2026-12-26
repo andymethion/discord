@@ -938,6 +938,14 @@ impl HomeScreen {
                 }
                 return;
             }
+            "group_message.updated" | "group_message.deleted" => {
+                if self.mode == HomeMode::Groups
+                    && self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
+                {
+                    self.load_group_messages();
+                }
+                return;
+            }
             "presence.online" => {
                 if let Some(author) = &event.author_id {
                     self.online_users.insert(author.clone());
@@ -3400,6 +3408,94 @@ impl HomeScreen {
         self.group_plaintext = plaintext;
     }
 
+    fn save_group_edit(&mut self, cx: &mut Context<Self>) {
+        let (Some(group_id), Some(mls_id), Some(message_id)) = (
+            self.selected_group_id.clone(),
+            self.group_mls_id.clone(),
+            self.editing_message_id.clone(),
+        ) else {
+            return;
+        };
+        let body = self
+            .edit_input
+            .read_with(cx, |input, _| input.content().to_string());
+        if body.trim().is_empty() {
+            self.status = "message cannot be empty".to_string();
+            cx.notify();
+            return;
+        }
+        let Some(keys) = self.device_keys_or_status() else {
+            cx.notify();
+            return;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let (_credential, signer) =
+            match crate::mls_keys::credential_and_signer(&provider, &self.current_user_id, &keys) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &mls_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match auth_api::edit_group_message(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            &message_id,
+            &ciphertext,
+        ) {
+            Ok(_) => {
+                self.editing_message_id = None;
+                self.group_plaintext.insert(message_id, body);
+                self.status = "Message edited".to_string();
+                self.load_group_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_group_message_action(&mut self, message_id: String, cx: &mut Context<Self>) {
+        let Some(group_id) = self.selected_group_id.clone() else {
+            return;
+        };
+        match auth_api::delete_group_message(
+            &self.server_url,
+            &self.access_token,
+            &group_id,
+            &message_id,
+        ) {
+            Ok(()) => {
+                self.status = "Message deleted".to_string();
+                self.load_group_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn send_current_group_message(&mut self, cx: &mut Context<Self>) {
         let (Some(group_id), Some(group_mls_id)) =
             (self.selected_group_id.clone(), self.group_mls_id.clone())
@@ -5748,6 +5844,92 @@ impl Render for HomeScreen {
                                         content = content.child(screen.attachment_element(file_id));
                                     }
                                     content = content.child(chips);
+                                    if message.sender_user_id == screen.current_user_id {
+                                        if screen.editing_message_id.as_deref()
+                                            == Some(message.id.as_str())
+                                        {
+                                            content = content.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(screen.edit_input.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("save-group-edit")
+                                                            .px_3()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0x5865f2ff))
+                                                            .on_click(cx.listener(
+                                                                |screen, _, _, cx| {
+                                                                    screen.save_group_edit(cx)
+                                                                },
+                                                            ))
+                                                            .child("Save"),
+                                                    ),
+                                            );
+                                        } else {
+                                            let edit_id = message.id.clone();
+                                            let edit_body = screen
+                                                .group_plaintext
+                                                .get(&message.id)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let delete_id = message.id.clone();
+                                            content = content.child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .id(format!("edit-group-{}", message.id))
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff22))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.start_edit(
+                                                                    edit_id.clone(),
+                                                                    edit_body.clone(),
+                                                                    cx,
+                                                                )
+                                                            },
+                                                        ))
+                                                        .child("Edit"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(format!("delete-group-{}", message.id))
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(crate::theme::DANGER))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.delete_group_message_action(
+                                                                    delete_id.clone(),
+                                                                    cx,
+                                                                )
+                                                            },
+                                                        ))
+                                                        .child("Delete"),
+                                                ),
+                                        );
+                                        }
+                                    }
                                     items.push(
                                         div()
                                             .px_4()
@@ -7094,18 +7276,33 @@ mod tests {
                         participant_count: 3,
                     }];
                     screen.selected_group_id = Some("grp1".to_string());
-                    screen.group_messages = vec![discord_core::groups::GroupMessageSummary {
-                        id: "gmsg1".to_string(),
-                        conversation_id: "grp1".to_string(),
-                        sender_user_id: "user2".to_string(),
-                        ciphertext_b64: String::new(),
-                        created_at_ms: 3_780_000,
-                        attachment_ids: Vec::new(),
-                        reply_to_id: None,
-                    }];
+                    screen.group_messages = vec![
+                        discord_core::groups::GroupMessageSummary {
+                            id: "gmsg2".to_string(),
+                            conversation_id: "grp1".to_string(),
+                            sender_user_id: "user-owner".to_string(),
+                            ciphertext_b64: String::new(),
+                            created_at_ms: 3_781_000,
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                        },
+                        discord_core::groups::GroupMessageSummary {
+                            id: "gmsg1".to_string(),
+                            conversation_id: "grp1".to_string(),
+                            sender_user_id: "user2".to_string(),
+                            ciphertext_b64: String::new(),
+                            created_at_ms: 3_780_000,
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                        },
+                    ];
                     screen.group_plaintext.insert(
                         "gmsg1".to_string(),
                         "On se retrouve à 14h pour la démo.".to_string(),
+                    );
+                    screen.group_plaintext.insert(
+                        "gmsg2".to_string(),
+                        "Parfait, j'apporte les captures.".to_string(),
                     );
                     screen
                 })

@@ -28,6 +28,11 @@ pub struct StoreGroupWelcomeRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditGroupMessageRequest {
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendGroupMessageRequest {
     pub ciphertext_b64: String,
     #[serde(default)]

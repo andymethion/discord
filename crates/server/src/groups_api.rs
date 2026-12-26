@@ -15,8 +15,8 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::conversations::CommitSummary;
 use discord_core::groups::{
-    AddGroupMemberRequest, CreateGroupRequest, GroupSummary, GroupWelcomeSummary,
-    StoreGroupWelcomeRequest,
+    AddGroupMemberRequest, CreateGroupRequest, EditGroupMessageRequest, GroupSummary,
+    GroupWelcomeSummary, StoreGroupWelcomeRequest,
 };
 use discord_core::servers::MemberSummary;
 use uuid::Uuid;
@@ -330,6 +330,68 @@ pub async fn send_group_message(
     )
     .await;
     Ok((StatusCode::CREATED, Json(summary)))
+}
+
+pub async fn edit_group_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((group_id, message_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<EditGroupMessageRequest>,
+) -> ApiResult<Json<discord_core::groups::GroupMessageSummary>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
+    let record = crate::groups::edit_group_message(
+        &state.pool,
+        scylla,
+        group_id,
+        user.user_id,
+        message_id,
+        &ciphertext,
+    )
+    .await
+    .map_err(map_group_error)?;
+    let summary = group_message_summary(&record);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::group_message_updated(summary.clone()),
+    )
+    .await;
+    Ok(Json(summary))
+}
+
+pub async fn delete_group_message(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((group_id, message_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let record = crate::groups::delete_group_message(
+        &state.pool,
+        scylla,
+        group_id,
+        user.user_id,
+        message_id,
+    )
+    .await
+    .map_err(map_group_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::group_message_deleted(group_message_summary(&record)),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, serde::Deserialize)]

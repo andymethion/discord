@@ -182,6 +182,11 @@ pub fn app(state: AppState) -> Router {
                 .get(groups_api::list_group_messages),
         )
         .route(
+            "/groups/{id}/messages/{message_id}",
+            axum::routing::patch(groups_api::edit_group_message)
+                .delete(groups_api::delete_group_message),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/voice/join",
             axum::routing::post(voice_api::join_voice_handler),
         )

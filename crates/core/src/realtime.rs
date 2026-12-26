@@ -130,6 +130,30 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn group_message_updated(message: GroupMessageSummary) -> Self {
+        Self {
+            event_type: "group_message.updated".to_string(),
+            channel_id: message.conversation_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: None,
+            group_message: Some(message),
+            encrypted_channel_message: None,
+        }
+    }
+
+    pub fn group_message_deleted(message: GroupMessageSummary) -> Self {
+        Self {
+            event_type: "group_message.deleted".to_string(),
+            channel_id: message.conversation_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: None,
+            group_message: Some(message),
+            encrypted_channel_message: None,
+        }
+    }
+
     pub fn encrypted_channel_message_created(message: EncryptedChannelMessageSummary) -> Self {
         Self {
             event_type: "encrypted_channel_message.created".to_string(),
