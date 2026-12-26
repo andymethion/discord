@@ -8425,7 +8425,7 @@ impl Render for HomeScreen {
                                         })
                                         .child({
                                             let mut row =
-                                                div().flex().flex_row().gap_2().px_4();
+                                                div().flex().flex_row().flex_wrap().gap_2().px_4();
                                             if let Some(client) = &self.voice_client {
                                                 for (identity, frame) in client.video_frames() {
                                                     let speaking = tile_is_speaking(
