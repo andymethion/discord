@@ -6277,8 +6277,9 @@ fn window_title_text(
     channel_label: Option<&str>,
     server_name: Option<&str>,
     peer_or_group_name: Option<&str>,
+    unread_total: i64,
 ) -> String {
-    match mode {
+    let base = match mode {
         HomeMode::Servers => match (channel_label, server_name) {
             (Some(channel), Some(server)) => format!("{channel} \u{2014} {server}"),
             (Some(channel), None) => channel.to_string(),
@@ -6288,6 +6289,11 @@ fn window_title_text(
         HomeMode::Direct | HomeMode::Groups => peer_or_group_name
             .map(|name| name.to_string())
             .unwrap_or_else(|| "Discord".to_string()),
+    };
+    if unread_total > 0 {
+        format!("({unread_total}) {base}")
+    } else {
+        base
     }
 }
 
@@ -8542,11 +8548,13 @@ impl Render for HomeScreen {
                 HomeMode::Direct => selected_direct_peer_name.clone(),
                 HomeMode::Groups => selected_group_name.clone(),
             };
+            let unread_total: i64 = self.unread_counts.values().sum();
             let title = window_title_text(
                 self.mode,
                 channel_label.as_deref(),
                 selected_server_name_for_title.as_deref(),
                 context_name.as_deref(),
+                unread_total,
             );
             _window.set_window_title(&title);
         }
@@ -9779,29 +9787,44 @@ mod tests {
                 HomeMode::Servers,
                 Some("#général"),
                 Some("Communauté du samedi"),
-                None
+                None,
+                0
             ),
             "#général — Communauté du samedi"
         );
         assert_eq!(
-            window_title_text(HomeMode::Servers, Some("#général"), None, None),
+            window_title_text(HomeMode::Servers, Some("#général"), None, None, 0),
             "#général"
         );
         assert_eq!(
-            window_title_text(HomeMode::Direct, None, None, Some("Marie Dupont")),
+            window_title_text(HomeMode::Direct, None, None, Some("Marie Dupont"), 0),
             "Marie Dupont"
         );
         assert_eq!(
-            window_title_text(HomeMode::Groups, None, None, Some("Équipe projet")),
+            window_title_text(HomeMode::Groups, None, None, Some("Équipe projet"), 0),
             "Équipe projet"
         );
         assert_eq!(
-            window_title_text(HomeMode::Servers, None, None, None),
+            window_title_text(HomeMode::Servers, None, None, None, 0),
             "Discord"
         );
         assert_eq!(
-            window_title_text(HomeMode::Direct, None, None, None),
+            window_title_text(HomeMode::Direct, None, None, None, 0),
             "Discord"
+        );
+        assert_eq!(
+            window_title_text(
+                HomeMode::Servers,
+                Some("#général"),
+                Some("Serveur"),
+                None,
+                7
+            ),
+            "(7) #général — Serveur"
+        );
+        assert_eq!(
+            window_title_text(HomeMode::Direct, None, None, Some("Marie"), 2),
+            "(2) Marie"
         );
     }
 
