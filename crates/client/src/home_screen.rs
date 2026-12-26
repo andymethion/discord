@@ -914,6 +914,34 @@ impl HomeScreen {
                         changed = true;
                     }
                 }
+                let voice_dropped = screen
+                    .voice_client
+                    .as_ref()
+                    .is_some_and(|client| !client.is_connected());
+                if voice_dropped {
+                    if let Some(client) = screen.voice_client.take() {
+                        client.stop();
+                    }
+                    if let (Some(server_id), Some(channel_id)) = (
+                        screen.selected_server_id.clone(),
+                        screen.joined_voice_channel_id.clone(),
+                    ) {
+                        let _ = auth_api::leave_voice_channel(
+                            &screen.server_url,
+                            &screen.access_token,
+                            &server_id,
+                            &channel_id,
+                        );
+                    }
+                    screen.joined_voice_channel_id = None;
+                    screen.voice_camera_published = false;
+                    screen.voice_camera_capture_stopped = false;
+                    screen.voice_screen_published = false;
+                    screen.voice_screen_capture_stopped = false;
+                    screen.refresh_voice_participants();
+                    screen.status = "Voice disconnected".to_string();
+                    changed = true;
+                }
                 let current_speaking = screen
                     .voice_client
                     .as_ref()

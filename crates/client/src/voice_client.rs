@@ -107,6 +107,7 @@ pub struct VoiceClient {
     camera_muted: Arc<AtomicBool>,
     screen_muted: Arc<AtomicBool>,
     speaking: SpeakingIdentities,
+    connected: Arc<AtomicBool>,
 }
 
 impl VoiceClient {
@@ -123,11 +124,13 @@ impl VoiceClient {
         e2ee_key: Option<Vec<u8>>,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let connected = Arc::new(AtomicBool::new(true));
         let mic_muted = Arc::new(AtomicBool::new(false));
         let camera_muted = Arc::new(AtomicBool::new(false));
         let screen_muted = Arc::new(AtomicBool::new(false));
         let frames: VideoFrames = Arc::new(Mutex::new(HashMap::new()));
         let frames_for_thread = frames.clone();
+        let connected_for_thread = connected.clone();
         let mic_muted_for_thread = mic_muted.clone();
         let camera_muted_for_thread = camera_muted.clone();
         let screen_muted_for_thread = screen_muted.clone();
@@ -168,6 +171,7 @@ impl VoiceClient {
                         &screen_muted_for_thread,
                     )
                     .await;
+                connected_for_thread.store(false, Ordering::SeqCst);
                 Ok::<(), String>(())
             });
             if let Err(error) = outcome {
@@ -183,6 +187,7 @@ impl VoiceClient {
                 camera_muted,
                 screen_muted,
                 speaking,
+                connected,
             }),
             Ok(Err(error)) => {
                 stop.store(true, Ordering::SeqCst);
@@ -212,6 +217,11 @@ impl VoiceClient {
     /// when no screen track was published at join).
     pub fn set_screen_muted(&self, muted: bool) {
         self.screen_muted.store(muted, Ordering::SeqCst);
+    }
+
+    /// False once the session thread has exited (room disconnected).
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::SeqCst)
     }
 
     /// Snapshot of the identities currently flagged as speaking.
