@@ -8889,10 +8889,19 @@ impl Render for HomeScreen {
                     screen.show_shortcuts = !screen.show_shortcuts;
                     cx.notify();
                 } else if keystroke.key.eq_ignore_ascii_case("escape")
-                    && (screen.show_quick_switch || screen.show_shortcuts)
+                    && (screen.show_quick_switch
+                        || screen.show_shortcuts
+                        || screen.show_poll_form
+                        || screen.show_pinned
+                        || screen.show_emoji_picker
+                        || screen.forwarding_message.is_some())
                 {
                     screen.show_quick_switch = false;
                     screen.show_shortcuts = false;
+                    screen.show_poll_form = false;
+                    screen.show_pinned = false;
+                    screen.show_emoji_picker = false;
+                    screen.forwarding_message = None;
                     cx.notify();
                 } else if screen.show_quick_switch
                     && (keystroke.key.eq_ignore_ascii_case("down")
