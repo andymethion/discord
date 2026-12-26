@@ -79,6 +79,8 @@ pub struct HomeScreen {
     attachment_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     attachment_thumbnails: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     unread_counts: std::collections::HashMap<String, i64>,
+    read_positions: std::collections::HashMap<String, i64>,
+    unread_boundary_ms: Option<i64>,
     server_unread_counts: std::collections::HashMap<String, i64>,
     reactions_by_message:
         std::collections::HashMap<String, Vec<discord_core::reactions::ReactionSummary>>,
@@ -207,6 +209,8 @@ impl HomeScreen {
             attachment_images: std::collections::HashMap::new(),
             attachment_thumbnails: std::collections::HashMap::new(),
             unread_counts: std::collections::HashMap::new(),
+            read_positions: std::collections::HashMap::new(),
+            unread_boundary_ms: None,
             server_unread_counts: std::collections::HashMap::new(),
             reactions_by_message: std::collections::HashMap::new(),
             replying_to_id: None,
@@ -964,6 +968,17 @@ impl HomeScreen {
     }
 
     fn refresh_unread_counters(&mut self) {
+        if let Ok(positions) = auth_api::list_read_positions(&self.server_url, &self.access_token) {
+            self.read_positions = positions
+                .into_iter()
+                .map(|position| {
+                    (
+                        Self::unread_key(&position.context_kind, &position.context_id),
+                        position.last_read_at_ms,
+                    )
+                })
+                .collect();
+        }
         if let Ok(counters) = auth_api::list_unread_counters(&self.server_url, &self.access_token) {
             self.server_unread_counts = server_unread_totals(&counters);
             self.unread_counts = counters
@@ -3263,6 +3278,10 @@ impl HomeScreen {
             self.messages.clear();
             return;
         };
+        self.unread_boundary_ms = self
+            .read_positions
+            .get(&Self::unread_key("channel", &channel_id))
+            .copied();
         match auth_api::list_messages(
             &self.server_url,
             &self.access_token,
@@ -3303,6 +3322,10 @@ impl HomeScreen {
             self.encrypted_plaintext.clear();
             return;
         };
+        self.unread_boundary_ms = self
+            .read_positions
+            .get(&Self::unread_key("channel", &channel_id))
+            .copied();
         let summaries = match auth_api::list_encrypted_channel_messages(
             &self.server_url,
             &self.access_token,
@@ -3963,6 +3986,10 @@ impl HomeScreen {
             self.direct_plaintext.clear();
             return;
         };
+        self.unread_boundary_ms = self
+            .read_positions
+            .get(&Self::unread_key("direct", &conversation_id))
+            .copied();
         let summaries = match auth_api::list_direct_messages(
             &self.server_url,
             &self.access_token,
@@ -4540,6 +4567,10 @@ impl HomeScreen {
             self.group_plaintext.clear();
             return;
         };
+        self.unread_boundary_ms = self
+            .read_positions
+            .get(&Self::unread_key("group", &group_id))
+            .copied();
         let summaries = match auth_api::list_group_messages(
             &self.server_url,
             &self.access_token,
@@ -5787,6 +5818,46 @@ fn reply_jump_index(storage_ids: &[String], target_id: &str) -> Option<usize> {
         .iter()
         .position(|id| id == target_id)
         .map(|position| storage_ids.len() - 1 - position)
+}
+
+/// Render index of the first (oldest) message newer than the read
+/// boundary, in a newest-first storage list.
+fn first_unread_render_index(created_desc: &[i64], last_read_ms: i64) -> Option<usize> {
+    created_desc
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, created_ms)| **created_ms > last_read_ms)
+        .map(|(position, _)| created_desc.len() - 1 - position)
+}
+
+fn unread_divider() -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_1()
+        .child(
+            div()
+                .flex_1()
+                .h(gpui::px(1.0))
+                .bg(rgba(crate::theme::DANGER)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgba(crate::theme::DANGER))
+                .child("New"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h(gpui::px(1.0))
+                .bg(rgba(crate::theme::DANGER)),
+        )
 }
 
 /// Render index of the newest message (lists render oldest first).
@@ -7578,6 +7649,15 @@ impl Render for HomeScreen {
                                 self.group_messages.len(),
                                 cx.processor(|screen, range, _window, cx| {
                                     let mut items = Vec::new();
+                                    let boundary_ix =
+                                        screen.unread_boundary_ms.and_then(|boundary| {
+                                            let created: Vec<i64> = screen
+                                                .group_messages
+                                                .iter()
+                                                .map(|message| message.created_at_ms)
+                                                .collect();
+                                            first_unread_render_index(&created, boundary)
+                                        });
                                     for ix in range {
                                         let Some(message): Option<&GroupMessageSummary> = screen
                                             .group_messages
@@ -7858,6 +7938,9 @@ impl Render for HomeScreen {
                                         );
                                             }
                                         }
+                                        if boundary_ix == Some(ix) {
+                                            items.push(unread_divider());
+                                        }
                                         items.push(
                                             div()
                                                 .px_4()
@@ -7971,6 +8054,14 @@ impl Render for HomeScreen {
                             self.direct_messages.len(),
                             cx.processor(|screen, range, _window, cx| {
                                 let mut items = Vec::new();
+                                let boundary_ix = screen.unread_boundary_ms.and_then(|boundary| {
+                                    let created: Vec<i64> = screen
+                                        .direct_messages
+                                        .iter()
+                                        .map(|message| message.created_at_ms)
+                                        .collect();
+                                    first_unread_render_index(&created, boundary)
+                                });
                                 for ix in range {
                                     let Some(message): Option<&DirectMessageSummary> = screen
                                         .direct_messages
@@ -8231,6 +8322,9 @@ impl Render for HomeScreen {
                                                     ),
                                             );
                                         }
+                                    }
+                                    if boundary_ix == Some(ix) {
+                                        items.push(unread_divider());
                                     }
                                     items.push(
                                         div()
@@ -8534,6 +8628,14 @@ impl Render for HomeScreen {
                                             self.encrypted_messages.len(),
                                             cx.processor(|screen, range, _window, cx| {
                                                 let mut items = Vec::new();
+                                                let boundary_ix = screen.unread_boundary_ms.and_then(|boundary| {
+                                                    let created: Vec<i64> = screen
+                                                        .encrypted_messages
+                                                        .iter()
+                                                        .map(|message| message.created_at_ms)
+                                                        .collect();
+                                                    first_unread_render_index(&created, boundary)
+                                                });
                                                 for ix in range {
                                                     let Some(message): Option<
                                                         &discord_core::servers::EncryptedChannelMessageSummary,
@@ -8819,6 +8921,9 @@ impl Render for HomeScreen {
                                             );
                                         }
                                     }
+                                                    if boundary_ix == Some(ix) {
+                                                        items.push(unread_divider());
+                                                    }
                                                     items.push(
                                                         div()
                                                             .px_4()
@@ -8853,6 +8958,14 @@ impl Render for HomeScreen {
                                         self.messages.len(),
                                         cx.processor(|screen, range, _window, cx| {
                                             let mut items = Vec::new();
+                                            let boundary_ix = screen.unread_boundary_ms.and_then(|boundary| {
+                                                let created: Vec<i64> = screen
+                                                    .messages
+                                                    .iter()
+                                                    .map(|message| message.created_at_ms)
+                                                    .collect();
+                                                first_unread_render_index(&created, boundary)
+                                            });
                                             for ix in range {
                                                 let Some(message): Option<&MessageSummary> = screen
                                                     .messages
@@ -9205,6 +9318,9 @@ impl Render for HomeScreen {
                                                     ),
                                             );
                                                 }
+                                                if boundary_ix == Some(ix) {
+                                                    items.push(unread_divider());
+                                                }
                                                 items.push(
                                                     div()
                                                         .px_4()
@@ -9358,14 +9474,15 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
-        category_move_label, decode_image, edited_suffix, format_datetime_ms, format_time_ms,
-        format_typing_summary, forward_targets, group_reactions, guess_content_type,
-        is_continuation, is_double_click_count, is_quick_switch_keystroke, media_toggle_action,
-        newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
-        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode,
-        HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind,
+        category_move_label, decode_image, edited_suffix, first_unread_render_index,
+        format_datetime_ms, format_time_ms, format_typing_summary, forward_targets,
+        group_reactions, guess_content_type, is_continuation, is_double_click_count,
+        is_quick_switch_keystroke, media_toggle_action, newest_scroll_target, oldest_created_ms,
+        quick_move_selection, quick_targets, reply_jump_index, server_unread_totals,
+        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
+        token_refresh_due, track_action_published, typing_due, unique_download_path,
+        unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
+        MediaToggleAction, QuickTarget, QuickTargetKind,
     };
 
     #[test]
@@ -9411,6 +9528,18 @@ mod tests {
         assert_eq!(targets[2].label, "#général");
         assert_eq!(targets[2].server_id.as_deref(), Some("srv1"));
         assert!(forward_targets(&[], &[], &[], "srv1").is_empty());
+    }
+
+    #[test]
+    fn first_unread_render_index_rules() {
+        // Storage is newest-first; render order is oldest-first.
+        let created = vec![300, 200, 100];
+        assert_eq!(first_unread_render_index(&created, 150), Some(1));
+        assert_eq!(first_unread_render_index(&created, 0), Some(0));
+        assert_eq!(first_unread_render_index(&created, 250), Some(2));
+        assert_eq!(first_unread_render_index(&created, 300), None);
+        assert_eq!(first_unread_render_index(&created, 999), None);
+        assert_eq!(first_unread_render_index(&[], 0), None);
     }
 
     #[test]
@@ -10007,6 +10136,7 @@ mod tests {
                     }];
                     screen.show_pinned = true;
                     screen.show_quick_switch = true;
+                    screen.unread_boundary_ms = Some(3_723_500);
                     screen.status = "2 message(s)".to_string();
                     screen
                 })

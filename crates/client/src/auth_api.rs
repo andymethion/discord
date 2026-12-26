@@ -1624,6 +1624,13 @@ fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub fn list_read_positions(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<discord_core::read_positions::ReadPositionSummary>, String> {
+    request_json(base_url, "GET", "/read-positions", None, Some(access_token))
+}
+
 pub fn mark_read(
     base_url: &str,
     access_token: &str,
