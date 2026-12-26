@@ -6795,6 +6795,13 @@ impl Render for HomeScreen {
             );
         }
 
+        let selected_server_icon = self
+            .selected_server_id
+            .as_ref()
+            .and_then(|id| self.servers.iter().find(|server| &server.id == id))
+            .and_then(|server| server.icon_file_id.clone())
+            .and_then(|file_id| self.avatar_images.get(&file_id).cloned());
+
         let mut channel_column = div()
             .bg(rgba(crate::theme::BG_PANEL))
             .w_64()
@@ -6807,8 +6814,31 @@ impl Render for HomeScreen {
             .border_color(rgba(0xffffff22))
             .child(
                 div()
-                    .text_xl()
-                    .child(selected_server_name.unwrap_or_else(|| "Channels".to_string())),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(if let Some(image) = &selected_server_icon {
+                        div()
+                            .w(gpui::px(32.0))
+                            .h(gpui::px(32.0))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .flex_none()
+                            .child(
+                                gpui::img(gpui::ImageSource::Render(image.clone()))
+                                    .w(gpui::px(32.0))
+                                    .h(gpui::px(32.0)),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    .child(
+                        div()
+                            .text_xl()
+                            .child(selected_server_name.unwrap_or_else(|| "Channels".to_string())),
+                    ),
             )
             .child(sidebar)
             .child(channel_list);
