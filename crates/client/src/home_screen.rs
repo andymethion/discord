@@ -1922,11 +1922,40 @@ impl HomeScreen {
         &mut self,
         kind: ForwardTargetKind,
         target_id: String,
+        target_server_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(body) = self.forwarding_body.clone() else {
             return;
         };
+        // Plaintext channels need no MLS encryption.
+        if kind == ForwardTargetKind::Channel && !self.selected_server_encrypted() {
+            let Some(server_id) = target_server_id else {
+                self.status = "select a server first".to_string();
+                cx.notify();
+                return;
+            };
+            match auth_api::send_message_with_attachments(
+                &self.server_url,
+                &self.access_token,
+                &server_id,
+                &target_id,
+                &body,
+                &[],
+                None,
+            ) {
+                Ok(_) => {
+                    self.forwarding_body = None;
+                    self.status = "Message forwarded".to_string();
+                    if self.selected_channel_id.as_deref() == Some(target_id.as_str()) {
+                        self.load_messages();
+                    }
+                }
+                Err(error) => self.status = error,
+            }
+            cx.notify();
+            return;
+        }
         let Some(keys) = self.device_keys_or_status() else {
             cx.notify();
             return;
@@ -1990,6 +2019,19 @@ impl HomeScreen {
                 None,
             )
             .map(|_| ()),
+            ForwardTargetKind::Channel => {
+                let server_id = target_server_id.clone().unwrap_or_default();
+                auth_api::send_encrypted_channel_message_with_attachments(
+                    &self.server_url,
+                    &self.access_token,
+                    &server_id,
+                    &target_id,
+                    &ciphertext,
+                    &[],
+                    None,
+                )
+                .map(|_| ())
+            }
         };
         match result {
             Ok(()) => {
@@ -2004,6 +2046,11 @@ impl HomeScreen {
                     ForwardTargetKind::Group => {
                         if self.selected_group_id.as_deref() == Some(target_id.as_str()) {
                             self.load_group_messages();
+                        }
+                    }
+                    ForwardTargetKind::Channel => {
+                        if self.selected_channel_id.as_deref() == Some(target_id.as_str()) {
+                            self.load_messages();
                         }
                     }
                 }
@@ -2033,9 +2080,15 @@ impl HomeScreen {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child("Forward message to:"),
             );
-        for target in forward_targets(&self.direct_conversations, &self.groups) {
+        for target in forward_targets(
+            &self.direct_conversations,
+            &self.groups,
+            &self.channels,
+            self.selected_server_id.as_deref().unwrap_or_default(),
+        ) {
             let kind = target.kind;
             let target_id = target.id.clone();
+            let target_server_id = target.server_id.clone();
             panel = panel.child(
                 div()
                     .id(format!("forward-target-{}", target.id))
@@ -2046,7 +2099,12 @@ impl HomeScreen {
                     .bg(rgba(crate::theme::BG_PANEL))
                     .text_sm()
                     .on_click(cx.listener(move |screen, _, _, cx| {
-                        screen.forward_to_target(kind, target_id.clone(), cx)
+                        screen.forward_to_target(
+                            kind,
+                            target_id.clone(),
+                            target_server_id.clone(),
+                            cx,
+                        )
                     }))
                     .child(target.label.clone()),
             );
@@ -5672,6 +5730,7 @@ fn is_double_click_count(click_count: usize) -> bool {
 enum ForwardTargetKind {
     Direct,
     Group,
+    Channel,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -5679,11 +5738,14 @@ struct ForwardTarget {
     kind: ForwardTargetKind,
     id: String,
     label: String,
+    server_id: Option<String>,
 }
 
 fn forward_targets(
     directs: &[DirectConversationListItem],
     groups: &[GroupSummary],
+    channels: &[ChannelSummary],
+    server_id: &str,
 ) -> Vec<ForwardTarget> {
     let mut targets: Vec<ForwardTarget> = directs
         .iter()
@@ -5691,13 +5753,26 @@ fn forward_targets(
             kind: ForwardTargetKind::Direct,
             id: item.conversation_id.clone(),
             label: item.peer_display_name.clone(),
+            server_id: None,
         })
         .collect();
     targets.extend(groups.iter().map(|group| ForwardTarget {
         kind: ForwardTargetKind::Group,
         id: group.id.clone(),
         label: group.name.clone(),
+        server_id: None,
     }));
+    targets.extend(
+        channels
+            .iter()
+            .filter(|channel| channel.kind == "text")
+            .map(|channel| ForwardTarget {
+                kind: ForwardTargetKind::Channel,
+                id: channel.id.clone(),
+                label: format!("#{}", channel.name),
+                server_id: Some(server_id.to_string()),
+            }),
+    );
     targets
 }
 
@@ -8698,7 +8773,7 @@ mod tests {
     };
 
     #[test]
-    fn forward_targets_combine_directs_and_groups() {
+    fn forward_targets_combine_directs_groups_and_channels() {
         let directs = vec![discord_core::conversations::DirectConversationListItem {
             conversation_id: "c1".to_string(),
             peer_user_id: "u1".to_string(),
@@ -8711,15 +8786,35 @@ mod tests {
             created_by: "u1".to_string(),
             participant_count: 3,
         }];
-        let targets = forward_targets(&directs, &groups);
-        assert_eq!(targets.len(), 2);
+        let channel = |id: &str, name: &str, kind: &str| discord_core::servers::ChannelSummary {
+            id: id.to_string(),
+            server_id: "srv1".to_string(),
+            name: name.to_string(),
+            kind: kind.to_string(),
+            position: 0,
+            category_id: None,
+            is_private: false,
+            parent_id: None,
+            thread_root_message_id: None,
+            topic: String::new(),
+        };
+        let channels = vec![
+            channel("chan1", "général", "text"),
+            channel("chan2", "vocal", "voice"),
+            channel("chan3", "forum-fr", "forum"),
+        ];
+        let targets = forward_targets(&directs, &groups, &channels, "srv1");
+        assert_eq!(targets.len(), 3);
         assert_eq!(targets[0].kind, ForwardTargetKind::Direct);
-        assert_eq!(targets[0].id, "c1");
         assert_eq!(targets[0].label, "Marie Dupont");
+        assert_eq!(targets[0].server_id, None);
         assert_eq!(targets[1].kind, ForwardTargetKind::Group);
-        assert_eq!(targets[1].id, "g1");
         assert_eq!(targets[1].label, "Équipe projet");
-        assert!(forward_targets(&[], &[]).is_empty());
+        assert_eq!(targets[2].kind, ForwardTargetKind::Channel);
+        assert_eq!(targets[2].id, "chan1");
+        assert_eq!(targets[2].label, "#général");
+        assert_eq!(targets[2].server_id.as_deref(), Some("srv1"));
+        assert!(forward_targets(&[], &[], &[], "srv1").is_empty());
     }
 
     #[test]
