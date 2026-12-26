@@ -46,6 +46,7 @@ pub struct HomeScreen {
     server_search_input: Entity<TextInput>,
     message_search_results: Vec<discord_core::search::SearchHitSummary>,
     voice_participants: Vec<discord_core::voice::VoiceParticipantSummary>,
+    voice_counts: std::collections::HashMap<String, i64>,
     joined_voice_channel_id: Option<String>,
     voice_client: Option<crate::voice_client::VoiceClient>,
     voice_camera_on: bool,
@@ -182,6 +183,7 @@ impl HomeScreen {
             server_search_input: cx.new(|cx| TextInput::new(cx, "Search messages")),
             message_search_results: Vec::new(),
             voice_participants: Vec::new(),
+            voice_counts: std::collections::HashMap::new(),
             joined_voice_channel_id: None,
             voice_client: None,
             voice_camera_on: false,
@@ -391,6 +393,24 @@ impl HomeScreen {
                     auth_api::list_roles(&self.server_url, &self.access_token, &server_id)
                 {
                     self.roles = roles;
+                }
+                self.voice_counts.clear();
+                let voice_channel_ids: Vec<String> = self
+                    .channels
+                    .iter()
+                    .filter(|channel| channel.kind == "voice")
+                    .map(|channel| channel.id.clone())
+                    .collect();
+                for voice_channel_id in voice_channel_ids {
+                    if let Ok(participants) = auth_api::list_voice_participants(
+                        &self.server_url,
+                        &self.access_token,
+                        &server_id,
+                        &voice_channel_id,
+                    ) {
+                        self.voice_counts
+                            .insert(voice_channel_id, participants.len() as i64);
+                    }
                 }
                 if let Ok(mut members) =
                     auth_api::list_server_members(&self.server_url, &self.access_token, &server_id)
@@ -6577,6 +6597,14 @@ fn category_move_label(category_name: Option<&str>) -> String {
     }
 }
 
+fn voice_count_suffix(count: i64) -> String {
+    if count > 0 {
+        format!(" ({count})")
+    } else {
+        String::new()
+    }
+}
+
 fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
     if edited_at_ms.is_some() {
         " (edited)"
@@ -6808,10 +6836,13 @@ impl Render for HomeScreen {
                         } else {
                             ""
                         };
+                        let voice_suffix = voice_count_suffix(
+                            self.voice_counts.get(&channel.id).copied().unwrap_or(0),
+                        );
                         if unread > 0 {
-                            format!("{lock}# {} ({})", channel.name, unread)
+                            format!("{lock}# {}{voice_suffix} ({})", channel.name, unread)
                         } else {
-                            format!("{lock}# {}", channel.name)
+                            format!("{lock}# {}{voice_suffix}", channel.name)
                         }
                     }),
             );
@@ -10054,9 +10085,9 @@ mod tests {
         newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
         reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
         tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, unread_total_for_kind, window_title_text, EnterAction, ForwardTarget,
-        ForwardTargetKind, HomeMode, HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind,
-        MAX_ATTACHMENT_BYTES,
+        unique_download_path, unread_total_for_kind, voice_count_suffix, window_title_text,
+        EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, MediaToggleAction,
+        QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -10202,6 +10233,13 @@ mod tests {
             window_title_text(HomeMode::Direct, None, None, Some("Marie"), 2),
             "(2) Marie"
         );
+    }
+
+    #[test]
+    fn voice_count_suffix_rules() {
+        assert_eq!(voice_count_suffix(0), "");
+        assert_eq!(voice_count_suffix(1), " (1)");
+        assert_eq!(voice_count_suffix(12), " (12)");
     }
 
     #[test]
