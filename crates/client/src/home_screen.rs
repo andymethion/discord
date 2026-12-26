@@ -60,6 +60,7 @@ pub struct HomeScreen {
     server_name_input: Entity<TextInput>,
     rename_channel_input: Entity<TextInput>,
     channel_topic_input: Entity<TextInput>,
+    server_icon_path_input: Entity<TextInput>,
     show_new_group: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
@@ -180,6 +181,7 @@ impl HomeScreen {
             server_name_input: cx.new(|cx| TextInput::new(cx, "New server name")),
             rename_channel_input: cx.new(|cx| TextInput::new(cx, "New channel name")),
             channel_topic_input: cx.new(|cx| TextInput::new(cx, "Channel topic")),
+            server_icon_path_input: cx.new(|cx| TextInput::new(cx, "Server icon file path")),
             show_new_group: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
@@ -313,6 +315,7 @@ impl HomeScreen {
         match auth_api::list_servers(&self.server_url, &self.access_token) {
             Ok(servers) => {
                 self.servers = servers;
+                self.load_avatar_images();
                 let selected_exists = self
                     .selected_server_id
                     .as_ref()
@@ -2104,7 +2107,12 @@ impl HomeScreen {
     }
 
     fn load_avatar_images(&mut self) {
-        let file_ids: Vec<String> = self.avatar_files.values().cloned().collect();
+        let mut file_ids: Vec<String> = self.avatar_files.values().cloned().collect();
+        for server in &self.servers {
+            if let Some(file_id) = &server.icon_file_id {
+                file_ids.push(file_id.clone());
+            }
+        }
         for file_id in file_ids {
             self.fetch_avatar_image(&file_id);
         }
@@ -4610,6 +4618,62 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn upload_server_icon(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let path = self
+            .server_icon_path_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let path = path.trim().to_string();
+        if path.is_empty() {
+            self.status = "enter a server icon file path first".to_string();
+            cx.notify();
+            return;
+        }
+        let outcome = (|| -> Result<String, String> {
+            let bytes = std::fs::read(&path).map_err(|error| format!("read {path}: {error}"))?;
+            if bytes.len() > 2_000_000 {
+                return Err("icon file is larger than 2 MB".to_string());
+            }
+            let filename = std::path::Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "icon.png".to_string());
+            let content_type = guess_content_type(&path).to_string();
+            let presigned = auth_api::presign_server_icon(
+                &self.server_url,
+                &self.access_token,
+                &server_id,
+                &filename,
+                &content_type,
+                bytes.len() as i64,
+            )?;
+            auth_api::upload_presigned(&presigned.upload_url, &content_type, &bytes)?;
+            Ok(presigned.file_id)
+        })();
+        match outcome {
+            Ok(file_id) => {
+                match auth_api::complete_server_icon(
+                    &self.server_url,
+                    &self.access_token,
+                    &server_id,
+                    &file_id,
+                ) {
+                    Ok(_) => {
+                        self.status = "Server icon updated".to_string();
+                        self.refresh_servers();
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn rename_selected_server(&mut self, cx: &mut Context<Self>) {
         let Some(server_id) = self.selected_server_id.clone() else {
             return;
@@ -5622,6 +5686,21 @@ impl Render for HomeScreen {
                             .child("Delete server"),
                     )
                     .child(labelled_field(
+                        "Server icon file path",
+                        self.server_icon_path_input.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("upload-server-icon")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| screen.upload_server_icon(cx)))
+                            .child("Upload server icon"),
+                    )
+                    .child(labelled_field(
                         "New channel name",
                         self.rename_channel_input.clone(),
                     ))
@@ -6148,7 +6227,26 @@ impl Render for HomeScreen {
                     screen.enter_servers_mode(cx);
                     screen.select_server(server_id.clone(), cx)
                 }))
-                .child(div().text_base().child(label));
+                .child(
+                    if let Some(image) = server
+                        .icon_file_id
+                        .as_ref()
+                        .and_then(|fid| self.avatar_images.get(fid))
+                    {
+                        div()
+                            .w(gpui::px(48.0))
+                            .h(gpui::px(48.0))
+                            .overflow_hidden()
+                            .child(
+                                gpui::img(gpui::ImageSource::Render(image.clone()))
+                                    .w(gpui::px(48.0))
+                                    .h(gpui::px(48.0)),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().text_base().child(label).into_any_element()
+                    },
+                );
             circle = circle.child(
                 div()
                     .absolute()
@@ -8246,6 +8344,7 @@ mod tests {
                         encryption_mode: "unencrypted".to_string(),
                         owner_id: "user-owner".to_string(),
                         role: "owner".to_string(),
+                        icon_file_id: None,
                     }];
                     screen.selected_server_id = Some("srv1".to_string());
                     screen.channels = vec![

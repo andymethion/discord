@@ -1253,6 +1253,48 @@ pub fn delete_encrypted_channel_message(
     Ok(())
 }
 
+pub fn presign_server_icon(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    filename: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> Result<discord_core::servers::PresignAttachmentResponse, String> {
+    let request = discord_core::servers::PresignAttachmentRequest {
+        filename: filename.to_string(),
+        content_type: content_type.to_string(),
+        size_bytes,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/icon/presign"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn complete_server_icon(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    file_id: &str,
+) -> Result<discord_core::servers::ServerSummary, String> {
+    let request = discord_core::auth::CompleteAvatarRequest {
+        file_id: file_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/icon/complete"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 pub fn pin_message(
     base_url: &str,
     access_token: &str,
