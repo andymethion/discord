@@ -998,6 +998,140 @@ async fn require_server_admin(
     .await
 }
 
+async fn find_encrypted_channel_message(
+    scylla: &scylla::client::session::Session,
+    channel_id: Uuid,
+    message_id: Uuid,
+) -> Result<Option<EncryptedChannelMessageRecord>, ServerError> {
+    let result = scylla
+        .query_unpaged(
+            "SELECT id, conversation_id, sender_id, ciphertext, created_at_ms, attachment_ids, reply_to_id FROM discord.group_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
+            (channel_id, message_id),
+        )
+        .await
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    let rows_result = result
+        .into_rows_result()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    let rows = rows_result
+        .rows::<(
+            Uuid,
+            Uuid,
+            Uuid,
+            Vec<u8>,
+            i64,
+            Option<Vec<Uuid>>,
+            Option<Uuid>,
+        )>()
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    for row in rows {
+        let (
+            id,
+            conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+            attachment_ids,
+            reply_to_id,
+        ) = row.map_err(|error| ServerError::Store(error.to_string()))?;
+        return Ok(Some(EncryptedChannelMessageRecord {
+            id,
+            channel_id: conversation_id,
+            sender_user_id,
+            ciphertext,
+            created_at_ms,
+            attachment_ids: attachment_ids.unwrap_or_default(),
+            reply_to_id,
+        }));
+    }
+    Ok(None)
+}
+
+async fn require_own_encrypted_channel_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+) -> Result<EncryptedChannelMessageRecord, ServerError> {
+    require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
+    let existing = find_encrypted_channel_message(scylla, channel_id, message_id)
+        .await?
+        .ok_or(ServerError::ChannelNotFound)?;
+    if existing.sender_user_id != actor_user_id {
+        return Err(ServerError::Forbidden);
+    }
+    Ok(existing)
+}
+
+pub async fn edit_encrypted_channel_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+    ciphertext: &[u8],
+) -> Result<EncryptedChannelMessageRecord, ServerError> {
+    if ciphertext.is_empty() || ciphertext.len() > 65_536 {
+        return Err(ServerError::Validation {
+            field: "ciphertext",
+            message: "must be 1-65536 bytes".to_string(),
+        });
+    }
+    let mut existing = require_own_encrypted_channel_message(
+        pool,
+        scylla,
+        server_id,
+        channel_id,
+        actor_user_id,
+        message_id,
+    )
+    .await?;
+    scylla
+        .query_unpaged(
+            "UPDATE discord.group_messages SET ciphertext = ? WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            (
+                ciphertext,
+                channel_id,
+                existing.created_at_ms,
+                message_id,
+            ),
+        )
+        .await
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    existing.ciphertext = ciphertext.to_vec();
+    Ok(existing)
+}
+
+pub async fn delete_encrypted_channel_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_user_id: Uuid,
+    message_id: Uuid,
+) -> Result<EncryptedChannelMessageRecord, ServerError> {
+    let existing = require_own_encrypted_channel_message(
+        pool,
+        scylla,
+        server_id,
+        channel_id,
+        actor_user_id,
+        message_id,
+    )
+    .await?;
+    scylla
+        .query_unpaged(
+            "DELETE FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
+            (channel_id, existing.created_at_ms, message_id),
+        )
+        .await
+        .map_err(|error| ServerError::Store(error.to_string()))?;
+    Ok(existing)
+}
+
 pub async fn create_category(
     pool: &PgPool,
     server_id: Uuid,

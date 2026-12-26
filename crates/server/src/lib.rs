@@ -292,6 +292,11 @@ pub fn app(state: AppState) -> Router {
                 .get(servers_api::list_encrypted_channel_messages_handler),
         )
         .route(
+            "/servers/{id}/channels/{channel_id}/encrypted-messages/{message_id}",
+            axum::routing::patch(servers_api::edit_encrypted_channel_message_handler)
+                .delete(servers_api::delete_encrypted_channel_message_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/attachments/presign",
             axum::routing::post(attachments_api::presign_upload),
         )

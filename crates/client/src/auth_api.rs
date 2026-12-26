@@ -1134,6 +1134,47 @@ pub fn send_encrypted_channel_message_with_attachments(
     )
 }
 
+pub fn edit_encrypted_channel_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+    ciphertext: &[u8],
+) -> Result<discord_core::servers::EncryptedChannelMessageSummary, String> {
+    let request = discord_core::servers::EditEncryptedChannelMessageRequest {
+        ciphertext_b64: STANDARD.encode(ciphertext),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        &format!("/servers/{server_id}/channels/{channel_id}/encrypted-messages/{message_id}"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn delete_encrypted_channel_message(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}/encrypted-messages/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn list_encrypted_channel_messages(
     base_url: &str,
     access_token: &str,

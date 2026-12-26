@@ -215,6 +215,11 @@ pub struct SendEncryptedChannelMessageRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditEncryptedChannelMessageRequest {
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EncryptedChannelMessageSummary {
     pub id: String,
     pub channel_id: String,

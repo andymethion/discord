@@ -166,6 +166,30 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn encrypted_channel_message_updated(message: EncryptedChannelMessageSummary) -> Self {
+        Self {
+            event_type: "encrypted_channel_message.updated".to_string(),
+            channel_id: message.channel_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: Some(message),
+        }
+    }
+
+    pub fn encrypted_channel_message_deleted(message: EncryptedChannelMessageSummary) -> Self {
+        Self {
+            event_type: "encrypted_channel_message.deleted".to_string(),
+            channel_id: message.channel_id.clone(),
+            author_id: Some(message.sender_user_id.clone()),
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: Some(message),
+        }
+    }
+
     pub fn typing_start(channel_id: &str, author_id: &str) -> Self {
         Self {
             event_type: "typing.start".to_string(),

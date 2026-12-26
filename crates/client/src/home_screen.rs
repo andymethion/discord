@@ -922,6 +922,14 @@ impl HomeScreen {
                 }
                 return;
             }
+            "encrypted_channel_message.updated" | "encrypted_channel_message.deleted" => {
+                if self.mode == HomeMode::Servers
+                    && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
+                {
+                    self.load_encrypted_channel_messages();
+                }
+                return;
+            }
             "group_message.created" => {
                 if self.mode == HomeMode::Groups
                     && self.selected_group_id.as_deref() == Some(event.channel_id.as_str())
@@ -2280,6 +2288,91 @@ impl HomeScreen {
         self.load_reactions_for("channel", &channel_id);
         self.mark_context_read("channel", &channel_id, latest_encrypted);
         self.encrypted_plaintext = plaintext;
+    }
+
+    fn save_encrypted_edit(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id), Some(group_mls_id), Some(message_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+            self.channel_mls_id.clone(),
+            self.editing_message_id.clone(),
+        ) else {
+            return;
+        };
+        let body = self
+            .edit_input
+            .read_with(cx, |input, _| input.content().to_string());
+        if body.trim().is_empty() {
+            self.status = "message cannot be empty".to_string();
+            cx.notify();
+            return;
+        }
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+        let Some(signer) = self.current_signer(&provider) else {
+            cx.notify();
+            return;
+        };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &group_mls_id,
+            &signer,
+            body.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match auth_api::edit_encrypted_channel_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &message_id,
+            &ciphertext,
+        ) {
+            Ok(_) => {
+                self.editing_message_id = None;
+                self.encrypted_plaintext.insert(message_id, body);
+                self.status = "Message edited".to_string();
+                self.load_encrypted_channel_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_encrypted_message_action(&mut self, message_id: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::delete_encrypted_channel_message(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &message_id,
+        ) {
+            Ok(()) => {
+                self.status = "Message deleted".to_string();
+                self.load_encrypted_channel_messages();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn send_encrypted_current_message(&mut self, cx: &mut Context<Self>) {
@@ -6425,6 +6518,98 @@ impl Render for HomeScreen {
                                                         content = content.child(screen.attachment_element(file_id));
                                                     }
                                                     content = content.child(chips);
+                                    if message.sender_user_id == screen.current_user_id {
+                                        if screen.editing_message_id.as_deref()
+                                            == Some(message.id.as_str())
+                                        {
+                                            content = content.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(screen.edit_input.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("save-encrypted-edit")
+                                                            .px_3()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0x5865f2ff))
+                                                            .on_click(cx.listener(
+                                                                |screen, _, _, cx| {
+                                                                    screen.save_encrypted_edit(cx)
+                                                                },
+                                                            ))
+                                                            .child("Save"),
+                                                    ),
+                                            );
+                                        } else {
+                                            let edit_id = message.id.clone();
+                                            let edit_body = screen
+                                                .encrypted_plaintext
+                                                .get(&message.id)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let delete_id = message.id.clone();
+                                            content = content.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id(format!(
+                                                                "edit-encrypted-{}",
+                                                                message.id
+                                                            ))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.start_edit(
+                                                                        edit_id.clone(),
+                                                                        edit_body.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child("Edit"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!(
+                                                                "delete-encrypted-{}",
+                                                                message.id
+                                                            ))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(crate::theme::DANGER))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.delete_encrypted_message_action(
+                                                                        delete_id.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child("Delete"),
+                                                    ),
+                                            );
+                                        }
+                                    }
                                                     items.push(
                                                         div()
                                                             .px_4()

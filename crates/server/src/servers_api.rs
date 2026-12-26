@@ -821,6 +821,95 @@ pub async fn store_channel_commit_handler(
     ))
 }
 
+pub async fn edit_encrypted_channel_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, message_id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::EditEncryptedChannelMessageRequest>,
+) -> ApiResult<Json<discord_core::servers::EncryptedChannelMessageSummary>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let ciphertext = decode_b64(&request.ciphertext_b64, "ciphertext_b64")?;
+    let record = crate::servers::edit_encrypted_channel_message(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        message_id,
+        &ciphertext,
+    )
+    .await
+    .map_err(map_server_error)?;
+    let summary = discord_core::servers::EncryptedChannelMessageSummary {
+        id: record.id.to_string(),
+        channel_id: record.channel_id.to_string(),
+        sender_user_id: record.sender_user_id.to_string(),
+        ciphertext_b64: STANDARD.encode(&record.ciphertext),
+        created_at_ms: record.created_at_ms,
+        attachment_ids: record
+            .attachment_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect(),
+        reply_to_id: record.reply_to_id.map(|id| id.to_string()),
+    };
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::encrypted_channel_message_updated(summary.clone()),
+    )
+    .await;
+    Ok(Json(summary))
+}
+
+pub async fn delete_encrypted_channel_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id, message_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let record = crate::servers::delete_encrypted_channel_message(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        message_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    let summary = discord_core::servers::EncryptedChannelMessageSummary {
+        id: record.id.to_string(),
+        channel_id: record.channel_id.to_string(),
+        sender_user_id: record.sender_user_id.to_string(),
+        ciphertext_b64: STANDARD.encode(&record.ciphertext),
+        created_at_ms: record.created_at_ms,
+        attachment_ids: record
+            .attachment_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect(),
+        reply_to_id: record.reply_to_id.map(|id| id.to_string()),
+    };
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::encrypted_channel_message_deleted(summary),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn send_encrypted_channel_message_handler(
     State(state): State<AppState>,
     user: AuthUser,
