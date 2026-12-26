@@ -135,6 +135,7 @@ pub struct HomeScreen {
     poll_option_inputs: Vec<Entity<TextInput>>,
     user_statuses: std::collections::HashMap<String, String>,
     avatar_files: std::collections::HashMap<String, String>,
+    blocked_users: std::collections::HashSet<String>,
     avatar_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
@@ -273,6 +274,7 @@ impl HomeScreen {
                 .collect(),
             user_statuses: std::collections::HashMap::new(),
             avatar_files: std::collections::HashMap::new(),
+            blocked_users: std::collections::HashSet::new(),
             avatar_images: std::collections::HashMap::new(),
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
@@ -286,6 +288,7 @@ impl HomeScreen {
             status: "Loading servers...".to_string(),
         };
         screen.refresh_servers();
+        screen.load_blocked();
         screen.refresh_direct_conversations();
         screen.refresh_pending_count();
         screen.refresh_groups();
@@ -612,6 +615,32 @@ impl HomeScreen {
                             screen.remove_member(user_id.clone(), cx)
                         }))
                         .child("Kick"),
+                );
+            }
+            if !is_me {
+                let blocked_id = member.user_id.clone();
+                let is_blocked = self.blocked_users.contains(&member.user_id);
+                row = row.child(
+                    div()
+                        .id(format!(
+                            "{}-{}",
+                            if is_blocked { "unblock" } else { "block" },
+                            member.user_id
+                        ))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if is_blocked {
+                            rgba(crate::theme::BG_RAISED)
+                        } else {
+                            rgba(crate::theme::DANGER)
+                        })
+                        .text_xs()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.toggle_block_user(blocked_id.clone(), cx)
+                        }))
+                        .child(if is_blocked { "Unblock" } else { "Block" }),
                 );
             }
             list = list.child(row);
@@ -1263,10 +1292,11 @@ impl HomeScreen {
                     self.typing_authors.remove(&author_id);
                 }
                 if let Some(message) = event.message {
-                    if self
-                        .messages
-                        .iter()
-                        .all(|existing| existing.id != message.id)
+                    if !self.blocked_users.contains(&message.author_id)
+                        && self
+                            .messages
+                            .iter()
+                            .all(|existing| existing.id != message.id)
                     {
                         self.messages.insert(0, message);
                     }
@@ -2734,6 +2764,33 @@ impl HomeScreen {
         panel.into_any_element()
     }
 
+    fn load_blocked(&mut self) {
+        if let Ok(users) = auth_api::list_blocked_users(&self.server_url, &self.access_token) {
+            self.blocked_users = users.into_iter().map(|user| user.id).collect();
+        }
+    }
+
+    fn toggle_block_user(&mut self, user_id: String, cx: &mut Context<Self>) {
+        let result = if self.blocked_users.contains(&user_id) {
+            auth_api::unblock_user(&self.server_url, &self.access_token, &user_id)
+        } else {
+            auth_api::block_user(&self.server_url, &self.access_token, &user_id).map(|_| ())
+        };
+        match result {
+            Ok(()) => {
+                self.load_blocked();
+                self.status = "Block list updated".to_string();
+                match self.mode {
+                    HomeMode::Servers => self.load_messages(),
+                    HomeMode::Direct => self.load_direct_messages(),
+                    HomeMode::Groups => self.load_group_messages(),
+                }
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_reactions_for(&mut self, context_kind: &str, context_id: &str) {
         self.reactions_by_message.clear();
         if let Ok(reactions) = auth_api::list_reactions(
@@ -3652,6 +3709,8 @@ impl HomeScreen {
             Ok(messages) => {
                 self.status = format!("{} message(s)", messages.len());
                 self.messages = messages;
+                self.messages
+                    .retain(|message| !self.blocked_users.contains(&message.author_id));
                 self.history_exhausted = false;
                 self.load_polls();
                 self.scroll_to_newest(&self.messages_scroll, self.messages.len());
@@ -3746,6 +3805,8 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.encrypted_messages = summaries;
+        self.encrypted_messages
+            .retain(|message| !self.blocked_users.contains(&message.sender_user_id));
         self.history_exhausted = false;
         self.scroll_to_newest(
             &self.encrypted_messages_scroll,
@@ -4405,6 +4466,8 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.direct_messages = summaries;
+        self.direct_messages
+            .retain(|message| !self.blocked_users.contains(&message.sender_user_id));
         self.history_exhausted = false;
         self.scroll_to_newest(&self.direct_messages_scroll, self.direct_messages.len());
         {
@@ -4987,6 +5050,8 @@ impl HomeScreen {
             .max()
             .unwrap_or(0);
         self.group_messages = summaries;
+        self.group_messages
+            .retain(|message| !self.blocked_users.contains(&message.sender_user_id));
         self.history_exhausted = false;
         self.scroll_to_newest(&self.group_messages_scroll, self.group_messages.len());
         {

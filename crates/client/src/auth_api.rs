@@ -102,6 +102,41 @@ pub fn complete_avatar(
     )
 }
 
+pub fn block_user(
+    base_url: &str,
+    access_token: &str,
+    user_id: &str,
+) -> Result<discord_core::auth::UserSummary, String> {
+    request_json(
+        base_url,
+        "POST",
+        &format!("/users/{user_id}/block"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn unblock_user(base_url: &str, access_token: &str, user_id: &str) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/users/{user_id}/block"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_blocked_users(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<discord_core::auth::UserSummary>, String> {
+    request_json(base_url, "GET", "/users/blocked", None, Some(access_token))
+}
+
 pub fn set_status(
     base_url: &str,
     access_token: &str,
