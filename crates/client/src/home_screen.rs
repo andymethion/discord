@@ -5726,6 +5726,17 @@ fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, Strin
     )))
 }
 
+/// Total unread across one context kind ("direct", "group", ...)
+/// from the "kind:id" -> count map (for rail badges).
+fn unread_total_for_kind(counts: &std::collections::HashMap<String, i64>, kind: &str) -> i64 {
+    let prefix = format!("{kind}:");
+    counts
+        .iter()
+        .filter(|(key, _)| key.starts_with(&prefix))
+        .map(|(_, value)| *value)
+        .sum()
+}
+
 /// Per-server unread totals from channel counters (for rail badges).
 fn server_unread_totals(
     counters: &[discord_core::read_positions::UnreadCountSummary],
@@ -7014,8 +7025,10 @@ impl Render for HomeScreen {
             .id("mode-direct")
             .on_click(cx.listener(|screen, _, _, cx| screen.enter_direct_mode(cx)))
             .child(div().text_lg().child("@"));
-        if self.pending_welcome_count > 0 {
-            direct_circle = direct_circle.child(rail_badge(self.pending_welcome_count));
+        let direct_badge = self.pending_welcome_count
+            + usize::try_from(unread_total_for_kind(&self.unread_counts, "direct")).unwrap_or(0);
+        if direct_badge > 0 {
+            direct_circle = direct_circle.child(rail_badge(direct_badge));
         }
         mode_column = mode_column.child(div().relative().child(direct_circle));
 
@@ -7024,8 +7037,10 @@ impl Render for HomeScreen {
             .id("mode-groups")
             .on_click(cx.listener(|screen, _, _, cx| screen.enter_groups_mode(cx)))
             .child(div().text_lg().child("G"));
-        if self.pending_group_count > 0 {
-            groups_circle = groups_circle.child(rail_badge(self.pending_group_count));
+        let group_badge = self.pending_group_count
+            + usize::try_from(unread_total_for_kind(&self.unread_counts, "group")).unwrap_or(0);
+        if group_badge > 0 {
+            groups_circle = groups_circle.child(rail_badge(group_badge));
         }
         mode_column = mode_column.child(div().relative().child(groups_circle));
 
@@ -9349,8 +9364,8 @@ mod tests {
         newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
         reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
         tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
-        MediaToggleAction, QuickTarget, QuickTargetKind,
+        unique_download_path, unread_total_for_kind, ForwardTarget, ForwardTargetKind, HomeMode,
+        HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind,
     };
 
     #[test]
@@ -9396,6 +9411,23 @@ mod tests {
         assert_eq!(targets[2].label, "#général");
         assert_eq!(targets[2].server_id.as_deref(), Some("srv1"));
         assert!(forward_targets(&[], &[], &[], "srv1").is_empty());
+    }
+
+    #[test]
+    fn unread_total_for_kind_rules() {
+        let mut counts = std::collections::HashMap::new();
+        counts.insert("direct:c1".to_string(), 3);
+        counts.insert("direct:c2".to_string(), 2);
+        counts.insert("group:g1".to_string(), 5);
+        counts.insert("channel:ch1".to_string(), 7);
+        assert_eq!(unread_total_for_kind(&counts, "direct"), 5);
+        assert_eq!(unread_total_for_kind(&counts, "group"), 5);
+        assert_eq!(unread_total_for_kind(&counts, "channel"), 7);
+        assert_eq!(unread_total_for_kind(&counts, "missing"), 0);
+        assert_eq!(
+            unread_total_for_kind(&std::collections::HashMap::new(), "direct"),
+            0
+        );
     }
 
     #[test]
