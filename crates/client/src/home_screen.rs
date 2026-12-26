@@ -7,8 +7,8 @@ use discord_core::groups::{GroupMessageSummary, GroupSummary};
 use discord_core::messages::{MessageSummary, PollSummary};
 use discord_core::servers::{ChannelSummary, MemberSummary, PinnedMessageSummary, ServerSummary};
 use gpui::{
-    div, rgba, uniform_list, AppContext, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    div, rgba, uniform_list, AppContext, Context, Entity, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -6469,6 +6469,28 @@ fn is_shortcuts_help_key(key: &str, control: bool, platform: bool) -> bool {
     !control && !platform && key == "?"
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnterAction {
+    Send,
+    SaveEdit,
+    None,
+}
+
+/// Routes an Enter keypress by focus: editing wins over composing;
+/// Shift+Enter is left to the text input (newline insertion).
+fn enter_action(shift: bool, composer_focused: bool, edit_focused: bool) -> EnterAction {
+    if shift {
+        return EnterAction::None;
+    }
+    if edit_focused {
+        EnterAction::SaveEdit
+    } else if composer_focused {
+        EnterAction::Send
+    } else {
+        EnterAction::None
+    }
+}
+
 fn is_quick_switch_keystroke(key: &str, control: bool, platform: bool) -> bool {
     (control || platform) && key.eq_ignore_ascii_case("k")
 }
@@ -8847,7 +8869,7 @@ impl Render for HomeScreen {
             .flex_row()
             .bg(rgba(crate::theme::BG_APP))
             .text_color(rgba(crate::theme::TEXT))
-            .on_key_down(cx.listener(|screen, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|screen, event: &gpui::KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
                 if is_quick_switch_keystroke(
                     &keystroke.key,
@@ -8919,6 +8941,37 @@ impl Render for HomeScreen {
                         .cloned()
                     {
                         screen.jump_to_quick_target(target, cx);
+                    }
+                } else if keystroke.key.eq_ignore_ascii_case("enter") {
+                    let composer_entity = match screen.mode {
+                        HomeMode::Servers => &screen.composer_input,
+                        HomeMode::Direct => &screen.dm_composer,
+                        HomeMode::Groups => &screen.group_composer,
+                    };
+                    let composer_focused = composer_entity
+                        .read_with(cx, |input, cx| input.focus_handle(cx).is_focused(window));
+                    let edit_focused = screen
+                        .edit_input
+                        .read_with(cx, |input, cx| input.focus_handle(cx).is_focused(window));
+                    match enter_action(keystroke.modifiers.shift, composer_focused, edit_focused)
+                    {
+                        EnterAction::Send => match screen.mode {
+                            HomeMode::Servers => screen.send_current_message(cx),
+                            HomeMode::Direct => screen.send_direct_message(cx),
+                            HomeMode::Groups => screen.send_current_group_message(cx),
+                        },
+                        EnterAction::SaveEdit => match screen.mode {
+                            HomeMode::Servers => {
+                                if screen.selected_server_encrypted() {
+                                    screen.save_encrypted_edit(cx)
+                                } else {
+                                    screen.save_edit(cx)
+                                }
+                            }
+                            HomeMode::Direct => screen.save_direct_edit(cx),
+                            HomeMode::Groups => screen.save_group_edit(cx),
+                        },
+                        EnterAction::None => {}
                     }
                 }
             }))
@@ -9985,15 +10038,16 @@ mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, attachment_too_large,
         auto_load_fires, category_move_label, channel_in_collapsed_category, decode_image,
-        dropped_attachment_path, edited_suffix, first_unread_render_index, format_datetime_ms,
-        format_time_ms, format_typing_summary, forward_targets, group_reactions,
-        guess_content_type, is_continuation, is_double_click_count, is_quick_switch_keystroke,
-        is_shortcuts_help_key, media_toggle_action, newest_scroll_target, oldest_created_ms,
-        quick_move_selection, quick_targets, reply_jump_index, server_unread_totals,
-        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
-        token_refresh_due, track_action_published, typing_due, unique_download_path,
-        unread_total_for_kind, window_title_text, ForwardTarget, ForwardTargetKind, HomeMode,
-        HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        dropped_attachment_path, edited_suffix, enter_action, first_unread_render_index,
+        format_datetime_ms, format_time_ms, format_typing_summary, forward_targets,
+        group_reactions, guess_content_type, is_continuation, is_double_click_count,
+        is_quick_switch_keystroke, is_shortcuts_help_key, media_toggle_action,
+        newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
+        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
+        unique_download_path, unread_total_for_kind, window_title_text, EnterAction, ForwardTarget,
+        ForwardTargetKind, HomeMode, HomeScreen, MediaToggleAction, QuickTarget, QuickTargetKind,
+        MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -10156,6 +10210,16 @@ mod tests {
             .as_deref(),
             Some("/tmp/a.txt")
         );
+    }
+
+    #[test]
+    fn enter_action_rules() {
+        assert_eq!(enter_action(false, true, false), EnterAction::Send);
+        assert_eq!(enter_action(false, false, true), EnterAction::SaveEdit);
+        assert_eq!(enter_action(false, true, true), EnterAction::SaveEdit);
+        assert_eq!(enter_action(false, false, false), EnterAction::None);
+        assert_eq!(enter_action(true, true, false), EnterAction::None);
+        assert_eq!(enter_action(true, false, true), EnterAction::None);
     }
 
     #[test]

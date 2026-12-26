@@ -53,6 +53,11 @@ impl TextInput {
             "right" => {
                 self.cursor = next_boundary(&self.content, self.cursor);
             }
+            "enter" if keystroke.modifiers.shift => {
+                let (content, cursor) = insert_at(&self.content, self.cursor, "\n");
+                self.content = content;
+                self.cursor = cursor;
+            }
             "home" => self.cursor = 0,
             "end" => self.cursor = self.content.len(),
             _ => {
