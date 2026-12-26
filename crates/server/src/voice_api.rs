@@ -74,6 +74,14 @@ pub async fn join_voice_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::voice_joined(
+            &channel_id.to_string(),
+            &user.user_id.to_string(),
+        ),
+    )
+    .await;
     Ok(Json(JoinVoiceResponse {
         livekit_url: state.config.livekit_ws_url.clone(),
         token,
@@ -89,6 +97,14 @@ pub async fn leave_voice_handler(
     crate::voice::leave_voice_channel(&state.pool, server_id, channel_id, user.user_id)
         .await
         .map_err(map_server_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::voice_left(
+            &channel_id.to_string(),
+            &user.user_id.to_string(),
+        ),
+    )
+    .await;
     Ok(Json(serde_json::json!({"left": true})))
 }
 

@@ -280,6 +280,34 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn voice_joined(channel_id: &str, user_id: &str) -> Self {
+        Self {
+            event_type: "voice.joined".to_string(),
+            channel_id: channel_id.to_string(),
+            author_id: Some(user_id.to_string()),
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+            status_text: None,
+            poll: None,
+        }
+    }
+
+    pub fn voice_left(channel_id: &str, user_id: &str) -> Self {
+        Self {
+            event_type: "voice.left".to_string(),
+            channel_id: channel_id.to_string(),
+            author_id: Some(user_id.to_string()),
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+            status_text: None,
+            poll: None,
+        }
+    }
+
     pub fn poll_created(poll: crate::messages::PollSummary) -> Self {
         Self {
             event_type: "poll.created".to_string(),
@@ -326,6 +354,18 @@ impl RealtimeEvent {
 #[cfg(test)]
 mod tests {
     use super::RealtimeEvent;
+
+    #[test]
+    fn voice_presence_event_shapes() {
+        let joined = RealtimeEvent::voice_joined("chan-1", "user-9");
+        assert_eq!(joined.event_type, "voice.joined");
+        assert_eq!(joined.channel_id, "chan-1");
+        assert_eq!(joined.author_id.as_deref(), Some("user-9"));
+        let left = RealtimeEvent::voice_left("chan-1", "user-9");
+        assert_eq!(left.event_type, "voice.left");
+        assert_eq!(left.channel_id, "chan-1");
+        assert_eq!(left.author_id.as_deref(), Some("user-9"));
+    }
 
     #[test]
     fn connection_resynced_event_shape() {

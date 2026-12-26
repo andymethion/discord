@@ -1112,6 +1112,13 @@ impl HomeScreen {
                 }
                 return;
             }
+            "voice.joined" | "voice.left" => {
+                if self.mode == HomeMode::Servers {
+                    self.refresh_voice_participants();
+                    self.refresh_voice_count(&event.channel_id.clone());
+                }
+                return;
+            }
             "typing.start" => {
                 let matches = match self.mode {
                     HomeMode::Servers => {
@@ -3117,6 +3124,21 @@ impl HomeScreen {
                 .iter()
                 .any(|channel| &channel.id == channel_id && channel.kind == "voice")
         })
+    }
+
+    fn refresh_voice_count(&mut self, channel_id: &str) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        if let Ok(participants) = auth_api::list_voice_participants(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            channel_id,
+        ) {
+            self.voice_counts
+                .insert(channel_id.to_string(), participants.len() as i64);
+        }
     }
 
     fn refresh_voice_participants(&mut self) {
