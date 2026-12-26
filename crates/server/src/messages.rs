@@ -370,6 +370,223 @@ pub async fn list_messages_in_server(
     list_messages(pool, scylla, channel_id, actor_id, limit, before_ms).await
 }
 
+pub fn validate_poll_question(question: &str) -> Result<String, MessageError> {
+    let trimmed = question.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 200 {
+        return Err(MessageError::Validation {
+            field: "question",
+            message: "must be 1-200 characters".to_string(),
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_poll_options(options: &[String]) -> Result<Vec<String>, MessageError> {
+    if options.len() < 2 || options.len() > 4 {
+        return Err(MessageError::Validation {
+            field: "options",
+            message: "must contain between 2 and 4 options".to_string(),
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut validated = Vec::new();
+    for option in options {
+        let trimmed = option.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 80 {
+            return Err(MessageError::Validation {
+                field: "options",
+                message: "each option must be 1-80 characters".to_string(),
+            });
+        }
+        if !seen.insert(trimmed.to_lowercase()) {
+            return Err(MessageError::Validation {
+                field: "options",
+                message: "options must be unique".to_string(),
+            });
+        }
+        validated.push(trimmed.to_string());
+    }
+    Ok(validated)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PollOptionRecord {
+    pub id: Uuid,
+    pub label: String,
+    pub votes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PollRecord {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub message_id: Uuid,
+    pub question: String,
+    pub options: Vec<PollOptionRecord>,
+    pub total_votes: i64,
+    pub user_vote_option_id: Option<Uuid>,
+}
+
+async fn load_poll_record(
+    pool: &PgPool,
+    poll_id: Uuid,
+    actor_id: Uuid,
+) -> Result<PollRecord, MessageError> {
+    #[derive(sqlx::FromRow)]
+    struct PollRow {
+        channel_id: Uuid,
+        message_id: Uuid,
+        question: String,
+    }
+    let row: Option<PollRow> =
+        sqlx::query_as("SELECT channel_id, message_id, question FROM polls WHERE id = $1")
+            .bind(poll_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(row) = row else {
+        return Err(MessageError::ChannelNotFound);
+    };
+    let option_rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT o.id, o.label, COUNT(v.user_id) FROM poll_options o LEFT JOIN poll_votes v ON v.option_id = o.id WHERE o.poll_id = $1 GROUP BY o.id, o.label, o.position ORDER BY o.position",
+    )
+    .bind(poll_id)
+    .fetch_all(pool)
+    .await?;
+    let user_vote: Option<Uuid> =
+        sqlx::query_scalar("SELECT option_id FROM poll_votes WHERE poll_id = $1 AND user_id = $2")
+            .bind(poll_id)
+            .bind(actor_id)
+            .fetch_optional(pool)
+            .await?;
+    let mut total_votes = 0i64;
+    let options = option_rows
+        .into_iter()
+        .map(|(id, label, votes)| {
+            total_votes += votes;
+            PollOptionRecord { id, label, votes }
+        })
+        .collect();
+    Ok(PollRecord {
+        id: poll_id,
+        channel_id: row.channel_id,
+        message_id: row.message_id,
+        question: row.question,
+        options,
+        total_votes,
+        user_vote_option_id: user_vote,
+    })
+}
+
+pub async fn create_poll(
+    pool: &PgPool,
+    scylla: &Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    question: &str,
+    options: &[String],
+) -> Result<PollRecord, MessageError> {
+    let question = validate_poll_question(question)?;
+    let options = validate_poll_options(options)?;
+    let message = send_message_in_server(
+        pool,
+        scylla,
+        server_id,
+        channel_id,
+        actor_id,
+        &question,
+        &[],
+        None,
+    )
+    .await?;
+    let poll_id = Uuid::now_v7();
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO polls (id, channel_id, message_id, question, created_by) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(poll_id)
+    .bind(channel_id)
+    .bind(message.id)
+    .bind(&question)
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await?;
+    for (position, label) in options.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO poll_options (id, poll_id, label, position) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(poll_id)
+        .bind(label)
+        .bind(position as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    load_poll_record(pool, poll_id, actor_id).await
+}
+
+pub async fn get_poll(
+    pool: &PgPool,
+    poll_id: Uuid,
+    actor_id: Uuid,
+) -> Result<PollRecord, MessageError> {
+    let record = load_poll_record(pool, poll_id, actor_id).await?;
+    require_channel_member(pool, record.channel_id, actor_id).await?;
+    Ok(record)
+}
+
+pub async fn vote_poll(
+    pool: &PgPool,
+    poll_id: Uuid,
+    actor_id: Uuid,
+    option_id: Uuid,
+) -> Result<PollRecord, MessageError> {
+    let record = get_poll(pool, poll_id, actor_id).await?;
+    if !record.options.iter().any(|option| option.id == option_id) {
+        return Err(MessageError::Validation {
+            field: "option_id",
+            message: "option does not belong to this poll".to_string(),
+        });
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM poll_votes WHERE poll_id = $1 AND user_id = $2")
+        .bind(poll_id)
+        .bind(actor_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO poll_votes (poll_id, option_id, user_id) VALUES ($1, $2, $3)")
+        .bind(poll_id)
+        .bind(option_id)
+        .bind(actor_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    load_poll_record(pool, poll_id, actor_id).await
+}
+
+pub async fn list_polls_for_channel(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<PollRecord>, MessageError> {
+    let owner_server_id = require_channel_member(pool, channel_id, actor_id).await?;
+    if owner_server_id != server_id {
+        return Err(MessageError::ChannelNotFound);
+    }
+    let poll_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM polls WHERE channel_id = $1 ORDER BY created_at, id")
+            .bind(channel_id)
+            .fetch_all(pool)
+            .await?;
+    let mut records = Vec::new();
+    for poll_id in poll_ids {
+        records.push(load_poll_record(pool, poll_id, actor_id).await?);
+    }
+    Ok(records)
+}
+
 pub async fn user_can_read_channel(
     pool: &PgPool,
     channel_id: Uuid,

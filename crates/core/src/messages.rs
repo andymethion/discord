@@ -22,3 +22,32 @@ pub struct MessageSummary {
     #[serde(default)]
     pub reply_to_id: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatePollRequest {
+    pub question: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VotePollRequest {
+    pub option_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PollOptionSummary {
+    pub id: String,
+    pub label: String,
+    pub votes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PollSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub message_id: String,
+    pub question: String,
+    pub options: Vec<PollOptionSummary>,
+    pub total_votes: i64,
+    pub user_vote_option_id: Option<String>,
+}

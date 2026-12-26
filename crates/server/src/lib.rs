@@ -137,6 +137,19 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(messages_api::send_message).get(messages_api::list_messages),
         )
         .route(
+            "/servers/{server_id}/channels/{channel_id}/polls",
+            axum::routing::post(messages_api::create_poll_handler)
+                .get(messages_api::list_polls_handler),
+        )
+        .route(
+            "/servers/{server_id}/channels/{channel_id}/polls/{poll_id}",
+            axum::routing::get(messages_api::get_poll_handler),
+        )
+        .route(
+            "/servers/{server_id}/channels/{channel_id}/polls/{poll_id}/vote",
+            axum::routing::post(messages_api::vote_poll_handler),
+        )
+        .route(
             "/servers/{server_id}/channels/{channel_id}/messages/{message_id}",
             axum::routing::put(messages_api::edit_message).delete(messages_api::delete_message),
         )

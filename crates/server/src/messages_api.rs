@@ -10,7 +10,10 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use discord_core::messages::{CreateMessageRequest, MessageSummary};
+use discord_core::messages::{
+    CreateMessageRequest, CreatePollRequest, MessageSummary, PollOptionSummary, PollSummary,
+    VotePollRequest,
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -145,6 +148,101 @@ pub async fn delete_message(
 pub struct HistoryQuery {
     pub limit: Option<u32>,
     pub before: Option<i64>,
+}
+
+fn poll_summary(record: &crate::messages::PollRecord) -> PollSummary {
+    PollSummary {
+        id: record.id.to_string(),
+        channel_id: record.channel_id.to_string(),
+        message_id: record.message_id.to_string(),
+        question: record.question.clone(),
+        options: record
+            .options
+            .iter()
+            .map(|option| PollOptionSummary {
+                id: option.id.to_string(),
+                label: option.label.clone(),
+                votes: option.votes,
+            })
+            .collect(),
+        total_votes: record.total_votes,
+        user_vote_option_id: record.user_vote_option_id.map(|id| id.to_string()),
+    }
+}
+
+pub async fn create_poll_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<CreatePollRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let scylla = require_scylla(&state)?;
+    let record = crate::messages::create_poll(
+        &state.pool,
+        scylla,
+        server_id,
+        channel_id,
+        user.user_id,
+        &request.question,
+        &request.options,
+    )
+    .await
+    .map_err(map_message_error)?;
+    let summary = poll_summary(&record);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::poll_created(summary.clone()),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(summary)))
+}
+
+pub async fn get_poll_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((_, _, poll_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<Json<PollSummary>> {
+    let record = crate::messages::get_poll(&state.pool, poll_id, user.user_id)
+        .await
+        .map_err(map_message_error)?;
+    Ok(Json(poll_summary(&record)))
+}
+
+pub async fn list_polls_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<PollSummary>>> {
+    let records =
+        crate::messages::list_polls_for_channel(&state.pool, server_id, channel_id, user.user_id)
+            .await
+            .map_err(map_message_error)?;
+    Ok(Json(records.iter().map(poll_summary).collect()))
+}
+
+pub async fn vote_poll_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((_, _, poll_id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(request): Json<VotePollRequest>,
+) -> ApiResult<Json<PollSummary>> {
+    let option_id = Uuid::parse_str(&request.option_id).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "option_id must be a uuid",
+        )
+    })?;
+    let record = crate::messages::vote_poll(&state.pool, poll_id, user.user_id, option_id)
+        .await
+        .map_err(map_message_error)?;
+    let summary = poll_summary(&record);
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::poll_voted(summary.clone()),
+    )
+    .await;
+    Ok(Json(summary))
 }
 
 pub async fn send_message(

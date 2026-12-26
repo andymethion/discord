@@ -350,3 +350,200 @@ async fn pin_unpin_and_list_channel_pins_over_http() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn channel_polls_create_vote_and_change_vote() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&scylla).await.unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(std::sync::Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let register = |email: &'static str, username: &'static str| {
+        let state = state.clone();
+        async move {
+            let (status, body) = call(
+                state,
+                "POST",
+                "/auth/register",
+                None,
+                json!({"email": email, "username": username, "password": "super-secret-password"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            body["access_token"].as_str().unwrap().to_string()
+        }
+    };
+    let owner_token = register("nadine@example.com", "nadine").await;
+    let guest_token = register("olivier@example.com", "olivier").await;
+    let outsider_token = register("paula@example.com", "paula").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name":"Poll club","encryption_mode":"unencrypted"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({"max_uses": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let code = body["code"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&guest_token),
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"general"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let channel_id = body["id"].as_str().unwrap().to_string();
+    let polls_uri = format!("/servers/{server_id}/channels/{channel_id}/polls");
+
+    // Too few options is rejected.
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &polls_uri,
+        Some(&owner_token),
+        json!({"question": "Solo?", "options": ["only"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &polls_uri,
+        Some(&owner_token),
+        json!({"question": "Pizza ou tacos ?", "options": ["Pizza", "Tacos"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["question"], "Pizza ou tacos ?");
+    assert!(body["message_id"].as_str().is_some());
+    let poll_id = body["id"].as_str().unwrap().to_string();
+    let options = body["options"].as_array().unwrap();
+    assert_eq!(options.len(), 2);
+    let first_option = options[0]["id"].as_str().unwrap().to_string();
+    let second_option = options[1]["id"].as_str().unwrap().to_string();
+
+    // The poll also appears as a normal message carrying the question.
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages"),
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = body.as_array().unwrap();
+    assert!(
+        messages.iter().any(|m| m["body"] == "Pizza ou tacos ?"),
+        "poll question message missing from history"
+    );
+
+    // Guest votes for the first option.
+    let vote_uri = format!("{polls_uri}/{poll_id}/vote");
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &vote_uri,
+        Some(&guest_token),
+        json!({"option_id": first_option}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["options"][0]["votes"], 1);
+    assert_eq!(body["user_vote_option_id"], first_option.as_str());
+    assert_eq!(body["total_votes"], 1);
+
+    // Guest changes vote to the second option.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &vote_uri,
+        Some(&guest_token),
+        json!({"option_id": second_option}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["options"][0]["votes"], 0);
+    assert_eq!(body["options"][1]["votes"], 1);
+    assert_eq!(body["total_votes"], 1);
+
+    // Unknown option is rejected.
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &vote_uri,
+        Some(&owner_token),
+        json!({"option_id": "00000000-0000-0000-0000-000000000999"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // An outsider cannot read the poll.
+    let (status, _) = call(
+        state.clone(),
+        "GET",
+        &format!("{polls_uri}/{poll_id}"),
+        Some(&outsider_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Listing the channel polls shows the current tallies.
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &polls_uri,
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let polls = body.as_array().unwrap();
+    assert_eq!(polls.len(), 1);
+    assert_eq!(polls[0]["options"][1]["votes"], 1);
+}

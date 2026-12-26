@@ -21,6 +21,8 @@ pub struct RealtimeEvent {
     pub encrypted_channel_message: Option<EncryptedChannelMessageSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<crate::messages::PollSummary>,
 }
 
 impl RealtimeEvent {
@@ -34,6 +36,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -47,6 +50,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -60,6 +64,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -73,6 +78,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -86,6 +92,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -99,6 +106,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -112,6 +120,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -125,6 +134,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -138,6 +148,7 @@ impl RealtimeEvent {
             group_message: Some(message),
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -151,6 +162,7 @@ impl RealtimeEvent {
             group_message: Some(message),
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -164,6 +176,7 @@ impl RealtimeEvent {
             group_message: Some(message),
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -177,6 +190,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: Some(message),
             status_text: None,
+            poll: None,
         }
     }
 
@@ -190,6 +204,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: Some(message),
             status_text: None,
+            poll: None,
         }
     }
 
@@ -203,6 +218,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: Some(message),
             status_text: None,
+            poll: None,
         }
     }
 
@@ -218,6 +234,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -231,6 +248,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -244,6 +262,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 
@@ -257,6 +276,35 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: Some(status_text.to_string()),
+            poll: None,
+        }
+    }
+
+    pub fn poll_created(poll: crate::messages::PollSummary) -> Self {
+        Self {
+            event_type: "poll.created".to_string(),
+            channel_id: poll.channel_id.clone(),
+            author_id: None,
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+            status_text: None,
+            poll: Some(poll),
+        }
+    }
+
+    pub fn poll_voted(poll: crate::messages::PollSummary) -> Self {
+        Self {
+            event_type: "poll.voted".to_string(),
+            channel_id: poll.channel_id.clone(),
+            author_id: None,
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+            status_text: None,
+            poll: Some(poll),
         }
     }
 
@@ -270,6 +318,7 @@ impl RealtimeEvent {
             group_message: None,
             encrypted_channel_message: None,
             status_text: None,
+            poll: None,
         }
     }
 }
