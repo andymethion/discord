@@ -50,6 +50,7 @@ pub struct HomeScreen {
     voice_camera_on: bool,
     voice_mic_on: bool,
     voice_camera_published: bool,
+    voice_speaking_snapshot: std::collections::HashSet<String>,
     voice_screen_published: bool,
     show_server_tools: bool,
     show_emoji_picker: bool,
@@ -162,6 +163,7 @@ impl HomeScreen {
             voice_camera_on: false,
             voice_mic_on: true,
             voice_camera_published: false,
+            voice_speaking_snapshot: std::collections::HashSet::new(),
             voice_screen_published: false,
             show_server_tools: false,
             show_emoji_picker: false,
@@ -787,6 +789,19 @@ impl HomeScreen {
                 }
                 if screen.maybe_send_typing(cx) {
                     changed = true;
+                }
+                let current_speaking = screen
+                    .voice_client
+                    .as_ref()
+                    .map(|client| client.speaking_identities());
+                if let Some(current) = current_speaking {
+                    if crate::voice_client::speaking_set_changed(
+                        &screen.voice_speaking_snapshot,
+                        &current,
+                    ) {
+                        screen.voice_speaking_snapshot = current;
+                        changed = true;
+                    }
                 }
                 if changed {
                     cx.notify();
@@ -5371,14 +5386,42 @@ impl Render for HomeScreen {
                                 "Screen: Off"
                             }),
                     )
-                    .child(div().text_sm().text_color(rgba(0xa6adc8ff)).child(format!(
-                                "In voice: {}",
-                                self.voice_participants
-                                    .iter()
-                                    .map(|participant| participant.display_name.clone())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )));
+                    .child({
+                        let mut row = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(rgba(0xa6adc8ff))
+                            .child("In voice:");
+                        for (index, participant) in self.voice_participants.iter().enumerate() {
+                            if index > 0 {
+                                row = row.child(",");
+                            }
+                            let speaking =
+                                self.voice_speaking_snapshot.contains(&participant.user_id);
+                            row = row.child(
+                                div()
+                                    .font_weight(if speaking {
+                                        gpui::FontWeight::BOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(if speaking {
+                                        rgba(crate::theme::TEXT)
+                                    } else {
+                                        rgba(0xa6adc8ff)
+                                    })
+                                    .child(participant.display_name.clone()),
+                            );
+                        }
+                        if self.voice_participants.is_empty() {
+                            row = row.child("nobody yet");
+                        }
+                        row
+                    });
             }
             channel_column = channel_column.child(
                 div()

@@ -10,6 +10,17 @@ use tokio_stream::StreamExt;
 /// Latest decoded video frame per participant identity ("local" for ours).
 pub type VideoFrames = Arc<Mutex<HashMap<String, Arc<gpui::RenderImage>>>>;
 
+/// LiveKit identities (user ids) currently speaking, shared between the
+/// session thread and the UI.
+pub type SpeakingIdentities = Arc<Mutex<std::collections::HashSet<String>>>;
+
+pub(crate) fn speaking_set_changed(
+    previous: &std::collections::HashSet<String>,
+    current: &std::collections::HashSet<String>,
+) -> bool {
+    previous != current
+}
+
 pub const CAMERA_WIDTH: u32 = 640;
 pub const CAMERA_HEIGHT: u32 = 360;
 pub const SCREEN_WIDTH: u32 = 1280;
@@ -95,6 +106,7 @@ pub struct VoiceClient {
     mic_muted: Arc<AtomicBool>,
     camera_muted: Arc<AtomicBool>,
     screen_muted: Arc<AtomicBool>,
+    speaking: SpeakingIdentities,
 }
 
 impl VoiceClient {
@@ -119,7 +131,7 @@ impl VoiceClient {
         let mic_muted_for_thread = mic_muted.clone();
         let camera_muted_for_thread = camera_muted.clone();
         let screen_muted_for_thread = screen_muted.clone();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<SpeakingIdentities, String>>();
         let thread_stop = stop.clone();
         let url = url.to_string();
         let token = token.to_string();
@@ -147,7 +159,7 @@ impl VoiceClient {
                     e2ee_key,
                 )
                 .await?;
-                let _ = inner_tx.send(Ok(()));
+                let _ = inner_tx.send(Ok(session.speaking.clone()));
                 session
                     .pump_until_stopped(
                         &thread_stop,
@@ -163,13 +175,14 @@ impl VoiceClient {
             }
         });
         match ready_rx.recv_timeout(Duration::from_secs(20)) {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(speaking)) => Ok(Self {
                 stop,
                 handle: Some(handle),
                 frames,
                 mic_muted,
                 camera_muted,
                 screen_muted,
+                speaking,
             }),
             Ok(Err(error)) => {
                 stop.store(true, Ordering::SeqCst);
@@ -199,6 +212,14 @@ impl VoiceClient {
     /// when no screen track was published at join).
     pub fn set_screen_muted(&self, muted: bool) {
         self.screen_muted.store(muted, Ordering::SeqCst);
+    }
+
+    /// Snapshot of the identities currently flagged as speaking.
+    pub fn speaking_identities(&self) -> std::collections::HashSet<String> {
+        self.speaking
+            .lock()
+            .map(|set| set.clone())
+            .unwrap_or_default()
     }
 
     /// Snapshot of the latest video frame per participant.
@@ -232,6 +253,7 @@ struct RoomSession {
     _platform_audio: Option<PlatformAudio>,
     events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
     frames: VideoFrames,
+    speaking: SpeakingIdentities,
     _silence_task: Option<tokio::task::JoinHandle<()>>,
     _video_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -341,6 +363,14 @@ impl RoomSession {
                             }
                         }
                     });
+                }
+                Ok(Some(RoomEvent::ActiveSpeakersChanged { speakers })) => {
+                    if let Ok(mut speaking) = self.speaking.lock() {
+                        *speaking = speakers
+                            .iter()
+                            .map(|speaker| speaker.identity().to_string())
+                            .collect();
+                    }
                 }
                 Ok(Some(_event)) => {}
                 Ok(None) => return,
@@ -629,6 +659,7 @@ async fn connect_room(
         _platform_audio: platform_audio,
         events,
         frames,
+        speaking: Arc::new(Mutex::new(std::collections::HashSet::new())),
         _silence_task: silence_task,
         _video_tasks: video_tasks,
     })
@@ -639,6 +670,18 @@ mod tests {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn speaking_set_change_rules() {
+        let set = |ids: &[&str]| -> std::collections::HashSet<String> {
+            ids.iter().map(|id| id.to_string()).collect()
+        };
+        assert!(!speaking_set_changed(&set(&[]), &set(&[])));
+        assert!(!speaking_set_changed(&set(&["a", "b"]), &set(&["b", "a"])));
+        assert!(speaking_set_changed(&set(&[]), &set(&["a"])));
+        assert!(speaking_set_changed(&set(&["a"]), &set(&[])));
+        assert!(speaking_set_changed(&set(&["a"]), &set(&["b"])));
+    }
 
     #[test]
     fn mic_mute_application_rules() {
@@ -1223,6 +1266,107 @@ mod tests {
             }
         }
         max_abs
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running LiveKit server (podman compose up -d livekit)"]
+    async fn speaking_set_tracks_remote_tone_publisher() {
+        use livekit::webrtc::audio_source::native::NativeAudioSource;
+
+        let url =
+            std::env::var("TEST_LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let room_name = format!("test-speaking-room-{nanos}");
+
+        // Tone publisher (no encryption), like the E2EE test's feeder.
+        let (pub_room, _pub_events) = Room::connect(
+            &url,
+            &mint_dev_token("tone-publisher", &room_name),
+            RoomOptions::default(),
+        )
+        .await
+        .unwrap();
+        let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 100);
+        let track = LocalAudioTrack::create_audio_track(
+            "microphone",
+            RtcAudioSource::Native(source.clone()),
+        );
+        pub_room
+            .local_participant()
+            .publish_track(
+                LocalTrack::Audio(track),
+                TrackPublishOptions {
+                    source: TrackSource::Microphone,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let feeder = tokio::spawn(async move {
+            let mut phase = 0f32;
+            loop {
+                let mut samples = vec![0i16; 480];
+                for sample in samples.iter_mut() {
+                    *sample = (phase.sin() * 8000.0) as i16;
+                    phase += 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;
+                }
+                let frame = livekit::webrtc::audio_frame::AudioFrame {
+                    data: samples.into(),
+                    sample_rate: 48_000,
+                    num_channels: 1,
+                    samples_per_channel: 480,
+                };
+                if source.capture_frame(&frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Subscriber through our own session (its pump maintains the
+        // speaking set from ActiveSpeakersChanged events).
+        let mut subscriber = connect_room(
+            &url,
+            &mint_dev_token("active-listener", &room_name),
+            false,
+            false,
+            false,
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+        )
+        .await
+        .unwrap();
+        let speaking_handle = subscriber.speaking.clone();
+        let pump_stop = Arc::new(AtomicBool::new(false));
+        let pump_flag = pump_stop.clone();
+        let pump_task = tokio::spawn(async move {
+            let not_muted = AtomicBool::new(false);
+            let camera_not_muted = AtomicBool::new(false);
+            let screen_not_muted = AtomicBool::new(false);
+            subscriber
+                .pump_until_stopped(&pump_flag, &not_muted, &camera_not_muted, &screen_not_muted)
+                .await;
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut detected = false;
+        while tokio::time::Instant::now() < deadline && !detected {
+            if let Ok(set) = speaking_handle.lock() {
+                detected = set.contains("tone-publisher");
+            }
+            if !detected {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        pump_stop.store(true, Ordering::SeqCst);
+        let _ = pump_task.await;
+        feeder.abort();
+        assert!(
+            detected,
+            "subscriber never flagged the tone publisher as speaking"
+        );
     }
 
     #[tokio::test]
