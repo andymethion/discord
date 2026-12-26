@@ -1711,8 +1711,49 @@ impl HomeScreen {
         }
     }
 
-    fn attachment_element(&self, file_id: &str) -> gpui::AnyElement {
-        match self
+    /// Downloads the attachment (decrypting it inside MLS contexts) into
+    /// the user's Downloads folder under its original name.
+    fn download_attachment(
+        &mut self,
+        file_id: String,
+        group_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = (|| -> Result<std::path::PathBuf, String> {
+            let response = auth_api::download_url(&self.server_url, &self.access_token, &file_id)?;
+            let name = attachment_download_name(&response.download_url, &file_id);
+            let bytes = auth_api::download_bytes(&response.download_url)?;
+            let plain = match &group_id {
+                Some(group_id) => {
+                    let provider = crate::mls_keys::MlsProvider::open(
+                        &crate::mls_keys::default_provider_path(),
+                    )
+                    .map_err(|error| format!("MLS storage unavailable: {error}"))?;
+                    crate::mls_session::decrypt_file(&provider, group_id, &bytes)?
+                }
+                None => bytes,
+            };
+            let dir = downloads_dir();
+            std::fs::create_dir_all(&dir)
+                .map_err(|error| format!("create downloads folder: {error}"))?;
+            let path = unique_download_path(&dir, &name);
+            std::fs::write(&path, &plain).map_err(|error| format!("save {name}: {error}"))?;
+            Ok(path)
+        })();
+        match outcome {
+            Ok(path) => self.status = format!("Saved attachment to {}", path.display()),
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn attachment_element(
+        &self,
+        file_id: &str,
+        group_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let inner = match self
             .attachment_thumbnails
             .get(file_id)
             .or_else(|| self.attachment_images.get(file_id))
@@ -1723,9 +1764,18 @@ impl HomeScreen {
             None => div()
                 .text_sm()
                 .text_color(rgba(crate::theme::TEXT_MUTED))
-                .child("[image attachment]")
+                .child("[attachment \u{2014} click to download]")
                 .into_any_element(),
-        }
+        };
+        let click_file_id = file_id.to_string();
+        div()
+            .id(format!("attachment-{file_id}"))
+            .cursor_pointer()
+            .on_click(cx.listener(move |screen, _, _, cx| {
+                screen.download_attachment(click_file_id.clone(), group_id.clone(), cx)
+            }))
+            .child(inner)
+            .into_any_element()
     }
 
     fn load_attachment_images(&mut self) {
@@ -4688,6 +4738,60 @@ fn format_typing_summary(names: &[String]) -> Option<String> {
     }
 }
 
+/// Original file name for a download, from the last segment of the
+/// presigned object URL; falls back to the file id.
+fn attachment_download_name(download_url: &str, file_id: &str) -> String {
+    let path = download_url.split('?').next().unwrap_or(download_url);
+    // Object keys use '/' separators; also tolerate backslashes.
+    let last = path.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    let sanitized: String = last
+        .chars()
+        .map(|ch| {
+            if ch == '/' || ch == '\\' || ch.is_control() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        file_id.to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// First non-existing path for `name` inside `dir` ("name (1).ext", ...).
+fn unique_download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = std::path::Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string());
+    let extension = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 1.. {
+        let candidate = dir.join(format!("{stem} ({n}){extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn downloads_dir() -> std::path::PathBuf {
+    match std::env::var_os("HOME") {
+        Some(home) => std::path::PathBuf::from(home).join("Downloads"),
+        None => std::env::temp_dir(),
+    }
+}
+
 fn typing_due(last_sent_ms: Option<i64>, now_ms: i64) -> bool {
     last_sent_ms.is_none_or(|last| now_ms - last >= 3_000)
 }
@@ -6036,7 +6140,11 @@ impl Render for HomeScreen {
                                     }
                                     content = content.child(quote).child(div().child(body));
                                     for file_id in &message.attachment_ids {
-                                        content = content.child(screen.attachment_element(file_id));
+                                        content = content.child(screen.attachment_element(
+                                            file_id,
+                                            screen.group_mls_id.clone(),
+                                            cx,
+                                        ));
                                     }
                                     content = content.child(chips);
                                     if message.sender_user_id == screen.current_user_id {
@@ -6296,7 +6404,7 @@ impl Render for HomeScreen {
                                     }
                                     content = content.child(quote).child(div().child(body));
                                     for file_id in &message.attachment_ids {
-                                        content = content.child(screen.attachment_element(file_id));
+                                        content = content.child(screen.attachment_element(file_id, screen.direct_group_id.clone(), cx));
                                     }
                                     content = content.child(chips);
                                     if message.sender_user_id == screen.current_user_id {
@@ -6619,7 +6727,7 @@ impl Render for HomeScreen {
                                                     }
                                                     content = content.child(quote).child(div().child(body));
                                                     for file_id in &message.attachment_ids {
-                                                        content = content.child(screen.attachment_element(file_id));
+                                                        content = content.child(screen.attachment_element(file_id, screen.channel_mls_id.clone(), cx));
                                                     }
                                                     content = content.child(chips);
                                     if message.sender_user_id == screen.current_user_id {
@@ -6817,31 +6925,9 @@ impl Render for HomeScreen {
                                                 );
 
                                                 for file_id in &message.attachment_ids {
-                                                    match screen
-                                                        .attachment_thumbnails
-                                                        .get(file_id)
-                                                        .or_else(|| {
-                                                            screen.attachment_images.get(file_id)
-                                                        }) {
-                                                        Some(image) => {
-                                                            item = item.child(
-                                                                gpui::img(
-                                                                    gpui::ImageSource::Render(
-                                                                        image.clone(),
-                                                                    ),
-                                                                )
-                                                                .max_h(gpui::px(240.0)),
-                                                            );
-                                                        }
-                                                        None => {
-                                                            item = item.child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .text_color(rgba(0xa6adc8ff))
-                                                                    .child("[image attachment]"),
-                                                            );
-                                                        }
-                                                    }
+                                                    item = item.child(
+                                                        screen.attachment_element(file_id, None, cx),
+                                                    );
                                                 }
 
                                                 item = item.child(screen.reaction_row(
@@ -7089,12 +7175,47 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_typing_ids, append_older_page, auto_load_fires, decode_image, format_time_ms,
-        format_typing_summary, group_reactions, guess_content_type, is_continuation,
-        media_toggle_action, newest_scroll_target, oldest_created_ms, server_unread_totals,
-        sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due, HomeMode, HomeScreen,
-        MediaToggleAction,
+        active_typing_ids, append_older_page, attachment_download_name, auto_load_fires,
+        decode_image, format_time_ms, format_typing_summary, group_reactions, guess_content_type,
+        is_continuation, media_toggle_action, newest_scroll_target, oldest_created_ms,
+        server_unread_totals, sort_members_by_role, token_expiry_ms, token_refresh_due, typing_due,
+        unique_download_path, HomeMode, HomeScreen, MediaToggleAction,
     };
+
+    #[test]
+    fn attachment_download_naming_rules() {
+        assert_eq!(
+            attachment_download_name(
+                "http://127.0.0.1:3900/attachments/uploads/f1/photo.png?X-Amz-Signature=abc",
+                "f1"
+            ),
+            "photo.png"
+        );
+        assert_eq!(
+            attachment_download_name("http://h/a/b/my report (2).pdf", "f9"),
+            "my report (2).pdf"
+        );
+        assert_eq!(attachment_download_name("http://h/a/b/", "f9"), "f9");
+        assert_eq!(attachment_download_name("http://h/a/..", "f9"), "f9");
+        assert_eq!(
+            attachment_download_name("http://h/a/..\\evil\\file.txt", "f9"),
+            "file.txt"
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("discord-download-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unique_download_path(&dir, "a.txt"), dir.join("a.txt"));
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        assert_eq!(unique_download_path(&dir, "a.txt"), dir.join("a (1).txt"));
+        std::fs::write(dir.join("a (1).txt"), b"x").unwrap();
+        assert_eq!(unique_download_path(&dir, "a.txt"), dir.join("a (2).txt"));
+        assert_eq!(unique_download_path(&dir, "noext"), dir.join("noext"));
+        std::fs::write(dir.join("noext"), b"x").unwrap();
+        assert_eq!(unique_download_path(&dir, "noext"), dir.join("noext (1)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn auto_load_older_rules() {
