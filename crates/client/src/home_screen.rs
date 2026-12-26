@@ -2610,6 +2610,39 @@ impl HomeScreen {
         )
     }
 
+    fn message_body_element(&self, text: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div().flex().flex_row().flex_wrap().items_center();
+        for (kind, span_text) in parse_inline_markup(text) {
+            let element: gpui::AnyElement = match kind {
+                InlineKind::Plain => div().child(span_text).into_any_element(),
+                InlineKind::Bold => div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(span_text)
+                    .into_any_element(),
+                InlineKind::Italic => div().italic().child(span_text).into_any_element(),
+                InlineKind::Code => div()
+                    .bg(rgba(crate::theme::BG_RAISED))
+                    .px_1()
+                    .rounded_sm()
+                    .font_family("monospace")
+                    .child(span_text)
+                    .into_any_element(),
+                InlineKind::Link => {
+                    let url = span_text.clone();
+                    div()
+                        .id(format!("link-{url}"))
+                        .text_color(rgba(crate::theme::ACCENT))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                        .child(span_text)
+                        .into_any_element()
+                }
+            };
+            row = row.child(element);
+        }
+        row
+    }
+
     fn copy_message_text(&mut self, body: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(body));
         self.status = "Copied to clipboard".to_string();
@@ -6692,6 +6725,91 @@ fn voice_count_suffix(count: i64) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineKind {
+    Plain,
+    Bold,
+    Italic,
+    Code,
+    Link,
+}
+
+fn push_plain_span(spans: &mut Vec<(InlineKind, String)>, plain: &mut String) {
+    if !plain.is_empty() {
+        spans.push((InlineKind::Plain, std::mem::take(plain)));
+    }
+}
+
+/// Minimal inline markup: **bold**, *italic*, `code`, bare URLs as
+/// links. No nesting; unmatched markers stay literal.
+fn parse_inline_markup(text: &str) -> Vec<(InlineKind, String)> {
+    let mut spans: Vec<(InlineKind, String)> = Vec::new();
+    let mut plain = String::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let at_boundary = i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\n';
+        if at_boundary && (rest.starts_with("http://") || rest.starts_with("https://")) {
+            let end = rest
+                .find(|ch: char| ch.is_whitespace())
+                .unwrap_or(rest.len());
+            let mut link = &rest[..end];
+            while let Some(last) = link.chars().last() {
+                if matches!(last, '.' | ',' | '!' | '?' | ';' | ':') {
+                    link = &link[..link.len() - last.len_utf8()];
+                } else {
+                    break;
+                }
+            }
+            let trailing = &rest[link.len()..end];
+            push_plain_span(&mut spans, &mut plain);
+            spans.push((InlineKind::Link, link.to_string()));
+            plain.push_str(trailing);
+            i += end;
+            continue;
+        }
+        if rest.starts_with("**") {
+            if let Some(close) = rest[2..].find("**") {
+                let inner = &rest[2..2 + close];
+                if !inner.is_empty() {
+                    push_plain_span(&mut spans, &mut plain);
+                    spans.push((InlineKind::Bold, inner.to_string()));
+                    i += 2 + close + 2;
+                    continue;
+                }
+            }
+        }
+        if rest.starts_with('*') && !rest.starts_with("**") {
+            if let Some(close) = rest[1..].find('*') {
+                let inner = &rest[1..1 + close];
+                if !inner.is_empty() {
+                    push_plain_span(&mut spans, &mut plain);
+                    spans.push((InlineKind::Italic, inner.to_string()));
+                    i += 1 + close + 1;
+                    continue;
+                }
+            }
+        }
+        if let Some(stripped) = rest.strip_prefix('`') {
+            if let Some(close) = stripped.find('`') {
+                let inner = &stripped[..close];
+                if !inner.is_empty() {
+                    push_plain_span(&mut spans, &mut plain);
+                    spans.push((InlineKind::Code, inner.to_string()));
+                    i += 1 + close + 1;
+                    continue;
+                }
+            }
+        }
+        let ch_len = rest.chars().next().map(|ch| ch.len_utf8()).unwrap_or(1);
+        plain.push_str(&rest[..ch_len]);
+        i += ch_len;
+    }
+    push_plain_span(&mut spans, &mut plain);
+    spans
+}
+
 fn edited_suffix(edited_at_ms: Option<i64>) -> &'static str {
     if edited_at_ms.is_some() {
         " (edited)"
@@ -8289,6 +8407,7 @@ impl Render for HomeScreen {
                                             ));
                                         }
                                         let dbl_body = body.clone();
+                                        let render_body = dbl_body.clone();
                                         let dbl_id = message.id.clone();
                                         let body_element: gpui::AnyElement =
                                             if message.sender_user_id == screen.current_user_id {
@@ -8312,10 +8431,15 @@ impl Render for HomeScreen {
                                                             }
                                                         },
                                                     ))
-                                                    .child(body)
+                                                    .child(
+                                                        screen
+                                                            .message_body_element(&render_body, cx),
+                                                    )
                                                     .into_any_element()
                                             } else {
-                                                div().child(body).into_any_element()
+                                                screen
+                                                    .message_body_element(&body, cx)
+                                                    .into_any_element()
                                             };
                                         content = content.child(quote).child(body_element);
                                         for file_id in &message.attachment_ids {
@@ -8694,6 +8818,7 @@ impl Render for HomeScreen {
 ));
                                     }
                                     let dbl_body = body.clone();
+                                    let render_body = dbl_body.clone();
                                     let dbl_id = message.id.clone();
                                     let body_element: gpui::AnyElement = if message.sender_user_id == screen.current_user_id {
                                         div()
@@ -8706,10 +8831,10 @@ impl Render for HomeScreen {
                                                     }
                                                 }
                                             }))
-                                            .child(body)
+                                            .child(screen.message_body_element(&render_body, cx))
                                             .into_any_element()
                                     } else {
-                                        div().child(body).into_any_element()
+                                        screen.message_body_element(&body, cx).into_any_element()
                                     };
                                     content = content.child(quote).child(body_element);
                                     for file_id in &message.attachment_ids {
@@ -9344,6 +9469,7 @@ impl Render for HomeScreen {
 ));
                                                     }
                                                     let dbl_body = body.clone();
+                                                    let render_body = dbl_body.clone();
                                                     let dbl_id = message.id.clone();
                                                     let body_element: gpui::AnyElement = if message.sender_user_id == screen.current_user_id {
                                                         div()
@@ -9356,10 +9482,10 @@ impl Render for HomeScreen {
                                                                     }
                                                                 }
                                                             }))
-                                                            .child(body)
+                                                            .child(screen.message_body_element(&render_body, cx))
                                                             .into_any_element()
                                                     } else {
-                                                        div().child(body).into_any_element()
+                                                        screen.message_body_element(&body, cx).into_any_element()
                                                     };
                                                     content = content.child(quote).child(body_element);
                                                     for file_id in &message.attachment_ids {
@@ -9699,10 +9825,10 @@ impl Render for HomeScreen {
                                                                 }
                                                             }
                                                         }))
-                                                        .child(message.body.clone())
+                                                        .child(screen.message_body_element(&message.body, cx))
                                                         .into_any_element()
                                                 } else {
-                                                    div().child(message.body.clone()).into_any_element()
+                                                    div().child(screen.message_body_element(&message.body, cx)).into_any_element()
                                                 };
                                                 item = item.child(body_element);
                                                 let avatar = if grouped {
@@ -10169,12 +10295,13 @@ mod tests {
         format_datetime_ms, format_time_ms, format_typing_summary, forward_targets,
         group_reactions, guess_content_type, is_continuation, is_double_click_count,
         is_quick_switch_keystroke, is_shortcuts_help_key, media_toggle_action,
-        newest_scroll_target, oldest_created_ms, quick_move_selection, quick_targets,
-        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, unread_total_for_kind, voice_count_suffix, window_title_text,
-        EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, MediaToggleAction,
-        QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        newest_scroll_target, oldest_created_ms, parse_inline_markup, quick_move_selection,
+        quick_targets, reply_jump_index, server_unread_totals, sort_members_by_role,
+        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
+        track_action_published, typing_due, unique_download_path, unread_total_for_kind,
+        voice_count_suffix, window_title_text, EnterAction, ForwardTarget, ForwardTargetKind,
+        HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind,
+        MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -10319,6 +10446,50 @@ mod tests {
         assert_eq!(
             window_title_text(HomeMode::Direct, None, None, Some("Marie"), 2),
             "(2) Marie"
+        );
+    }
+
+    #[test]
+    fn inline_markup_parsing_rules() {
+        assert_eq!(
+            parse_inline_markup("plain text"),
+            vec![(InlineKind::Plain, "plain text".to_string())]
+        );
+        assert_eq!(
+            parse_inline_markup("a **bold** b"),
+            vec![
+                (InlineKind::Plain, "a ".to_string()),
+                (InlineKind::Bold, "bold".to_string()),
+                (InlineKind::Plain, " b".to_string()),
+            ]
+        );
+        assert_eq!(
+            parse_inline_markup("a *italic* b"),
+            vec![
+                (InlineKind::Plain, "a ".to_string()),
+                (InlineKind::Italic, "italic".to_string()),
+                (InlineKind::Plain, " b".to_string()),
+            ]
+        );
+        assert_eq!(
+            parse_inline_markup("run `cargo test` now"),
+            vec![
+                (InlineKind::Plain, "run ".to_string()),
+                (InlineKind::Code, "cargo test".to_string()),
+                (InlineKind::Plain, " now".to_string()),
+            ]
+        );
+        assert_eq!(
+            parse_inline_markup("**unclosed"),
+            vec![(InlineKind::Plain, "**unclosed".to_string())]
+        );
+        assert_eq!(
+            parse_inline_markup("see https://example.com/x."),
+            vec![
+                (InlineKind::Plain, "see ".to_string()),
+                (InlineKind::Link, "https://example.com/x".to_string()),
+                (InlineKind::Plain, ".".to_string()),
+            ]
         );
     }
 
@@ -10925,7 +11096,8 @@ mod tests {
                             id: "msg1".to_string(),
                             channel_id: "chan1".to_string(),
                             author_id: "user-owner".to_string(),
-                            body: "Bienvenue sur le serveur !".to_string(),
+                            body: "Bienvenue **sur le serveur** ! Voir https://example.com/aide"
+                                .to_string(),
                             created_at_ms: 3_723_000,
                             edited_at_ms: None,
                             attachment_ids: Vec::new(),
