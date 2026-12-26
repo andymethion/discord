@@ -268,3 +268,159 @@ async fn websocket_receives_published_message_and_typing_events() {
         "guest should receive presence.offline for the owner"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL, Valkey, and a reachable ScyllaDB development instance"]
+async fn late_joiner_receives_online_snapshot_on_connect() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&scylla).await.unwrap();
+
+    let valkey_url =
+        std::env::var("TEST_VALKEY_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379/0".to_string());
+    let valkey_client = redis::Client::open(valkey_url).unwrap();
+    let valkey_connection = valkey_client
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let (events_tx, _) = tokio::sync::broadcast::channel(64);
+    let _forwarder = start_valkey_forwarder(valkey_client.clone(), events_tx.clone())
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(Arc::new(scylla)),
+        events_tx,
+        valkey: Some(valkey_connection),
+        s3: None,
+    };
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email":"lena@example.com","username":"lena","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let owner_token = body["access_token"].as_str().unwrap().to_string();
+    let owner_id = body["user"]["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/auth/register",
+        None,
+        json!({"email":"milo@example.com","username":"milo","password":"super-secret-password"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let guest_token = body["access_token"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name":"Snapshot club","encryption_mode":"unencrypted"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({"max_uses": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let invite_code = body["code"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&guest_token),
+        json!({"code": invite_code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"general"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let channel_id = body["id"].as_str().unwrap().to_string();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = state.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, discord_server::app(server_state)).await;
+    });
+
+    // Owner connects first (becomes online).
+    let mut owner_request = format!("ws://{addr}/ws?channels={channel_id}")
+        .into_client_request()
+        .unwrap();
+    owner_request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {owner_token}").parse().unwrap(),
+    );
+    let (_owner_ws, _) = tokio_tungstenite::connect_async(owner_request)
+        .await
+        .unwrap();
+    // Give mark_presence_online a moment to land in Valkey.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    // Guest connects afterwards and must learn the owner is online from
+    // the snapshot alone (no further presence event is published).
+    let mut guest_request = format!("ws://{addr}/ws?channels={channel_id}")
+        .into_client_request()
+        .unwrap();
+    guest_request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {guest_token}").parse().unwrap(),
+    );
+    let (mut guest_ws, _) = tokio_tungstenite::connect_async(guest_request)
+        .await
+        .unwrap();
+
+    let mut saw_online = false;
+    for _ in 0..10 {
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), guest_ws.next())
+            .await
+            .expect("online snapshot timed out")
+            .expect("guest websocket ended")
+            .unwrap();
+        if let WsMessage::Text(text) = received {
+            let event: RealtimeEvent = serde_json::from_str(&text).unwrap();
+            if event.event_type == "presence.online"
+                && event.author_id.as_deref() == Some(&owner_id)
+            {
+                saw_online = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_online, "late joiner should receive the owner snapshot");
+}

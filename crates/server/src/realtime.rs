@@ -194,6 +194,59 @@ async fn mark_presence_offline(
     }
 }
 
+/// (server_id, user_id) pairs for members currently marked online.
+fn online_member_pairs(
+    members: &[(Uuid, Uuid)],
+    online_users: &HashSet<Uuid>,
+) -> Vec<(Uuid, Uuid)> {
+    members
+        .iter()
+        .filter(|(_, user_id)| online_users.contains(user_id))
+        .copied()
+        .collect()
+}
+
+/// Members of the given servers who currently hold a Valkey presence key.
+async fn snapshot_online_members(
+    state: &AppState,
+    presence_servers: &HashSet<String>,
+) -> Vec<(String, String)> {
+    let Some(connection) = &state.valkey else {
+        return Vec::new();
+    };
+    let server_ids: Vec<Uuid> = presence_servers
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    if server_ids.is_empty() {
+        return Vec::new();
+    }
+    let members: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT server_id, user_id FROM server_members WHERE server_id = ANY($1)")
+            .bind(&server_ids)
+            .fetch_all(&state.pool)
+            .await
+            .unwrap_or_default();
+    let mut connection = connection.clone();
+    let mut online_users: HashSet<Uuid> = HashSet::new();
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    for (_, user_id) in &members {
+        if seen.insert(*user_id) {
+            let keys: Vec<String> = connection
+                .keys(format!("presence:{user_id}:*"))
+                .await
+                .unwrap_or_default();
+            if !keys.is_empty() {
+                online_users.insert(*user_id);
+            }
+        }
+    }
+    online_member_pairs(&members, &online_users)
+        .into_iter()
+        .map(|(server_id, user_id)| (server_id.to_string(), user_id.to_string()))
+        .collect()
+}
+
 async fn handle_socket(
     socket: WebSocket,
     mut receiver: broadcast::Receiver<RealtimeEvent>,
@@ -205,60 +258,77 @@ async fn handle_socket(
     let (mut sender, mut incoming) = socket.split();
     let key = presence_key(user.user_id, user.session_id);
     mark_presence_online(&state, &user, &presence_servers, &key).await;
-    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(15));
 
-    loop {
-        tokio::select! {
-            _ = heartbeat.tick() => {
-                if let Some(connection) = &state.valkey {
-                    let mut connection = connection.clone();
-                    let _ = connection.set_ex::<_, _, i64>(&key, "online", 45).await;
-                }
-            }
-            event = receiver.recv() => {
-                match event {
-                    Ok(event) => {
-                        let is_presence = event.event_type.starts_with("presence.");
-                        if subscribed.contains(&event.channel_id)
-                            || (is_presence && presence_servers.contains(&event.channel_id))
-                        {
-                            if let Ok(text) = serde_json::to_string(&event) {
-                                if sender.send(Message::Text(text.into())).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::warn!(skipped, "websocket client lagged behind realtime events");
-                        break;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-            incoming_message = incoming.next() => {
-                match incoming_message {
-                    Some(Ok(Message::Text(text))) => {
-                        if let Ok(event) = serde_json::from_str::<RealtimeEvent>(&text) {
-                            if event.event_type == "typing.start" && subscribed.contains(&event.channel_id) {
-                                publish_event(&state, event).await;
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) => break,
-                }
+    // Snapshot: tell the newcomer who is already online in their servers.
+    let mut snapshot_failed = false;
+    for (server_id, member_id) in snapshot_online_members(&state, &presence_servers).await {
+        if member_id == user.user_id.to_string() {
+            continue;
+        }
+        let event = RealtimeEvent::presence_online(&server_id, &member_id);
+        if let Ok(text) = serde_json::to_string(&event) {
+            if sender.send(Message::Text(text.into())).await.is_err() {
+                snapshot_failed = true;
+                break;
             }
         }
     }
 
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(15));
+
+    if !snapshot_failed {
+        loop {
+            tokio::select! {
+                _ = heartbeat.tick() => {
+                    if let Some(connection) = &state.valkey {
+                        let mut connection = connection.clone();
+                        let _ = connection.set_ex::<_, _, i64>(&key, "online", 45).await;
+                    }
+                }
+                event = receiver.recv() => {
+                    match event {
+                        Ok(event) => {
+                            let is_presence = event.event_type.starts_with("presence.");
+                            if subscribed.contains(&event.channel_id)
+                                || (is_presence && presence_servers.contains(&event.channel_id))
+                            {
+                                if let Ok(text) = serde_json::to_string(&event) {
+                                    if sender.send(Message::Text(text.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(skipped, "websocket client lagged behind realtime events");
+                            break;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                incoming_message = incoming.next() => {
+                    match incoming_message {
+                        Some(Ok(Message::Text(text))) => {
+                            if let Ok(event) = serde_json::from_str::<RealtimeEvent>(&text) {
+                                if event.event_type == "typing.start" && subscribed.contains(&event.channel_id) {
+                                    publish_event(&state, event).await;
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None => break,
+                        Some(Ok(_)) => {}
+                        Some(Err(_)) => break,
+                    }
+                }
+            }
+        }
+    }
     mark_presence_offline(&state, &user, &presence_servers, &key).await;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{presence_key, RealtimeEvent};
+    use super::{online_member_pairs, presence_key, RealtimeEvent};
     use discord_core::messages::MessageSummary;
     use uuid::Uuid;
 
@@ -271,6 +341,22 @@ mod tests {
             presence_key(user_id, session_id),
             "presence:00000000-0000-0000-0000-000000000000:00000000-0000-0000-0000-000000000000"
         );
+    }
+
+    #[test]
+    fn online_snapshot_pairs_filter_to_online_members() {
+        let s1 = Uuid::from_u128(1);
+        let s2 = Uuid::from_u128(2);
+        let alice = Uuid::from_u128(10);
+        let bob = Uuid::from_u128(11);
+        let carol = Uuid::from_u128(12);
+        let members = vec![(s1, alice), (s1, bob), (s2, bob), (s2, carol)];
+        let online: std::collections::HashSet<Uuid> = [alice, carol].into_iter().collect();
+        assert_eq!(
+            online_member_pairs(&members, &online),
+            vec![(s1, alice), (s2, carol)]
+        );
+        assert!(online_member_pairs(&members, &std::collections::HashSet::new()).is_empty());
     }
 
     #[test]
