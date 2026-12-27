@@ -146,6 +146,7 @@ pub struct HomeScreen {
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
     forwarding_message: Option<ForwardingMessage>,
+    forward_channels: Vec<(String, String, bool, Vec<ChannelSummary>)>,
     hovered_message: Option<String>,
     revealed_spoilers: std::collections::HashSet<String>,
     notifications_enabled: bool,
@@ -292,6 +293,7 @@ impl HomeScreen {
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
             forwarding_message: None,
+            forward_channels: Vec::new(),
             hovered_message: None,
             revealed_spoilers: std::collections::HashSet::new(),
             notifications_enabled: crate::client_notifications::load_notifications_enabled(),
@@ -2118,18 +2120,37 @@ impl HomeScreen {
         panel
     }
 
+    fn begin_forwarding(&mut self, message: ForwardingMessage, cx: &mut Context<Self>) {
+        self.forwarding_message = Some(message);
+        self.forward_channels.clear();
+        for server in self.servers.clone() {
+            if let Ok(channels) =
+                auth_api::list_channels(&self.server_url, &self.access_token, &server.id)
+            {
+                self.forward_channels.push((
+                    server.id.clone(),
+                    server.name.clone(),
+                    server.encryption_mode == "encrypted",
+                    channels,
+                ));
+            }
+        }
+        cx.notify();
+    }
+
     fn forward_to_target(
         &mut self,
         kind: ForwardTargetKind,
         target_id: String,
         target_server_id: Option<String>,
+        target_encrypted: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(forward) = self.forwarding_message.clone() else {
             return;
         };
         let encrypted_target = match kind {
-            ForwardTargetKind::Channel => self.selected_server_encrypted(),
+            ForwardTargetKind::Channel => target_encrypted,
             ForwardTargetKind::Direct | ForwardTargetKind::Group => true,
         };
         let keys_needed = forward.source_group_id.is_some() || encrypted_target;
@@ -2414,12 +2435,12 @@ impl HomeScreen {
         for target in forward_targets(
             &self.direct_conversations,
             &self.groups,
-            &self.channels,
-            self.selected_server_id.as_deref().unwrap_or_default(),
+            &self.forward_channels,
         ) {
             let kind = target.kind;
             let target_id = target.id.clone();
             let target_server_id = target.server_id.clone();
+            let target_encrypted = target.encrypted;
             panel = panel.child(
                 div()
                     .id(format!("forward-target-{}", target.id))
@@ -2434,6 +2455,7 @@ impl HomeScreen {
                             kind,
                             target_id.clone(),
                             target_server_id.clone(),
+                            target_encrypted,
                             cx,
                         )
                     }))
@@ -7193,13 +7215,13 @@ struct ForwardTarget {
     id: String,
     label: String,
     server_id: Option<String>,
+    encrypted: bool,
 }
 
 fn forward_targets(
     directs: &[DirectConversationListItem],
     groups: &[GroupSummary],
-    channels: &[ChannelSummary],
-    server_id: &str,
+    channel_entries: &[(String, String, bool, Vec<ChannelSummary>)],
 ) -> Vec<ForwardTarget> {
     let mut targets: Vec<ForwardTarget> = directs
         .iter()
@@ -7208,6 +7230,7 @@ fn forward_targets(
             id: item.conversation_id.clone(),
             label: item.peer_display_name.clone(),
             server_id: None,
+            encrypted: false,
         })
         .collect();
     targets.extend(groups.iter().map(|group| ForwardTarget {
@@ -7215,18 +7238,22 @@ fn forward_targets(
         id: group.id.clone(),
         label: group.name.clone(),
         server_id: None,
+        encrypted: false,
     }));
-    targets.extend(
-        channels
-            .iter()
-            .filter(|channel| channel.kind == "text")
-            .map(|channel| ForwardTarget {
-                kind: ForwardTargetKind::Channel,
-                id: channel.id.clone(),
-                label: format!("#{}", channel.name),
-                server_id: Some(server_id.to_string()),
-            }),
-    );
+    for (server_id, server_name, encrypted, channels) in channel_entries {
+        targets.extend(
+            channels
+                .iter()
+                .filter(|channel| channel.kind == "text")
+                .map(|channel| ForwardTarget {
+                    kind: ForwardTargetKind::Channel,
+                    id: channel.id.clone(),
+                    label: format!("{server_name} #{}", channel.name),
+                    server_id: Some(server_id.clone()),
+                    encrypted: *encrypted,
+                }),
+        );
+    }
     targets
 }
 
@@ -9334,41 +9361,44 @@ impl Render for HomeScreen {
                                                 let fwd_id = message.id.clone();
                                                 let fwd_kind = "group";
                                                 content = content.child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .id(format!("copy-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff22))
-                                                    .text_sm()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.copy_message_text(
-                                                                copy_body.clone(),
-                                                                cx,
-                                                            )
-                                                        },
-                                                    ))
-                                                    .child("Copy"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(format!("forward-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff22))
-                                                    .text_sm()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.forwarding_message = Some({
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .id(format!("copy-{}", message.id))
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(rgba(0xffffff22))
+                                                                .text_sm()
+                                                                .on_click(cx.listener(
+                                                                    move |screen, _, _, cx| {
+                                                                        screen.copy_message_text(
+                                                                            copy_body.clone(),
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                ))
+                                                                .child("Copy"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(format!(
+                                                                    "forward-{}",
+                                                                    message.id
+                                                                ))
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(rgba(0xffffff22))
+                                                                .text_sm()
+                                                                .on_click(cx.listener(
+                                                                    move |screen, _, _, cx| {
+                                                                        screen.begin_forwarding({
     let (attachments, source_group) = match fwd_kind {
         "group" => (
             screen
@@ -9412,13 +9442,13 @@ impl Render for HomeScreen {
         attachment_ids: attachments,
         source_group_id: source_group,
     }
-});
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child("Forward"),
-                                            ),
-                                    );
+}, cx);
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child("Forward"),
+                                                        ),
+                                                );
                                             }
                                         }
                                     }
@@ -9774,7 +9804,7 @@ impl Render for HomeScreen {
                                                             .bg(rgba(0xffffff22))
                                                             .text_sm()
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                screen.forwarding_message = Some({
+                                                                screen.begin_forwarding({
     let (attachments, source_group) = match fwd_kind {
         "group" => (
             screen
@@ -9818,7 +9848,7 @@ impl Render for HomeScreen {
         attachment_ids: attachments,
         source_group_id: source_group,
     }
-});
+}, cx);
                                                                 cx.notify();
                                                             }))
                                                             .child("Forward"),
@@ -10458,7 +10488,7 @@ impl Render for HomeScreen {
                                                                             .bg(rgba(0xffffff22))
                                                                             .text_sm()
                                                                             .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                                screen.forwarding_message = Some({
+                                                                                screen.begin_forwarding({
     let (attachments, source_group) = match fwd_kind {
         "group" => (
             screen
@@ -10502,7 +10532,7 @@ impl Render for HomeScreen {
         attachment_ids: attachments,
         source_group_id: source_group,
     }
-});
+}, cx);
                                                                                 cx.notify();
                                                                             }))
                                                                             .child("Forward"),
@@ -10879,7 +10909,7 @@ impl Render for HomeScreen {
                                                                             .bg(rgba(0xffffff22))
                                                                             .text_sm()
                                                                             .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                                screen.forwarding_message = Some({
+                                                                                screen.begin_forwarding({
     let (attachments, source_group) = match fwd_kind {
         "group" => (
             screen
@@ -10923,7 +10953,7 @@ impl Render for HomeScreen {
         attachment_ids: attachments,
         source_group_id: source_group,
     }
-});
+}, cx);
                                                                                 cx.notify();
                                                                             }))
                                                                             .child("Forward"),
@@ -11323,8 +11353,24 @@ mod tests {
             channel("chan2", "vocal", "voice"),
             channel("chan3", "forum-fr", "forum"),
         ];
-        let targets = forward_targets(&directs, &groups, &channels, "srv1");
-        assert_eq!(targets.len(), 3);
+        let mut secret_channel = channel("chan9", "secret", "text");
+        secret_channel.server_id = "srv2".to_string();
+        let entries = vec![
+            (
+                "srv1".to_string(),
+                "Communauté du samedi".to_string(),
+                false,
+                channels,
+            ),
+            (
+                "srv2".to_string(),
+                "Secret club".to_string(),
+                true,
+                vec![secret_channel],
+            ),
+        ];
+        let targets = forward_targets(&directs, &groups, &entries);
+        assert_eq!(targets.len(), 4);
         assert_eq!(targets[0].kind, ForwardTargetKind::Direct);
         assert_eq!(targets[0].label, "Marie Dupont");
         assert_eq!(targets[0].server_id, None);
@@ -11332,9 +11378,14 @@ mod tests {
         assert_eq!(targets[1].label, "Équipe projet");
         assert_eq!(targets[2].kind, ForwardTargetKind::Channel);
         assert_eq!(targets[2].id, "chan1");
-        assert_eq!(targets[2].label, "#général");
+        assert_eq!(targets[2].label, "Communauté du samedi #général");
         assert_eq!(targets[2].server_id.as_deref(), Some("srv1"));
-        assert!(forward_targets(&[], &[], &[], "srv1").is_empty());
+        assert!(!targets[2].encrypted);
+        assert_eq!(targets[3].id, "chan9");
+        assert_eq!(targets[3].label, "Secret club #secret");
+        assert_eq!(targets[3].server_id.as_deref(), Some("srv2"));
+        assert!(targets[3].encrypted);
+        assert!(forward_targets(&[], &[], &[]).is_empty());
     }
 
     #[test]
