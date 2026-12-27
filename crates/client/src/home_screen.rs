@@ -3154,7 +3154,7 @@ impl HomeScreen {
                                     .bg(rgba(crate::theme::BG_RAISED))
                                     .text_center()
                                     .on_click(cx.listener(|screen, _, _, cx| {
-                                        screen.show_server_tools = false;
+                                        screen.show_server_tools = true;
                                         cx.notify();
                                     }))
                                     .child("Close"),
@@ -4199,50 +4199,6 @@ impl HomeScreen {
                     )
                 }))
                 .child("👍＋"),
-        );
-        let reply_preview = preview.to_string();
-        let reply_message = message_id.to_string();
-        row = row.child(
-            div()
-                .id(format!("reply-{message_id}"))
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(rgba(0xa6adc8ff))
-                .on_click(cx.listener(move |screen, _, _, cx| {
-                    screen.replying_to_id = Some(reply_message.clone());
-                    screen.replying_to_preview = reply_preview.clone();
-                    screen.status = format!("Replying to: {}", reply_preview);
-                    cx.notify();
-                }))
-                .child("Reply"),
-        );
-        let saved_kind = context_kind.to_string();
-        let saved_context = context_id.to_string();
-        let saved_message = message_id.to_string();
-        let is_saved = self.is_saved_message(context_kind, context_id, message_id);
-        row = row.child(
-            div()
-                .id(format!("save-{message_id}"))
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(rgba(if is_saved {
-                    crate::theme::ACCENT
-                } else {
-                    crate::theme::TEXT_MUTED
-                }))
-                .on_click(cx.listener(move |screen, _, _, cx| {
-                    screen.toggle_saved_message(
-                        saved_kind.clone(),
-                        saved_context.clone(),
-                        saved_message.clone(),
-                        cx,
-                    )
-                }))
-                .child(if is_saved { "Saved" } else { "Save" }),
         );
         row
     }
@@ -10432,70 +10388,69 @@ impl Render for HomeScreen {
             .h_full()
             .child(group_left)
             .child(
-                group_main
-                    .child(
-                        if !self.history_exhausted && !self.group_messages.is_empty() {
-                            self.older_messages_button(cx).into_any_element()
-                        } else {
-                            div().into_any_element()
-                        },
-                    )
-                    .child(div().flex_1().child(if self.group_messages.is_empty() {
-                        div()
-                            .px_4()
-                            .py_3()
-                            .text_color(rgba(0xa6adc8ff))
-                            .child("No encrypted messages yet")
-                            .into_any_element()
+            group_main
+                .child(
+                    if !self.history_exhausted && !self.group_messages.is_empty() {
+                        self.older_messages_button(cx).into_any_element()
                     } else {
-                        uniform_list(
-                            "group-messages",
-                            self.group_messages.len(),
-                            cx.processor(|screen, range, _window, cx| {
-                                let mut items = Vec::new();
-                                let boundary_ix = screen.unread_boundary_ms.and_then(|boundary| {
-                                    let created: Vec<i64> = screen
-                                        .group_messages
-                                        .iter()
-                                        .map(|message| message.created_at_ms)
-                                        .collect();
-                                    first_unread_render_index(&created, boundary)
-                                });
-                                for ix in range {
-                                    let Some(message): Option<&GroupMessageSummary> = screen
-                                        .group_messages
-                                        .get(screen.group_messages.len() - 1 - ix)
-                                    else {
-                                        continue;
-                                    };
-                                    let author = screen
-                                        .group_members
-                                        .iter()
-                                        .find(|member| member.user_id == message.sender_user_id)
-                                        .map(|member| member.display_name.clone())
-                                        .unwrap_or_else(|| {
-                                            message.sender_user_id.chars().take(8).collect()
-                                        });
-                                    let body = screen
-                                        .group_plaintext
-                                        .get(&message.id)
-                                        .cloned()
-                                        .unwrap_or_else(|| "[encrypted message]".to_string());
-                                    let quote = screen.quote_element(
-                                        "group",
-                                        message.reply_to_id.as_deref(),
-                                        cx,
-                                    );
-                                    let chips = screen.reaction_row(
-                                        "group",
-                                        &message.conversation_id.clone(),
-                                        &message.id.clone(),
-                                        &body.clone(),
-                                        cx,
-                                    );
-                                    let previous: Option<
-                                        &discord_core::groups::GroupMessageSummary,
-                                    > = if ix > 0 {
+                        div().into_any_element()
+                    },
+                )
+                .child(div().flex_1().child(if self.group_messages.is_empty() {
+                    div()
+                        .px_4()
+                        .py_3()
+                        .text_color(rgba(0xa6adc8ff))
+                        .child("No encrypted messages yet")
+                        .into_any_element()
+                } else {
+                    uniform_list(
+                        "group-messages",
+                        self.group_messages.len(),
+                        cx.processor(|screen, range, _window, cx| {
+                            let mut items = Vec::new();
+                            let boundary_ix = screen.unread_boundary_ms.and_then(|boundary| {
+                                let created: Vec<i64> = screen
+                                    .group_messages
+                                    .iter()
+                                    .map(|message| message.created_at_ms)
+                                    .collect();
+                                first_unread_render_index(&created, boundary)
+                            });
+                            for ix in range {
+                                let Some(message): Option<&GroupMessageSummary> = screen
+                                    .group_messages
+                                    .get(screen.group_messages.len() - 1 - ix)
+                                else {
+                                    continue;
+                                };
+                                let author = screen
+                                    .group_members
+                                    .iter()
+                                    .find(|member| member.user_id == message.sender_user_id)
+                                    .map(|member| member.display_name.clone())
+                                    .unwrap_or_else(|| {
+                                        message.sender_user_id.chars().take(8).collect()
+                                    });
+                                let body = screen
+                                    .group_plaintext
+                                    .get(&message.id)
+                                    .cloned()
+                                    .unwrap_or_else(|| "[encrypted message]".to_string());
+                                let quote = screen.quote_element(
+                                    "group",
+                                    message.reply_to_id.as_deref(),
+                                    cx,
+                                );
+                                let chips = screen.reaction_row(
+                                    "group",
+                                    &message.conversation_id.clone(),
+                                    &message.id.clone(),
+                                    &body.clone(),
+                                    cx,
+                                );
+                                let previous: Option<&discord_core::groups::GroupMessageSummary> =
+                                    if ix > 0 {
                                         Some(
                                             &screen.group_messages
                                                 [screen.group_messages.len() - ix],
@@ -10503,129 +10458,141 @@ impl Render for HomeScreen {
                                     } else {
                                         None
                                     };
-                                    let grouped = previous.is_some_and(|prev| {
-                                        should_group(
-                                            &prev.sender_user_id,
-                                            prev.created_at_ms,
-                                            &message.sender_user_id,
-                                            message.created_at_ms,
-                                            message.reply_to_id.is_some(),
-                                        )
-                                    });
-                                    let mut content = div().flex().flex_col().gap_1().flex_1();
+                                let grouped = previous.is_some_and(|prev| {
+                                    should_group(
+                                        &prev.sender_user_id,
+                                        prev.created_at_ms,
+                                        &message.sender_user_id,
+                                        message.created_at_ms,
+                                        message.reply_to_id.is_some(),
+                                    )
+                                });
+                                let mut content = div().flex().flex_col().gap_1().flex_1();
 
-                                    if previous.is_none()
-                                        || previous.is_some_and(|prev| {
-                                            day_number(prev.created_at_ms)
-                                                != day_number(message.created_at_ms)
-                                        })
-                                    {
-                                        content = content
-                                            .child(day_header(message.created_at_ms, now_ms()));
-                                    }
-                                    if boundary_ix == Some(ix) {
-                                        content = content.child(unread_divider());
-                                    }
-                                    if !grouped {
-                                        content = content.child(author_line(
-                                            &message.sender_user_id,
-                                            author.clone(),
-                                            message.created_at_ms,
-                                            message.edited_at_ms,
-                                        ));
-                                    }
-                                    let dbl_body = body.clone();
-                                    let render_body = dbl_body.clone();
-                                    let dbl_id = message.id.clone();
-                                    let body_element: gpui::AnyElement = if message.sender_user_id
-                                        == screen.current_user_id
-                                    {
-                                        div()
-                                            .id(format!("body-{}", message.id))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |screen, event, _, cx| {
-                                                if let gpui::ClickEvent::Mouse(mouse) = event {
-                                                    if is_double_click_count(mouse.down.click_count)
-                                                    {
-                                                        screen.start_edit(
-                                                            dbl_id.clone(),
-                                                            dbl_body.clone(),
-                                                            cx,
-                                                        );
-                                                    }
+                                if previous.is_none()
+                                    || previous.is_some_and(|prev| {
+                                        day_number(prev.created_at_ms)
+                                            != day_number(message.created_at_ms)
+                                    })
+                                {
+                                    content =
+                                        content.child(day_header(message.created_at_ms, now_ms()));
+                                }
+                                if boundary_ix == Some(ix) {
+                                    content = content.child(unread_divider());
+                                }
+                                if !grouped {
+                                    content = content.child(author_line(
+                                        &message.sender_user_id,
+                                        author.clone(),
+                                        message.created_at_ms,
+                                        message.edited_at_ms,
+                                    ));
+                                }
+                                let dbl_body = body.clone();
+                                let render_body = dbl_body.clone();
+                                let dbl_id = message.id.clone();
+                                let body_element: gpui::AnyElement = if message.sender_user_id
+                                    == screen.current_user_id
+                                {
+                                    div()
+                                        .id(format!("body-{}", message.id))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |screen, event, _, cx| {
+                                            if let gpui::ClickEvent::Mouse(mouse) = event {
+                                                if is_double_click_count(mouse.down.click_count) {
+                                                    screen.start_edit(
+                                                        dbl_id.clone(),
+                                                        dbl_body.clone(),
+                                                        cx,
+                                                    );
                                                 }
-                                            }))
-                                            .child(screen.message_body_element(
-                                                &render_body,
-                                                &message.id,
-                                                cx,
-                                            ))
-                                            .into_any_element()
-                                    } else {
-                                        screen
-                                            .message_body_element(&body, &message.id, cx)
-                                            .into_any_element()
-                                    };
-                                    content = content.child(quote).child(body_element);
-                                    for file_id in &message.attachment_ids {
-                                        content = content.child(screen.attachment_element(
-                                            file_id,
-                                            screen.group_mls_id.clone(),
+                                            }
+                                        }))
+                                        .child(screen.message_body_element(
+                                            &render_body,
+                                            &message.id,
                                             cx,
-                                        ));
-                                    }
-                                    content = content.child(chips);
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    screen
+                                        .message_body_element(&body, &message.id, cx)
+                                        .into_any_element()
+                                };
+                                content = content.child(quote).child(body_element);
+                                for file_id in &message.attachment_ids {
+                                    content = content.child(screen.attachment_element(
+                                        file_id,
+                                        screen.group_mls_id.clone(),
+                                        cx,
+                                    ));
+                                }
+                                content = content.child(chips);
+                                if screen.is_hovered(&message.id) {
                                     if screen.is_hovered(&message.id) {
                                         if screen.is_hovered(&message.id) {
-                                            if screen.is_hovered(&message.id) {
-                                                let copy_id = message.id.clone();
-                                                let copy_body = screen
-                                                    .group_plaintext
-                                                    .get(&message.id)
-                                                    .cloned()
-                                                    .unwrap_or_default();
-                                                let forward_body = copy_body.clone();
-                                                let fwd_id = message.id.clone();
-                                                let fwd_kind = "group";
-                                                content = content.child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_row()
-                                                        .gap_2()
-                                                        .child(
-                                                            div()
-                                                                .id(format!("copy-{}", message.id))
-                                                                .px_2()
-                                                                .py_0p5()
-                                                                .rounded_md()
-                                                                .cursor_pointer()
-                                                                .bg(rgba(0xffffff22))
-                                                                .text_sm()
-                                                                .on_click(cx.listener(
-                                                                    move |screen, _, _, cx| {
-                                                                        screen.copy_message_text(
-                                                                            copy_body.clone(),
-                                                                            cx,
-                                                                        )
-                                                                    },
-                                                                ))
-                                                                .child("Copy"),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(format!(
-                                                                    "forward-{}",
-                                                                    message.id
-                                                                ))
-                                                                .px_2()
-                                                                .py_0p5()
-                                                                .rounded_md()
-                                                                .cursor_pointer()
-                                                                .bg(rgba(0xffffff22))
-                                                                .text_sm()
-                                                                .on_click(cx.listener(
-                                                                    move |screen, _, _, cx| {
-                                                                        screen.begin_forwarding({
+                                            let copy_id = message.id.clone();
+                                            let copy_body = screen
+                                                .group_plaintext
+                                                .get(&message.id)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let forward_body = copy_body.clone();
+                                            let fwd_id = message.id.clone();
+                                            let fwd_kind = "group";
+                                            let reply_id_hover = message.id.clone();
+                                            let reply_preview_hover: String = body.clone();
+                                            let saved_context_hover: String =
+                                                message.conversation_id.clone();
+                                            let reply_id_hover_save = reply_id_hover.clone();
+                                            let saved_context_hover_save =
+                                                saved_context_hover.clone();
+                                            let saved_label_hover = if screen.is_saved_message(
+                                                "group",
+                                                &saved_context_hover,
+                                                &reply_id_hover,
+                                            ) {
+                                                "Saved"
+                                            } else {
+                                                "Save"
+                                            };
+                                            content = content.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id(format!("copy-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.copy_message_text(
+                                                                        copy_body.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child("Copy"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!("forward-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.begin_forwarding({
     let (attachments, source_group) = match fwd_kind {
         "group" => (
             screen
@@ -10670,58 +10637,109 @@ impl Render for HomeScreen {
         source_group_id: source_group,
     }
 }, cx);
-                                                                        cx.notify();
-                                                                    },
-                                                                ))
-                                                                .child("Forward"),
-                                                        ),
-                                                );
-                                            }
-                                        }
-                                    }
-
-                                    if message.sender_user_id == screen.current_user_id
-                                        && screen.is_hovered(&message.id)
-                                    {
-                                        if screen.editing_message_id.as_deref()
-                                            == Some(message.id.as_str())
-                                        {
-                                            content = content.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .child(screen.edit_input.clone()),
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child("Forward"),
                                                     )
                                                     .child(
                                                         div()
-                                                            .id("save-group-edit")
-                                                            .px_3()
-                                                            .py_1()
+                                                            .id(format!(
+                                                                "reply-hover-{}",
+                                                                message.id
+                                                            ))
+                                                            .px_2()
+                                                            .py_0p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
-                                                            .bg(rgba(0x5865f2ff))
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
                                                             .on_click(cx.listener(
-                                                                |screen, _, _, cx| {
-                                                                    screen.save_group_edit(cx)
+                                                                move |screen, _, _, cx| {
+                                                                    screen.replying_to_id = Some(
+                                                                        reply_id_hover.clone(),
+                                                                    );
+                                                                    screen.replying_to_preview =
+                                                                        reply_preview_hover.clone();
+                                                                    screen.status = format!(
+                                                                        "Replying to: {}",
+                                                                        reply_preview_hover
+                                                                    );
+                                                                    cx.notify();
                                                                 },
                                                             ))
-                                                            .child("Save"),
+                                                            .child("Reply"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!(
+                                                                "save-hover-{}",
+                                                                message.id
+                                                            ))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(
+                                                                move |screen, _, _, cx| {
+                                                                    screen.toggle_saved_message(
+                                                                        "group".to_string(),
+                                                                        saved_context_hover_save
+                                                                            .clone(),
+                                                                        reply_id_hover_save.clone(),
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child(saved_label_hover),
                                                     ),
                                             );
-                                        } else {
-                                            let edit_id = message.id.clone();
-                                            let edit_body = screen
-                                                .group_plaintext
-                                                .get(&message.id)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            let delete_id = message.id.clone();
-                                            content = content.child(
+                                        }
+                                    }
+                                }
+
+                                if message.sender_user_id == screen.current_user_id
+                                    && screen.is_hovered(&message.id)
+                                {
+                                    if screen.editing_message_id.as_deref()
+                                        == Some(message.id.as_str())
+                                    {
+                                        content = content.child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div().flex_1().child(screen.edit_input.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("save-group-edit")
+                                                        .px_3()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0x5865f2ff))
+                                                        .on_click(cx.listener(
+                                                            |screen, _, _, cx| {
+                                                                screen.save_group_edit(cx)
+                                                            },
+                                                        ))
+                                                        .child("Save"),
+                                                ),
+                                        );
+                                    } else {
+                                        let edit_id = message.id.clone();
+                                        let edit_body = screen
+                                            .group_plaintext
+                                            .get(&message.id)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let delete_id = message.id.clone();
+                                        content = content.child(
                                             div()
                                                 .flex()
                                                 .flex_row()
@@ -10766,77 +10784,74 @@ impl Render for HomeScreen {
                                                         .child("Delete"),
                                                 ),
                                         );
-                                        }
                                     }
-                                    let hover_id = message.id.clone();
-                                    items.push(
-                                        div()
-                                            .px_4()
-                                            .py_1()
-                                            .id(format!("row-{}", hover_id))
-                                            .on_hover(cx.listener(move |screen, hovered, _, cx| {
-                                                if *hovered {
-                                                    screen.hovered_message = Some(hover_id.clone());
-                                                } else if screen.hovered_message.as_deref()
-                                                    == Some(hover_id.as_str())
-                                                {
-                                                    screen.hovered_message = None;
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .flex()
-                                            .flex_row()
-                                            .gap_3()
-                                            .child(if grouped {
-                                                div().w(gpui::px(40.0)).into_any_element()
-                                            } else {
-                                                screen.avatar_element(
-                                                    &message.sender_user_id,
-                                                    &author,
-                                                )
-                                            })
-                                            .child(content),
-                                    );
                                 }
-                                items
-                            }),
-                        )
-                        .track_scroll(&self.group_messages_scroll)
-                        .h_full()
-                        .into_any_element()
-                    }))
-                    .child(self.search_row(cx))
-                    .child(self.search_results_list(cx))
-                    .child(self.forward_picker(cx))
-                    .child(self.typing_line_element())
-                    .child(
-                        div()
-                            .w_full()
-                            .px_4()
-                            .py_3()
-                            .border_t_1()
-                            .bg(rgba(crate::theme::BG_PANEL))
-                            .border_color(rgba(0xffffff22))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child(self.group_composer.clone()))
-                            .child(
-                                div()
-                                    .id("send-group-message")
-                                    .px_4()
-                                    .py_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(rgba(0x5865f2ff))
-                                    .on_click(cx.listener(|screen, _, _, cx| {
-                                        screen.send_current_group_message(cx)
-                                    }))
-                                    .child("Send"),
-                            ),
-                    ),
-            );
+                                let hover_id = message.id.clone();
+                                items.push(
+                                    div()
+                                        .px_4()
+                                        .py_1()
+                                        .id(format!("row-{}", hover_id))
+                                        .on_hover(cx.listener(move |screen, hovered, _, cx| {
+                                            if *hovered {
+                                                screen.hovered_message = Some(hover_id.clone());
+                                            } else if screen.hovered_message.as_deref()
+                                                == Some(hover_id.as_str())
+                                            {
+                                                screen.hovered_message = None;
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .flex()
+                                        .flex_row()
+                                        .gap_3()
+                                        .child(if grouped {
+                                            div().w(gpui::px(40.0)).into_any_element()
+                                        } else {
+                                            screen.avatar_element(&message.sender_user_id, &author)
+                                        })
+                                        .child(content),
+                                );
+                            }
+                            items
+                        }),
+                    )
+                    .track_scroll(&self.group_messages_scroll)
+                    .h_full()
+                    .into_any_element()
+                }))
+                .child(self.search_row(cx))
+                .child(self.search_results_list(cx))
+                .child(self.forward_picker(cx))
+                .child(self.typing_line_element())
+                .child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .bg(rgba(crate::theme::BG_PANEL))
+                        .border_color(rgba(0xffffff22))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(self.group_composer.clone()))
+                        .child(
+                            div()
+                                .id("send-group-message")
+                                .px_4()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0x5865f2ff))
+                                .on_click(cx.listener(|screen, _, _, cx| {
+                                    screen.send_current_group_message(cx)
+                                }))
+                                .child("Send"),
+                        ),
+                ),
+        );
 
         let direct_layout = div()
             .flex()
@@ -11002,6 +11017,12 @@ impl Render for HomeScreen {
                                     let forward_body = copy_body.clone();
                                     let fwd_id = message.id.clone();
                                     let fwd_kind = "direct";
+                                    let reply_id_hover = message.id.clone();
+                                    let reply_preview_hover: String = body.clone();
+                                    let saved_context_hover: String = message.conversation_id.clone();
+                                    let reply_id_hover_save = reply_id_hover.clone();
+                                    let saved_context_hover_save = saved_context_hover.clone();
+                                    let saved_label_hover = if screen.is_saved_message("direct", &saved_context_hover, &reply_id_hover) { "Saved" } else { "Save" };
                                     content = content.child(
                                         div()
                                             .flex()
@@ -11079,7 +11100,44 @@ impl Render for HomeScreen {
                                                                 cx.notify();
                                                             }))
                                                             .child("Forward"),
-                                                    ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!("reply-hover-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                screen.replying_to_id = Some(reply_id_hover.clone());
+                                                                screen.replying_to_preview = reply_preview_hover.clone();
+                                                                screen.status = format!("Replying to: {}", reply_preview_hover);
+                                                                cx.notify();
+                                                            }))
+                                                            .child("Reply"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!("save-hover-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                screen.toggle_saved_message(
+                                                                    "direct".to_string(),
+                                                                    saved_context_hover_save.clone(),
+                                                                    reply_id_hover_save.clone(),
+                                                                    cx,
+                                                                )
+                                                            }))
+                                                            .child(saved_label_hover),
+                                                    )
+                                                    ,
                                         );
 
                                     if message.sender_user_id == screen.current_user_id && screen.is_hovered(&message.id) {
@@ -11686,12 +11744,18 @@ impl Render for HomeScreen {
                                                         content = content.child(screen.attachment_element(file_id, screen.channel_mls_id.clone(), cx));
                                                     }
                                                     content = content.child(chips);
-                                                    if !is_poll {
+                                                    if !is_poll && screen.is_hovered(&message.id) {
                                                     let copy_id = message.id.clone();
                                                     let copy_body = screen.encrypted_plaintext.get(&message.id).cloned().unwrap_or_default();
                                                     let forward_body = copy_body.clone();
                                                     let fwd_id = message.id.clone();
                                                     let fwd_kind = "encrypted";
+                                                    let reply_id_hover = message.id.clone();
+                                                    let reply_preview_hover: String = body.clone();
+                                                    let saved_context_hover: String = screen.selected_channel_id.clone().unwrap_or_default();
+                                                    let reply_id_hover_save = reply_id_hover.clone();
+                                                    let saved_context_hover_save = saved_context_hover.clone();
+                                                    let saved_label_hover = if screen.is_saved_message("channel", &saved_context_hover, &reply_id_hover) { "Saved" } else { "Save" };
                                                     content = content.child(
                                                         div()
                                                             .flex()
@@ -11769,7 +11833,44 @@ impl Render for HomeScreen {
                                                                                 cx.notify();
                                                                             }))
                                                                             .child("Forward"),
-                                                                    ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("reply-hover-{}", message.id))
+                                                                            .px_2()
+                                                                            .py_0p5()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .bg(rgba(0xffffff22))
+                                                                            .text_sm()
+                                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                                screen.replying_to_id = Some(reply_id_hover.clone());
+                                                                                screen.replying_to_preview = reply_preview_hover.clone();
+                                                                                screen.status = format!("Replying to: {}", reply_preview_hover);
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child("Reply"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("save-hover-{}", message.id))
+                                                                            .px_2()
+                                                                            .py_0p5()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .bg(rgba(0xffffff22))
+                                                                            .text_sm()
+                                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                                screen.toggle_saved_message(
+                                                                                    "channel".to_string(),
+                                                                                    saved_context_hover_save.clone(),
+                                                                                    reply_id_hover_save.clone(),
+                                                                                    cx,
+                                                                                )
+                                                                            }))
+                                                                            .child(saved_label_hover),
+                                                                    )
+                                                                    ,
                                                         );
                                                     }
 
@@ -12143,6 +12244,12 @@ impl Render for HomeScreen {
                                                     let forward_body = copy_body.clone();
                                                     let fwd_id = message.id.clone();
                                                     let fwd_kind = "channel";
+                                                    let reply_id_hover = message.id.clone();
+                                                    let reply_preview_hover: String = message.body.clone();
+                                                    let saved_context_hover: String = screen.selected_channel_id.clone().unwrap_or_default();
+                                                    let reply_id_hover_save = reply_id_hover.clone();
+                                                    let saved_context_hover_save = saved_context_hover.clone();
+                                                    let saved_label_hover = if screen.is_saved_message("channel", &saved_context_hover, &reply_id_hover) { "Saved" } else { "Save" };
                                                     item = item.child(
                                                         div()
                                                             .flex()
@@ -12220,7 +12327,44 @@ impl Render for HomeScreen {
                                                                                 cx.notify();
                                                                             }))
                                                                             .child("Forward"),
-                                                                    ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("reply-hover-{}", message.id))
+                                                                            .px_2()
+                                                                            .py_0p5()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .bg(rgba(0xffffff22))
+                                                                            .text_sm()
+                                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                                screen.replying_to_id = Some(reply_id_hover.clone());
+                                                                                screen.replying_to_preview = reply_preview_hover.clone();
+                                                                                screen.status = format!("Replying to: {}", reply_preview_hover);
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child("Reply"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(format!("save-hover-{}", message.id))
+                                                                            .px_2()
+                                                                            .py_0p5()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .bg(rgba(0xffffff22))
+                                                                            .text_sm()
+                                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                                screen.toggle_saved_message(
+                                                                                    "channel".to_string(),
+                                                                                    saved_context_hover_save.clone(),
+                                                                                    reply_id_hover_save.clone(),
+                                                                                    cx,
+                                                                                )
+                                                                            }))
+                                                                            .child(saved_label_hover),
+                                                                    )
+                                                                    ,
                                                     );
                                                 }
                                                 if screen.can_manage_pins() && screen.is_hovered(&message.id) {
@@ -13700,7 +13844,7 @@ mod tests {
                     }];
                     screen.collapsed_categories.insert("cat1".to_string());
                     screen.selected_channel_id = Some("chan1".to_string());
-                    screen.show_server_tools = true;
+                    screen.show_server_tools = false;
                     screen.show_new_server = true;
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
