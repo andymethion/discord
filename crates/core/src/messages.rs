@@ -96,3 +96,28 @@ pub struct CreatedWebhookSummary {
     pub created_at_ms: i64,
     pub token: String,
 }
+
+/// Whether a message text contains a mass-mention token (`@everyone` or
+/// `@channel`) as a whole word, ignoring surrounding punctuation.
+pub fn contains_mass_mention(text: &str) -> bool {
+    text.split_whitespace().any(|token| {
+        let trimmed = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '@');
+        trimmed == "@everyone" || trimmed == "@channel"
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_mass_mention;
+
+    #[test]
+    fn mass_mention_tokens() {
+        assert!(contains_mass_mention("@everyone hello"));
+        assert!(contains_mass_mention("hi @channel, please"));
+        assert!(contains_mass_mention("(@everyone)"));
+        assert!(!contains_mass_mention("@everyone-is-cool"));
+        assert!(!contains_mass_mention("@everyone2"));
+        assert!(!contains_mass_mention("hello team"));
+        assert!(!contains_mass_mention("mail me@everyone.com"));
+    }
+}

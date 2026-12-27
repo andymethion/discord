@@ -114,6 +114,23 @@ pub async fn send_message_with_attachments(
             crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
             other => MessageError::Store(other.to_string()),
         })?;
+    if discord_core::messages::contains_mass_mention(&body) {
+        crate::servers::require_permission(
+            pool,
+            server_id,
+            author_id,
+            discord_core::servers::PERM_MENTION_EVERYONE,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::servers::ServerError::Validation { field, message } => {
+                MessageError::Validation { field, message }
+            }
+            crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+            crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+            other => MessageError::Store(other.to_string()),
+        })?;
+    }
 
     for file_id in attachment_ids {
         let file = crate::files::get_file(pool, *file_id).await?;
