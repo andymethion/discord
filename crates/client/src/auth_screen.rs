@@ -31,6 +31,7 @@ pub struct AuthScreen {
     recovery_phrase: Option<String>,
     devices: Vec<discord_core::auth::DeviceSummary>,
     show_devices: bool,
+    show_profile_settings: bool,
     home: Option<Entity<crate::home_screen::HomeScreen>>,
     user: Option<UserSummary>,
     session: Option<StoredSession>,
@@ -57,6 +58,7 @@ impl AuthScreen {
             recovery_phrase: None,
             devices: Vec::new(),
             show_devices: false,
+            show_profile_settings: false,
             home: None,
             user: None,
             session: None,
@@ -630,100 +632,151 @@ impl Render for AuthScreen {
                 .size_full()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap_3()
-                .pt_4()
+                .gap_2()
+                .pt_3()
                 .bg(rgba(crate::theme::BG_APP))
                 .text_color(rgba(crate::theme::TEXT))
-                .child(div().text_xl().child("discord"))
-                .child(div().child(format!("Signed in as {}", user.display_name)))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(rgba(0xa6adc8ff))
-                        .child(self.status.clone()),
-                )
-                .child(
-                    div()
-                        .id("sign-out")
+                        .w_full()
                         .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0x5865f2ff))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
-                        .child("Sign out"),
-                )
-                .child(field("Display name", self.profile_name_input.clone()))
-                .child(
-                    div()
-                        .id("save-profile")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::BG_RAISED))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.save_profile_name(cx)))
-                        .child("Save profile"),
-                )
-                .child(field("Status", self.status_input.clone()))
-                .child(
-                    div()
-                        .id("save-status")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::BG_RAISED))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.save_status(cx)))
-                        .child("Save status"),
-                )
-                .child(
-                    div()
-                        .id("toggle-notifications")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::BG_RAISED))
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            screen.notifications_mode = screen.notifications_mode.next();
-                            crate::client_notifications::save_notifications_mode(
-                                screen.notifications_mode,
-                            );
-                            if let Some(home) = screen.home.clone() {
-                                let mode = screen.notifications_mode;
-                                home.update(cx, |home_screen, _| {
-                                    home_screen.set_notifications_mode(mode);
-                                });
-                            }
-                            cx.notify();
-                        }))
-                        .child(self.notifications_mode.label()),
-                )
-                .child(field("Avatar file path", self.avatar_path_input.clone()))
-                .child(
-                    div()
-                        .id("upload-avatar")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::BG_RAISED))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.upload_avatar(cx)))
-                        .child("Upload avatar"),
-                )
-                .child(
-                    div()
-                        .id("devices")
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.refresh_devices(cx)))
-                        .child("Devices"),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child("discord"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                                .child(format!(
+                                    "Signed in as {} \u{00b7} {}",
+                                    user.display_name, self.status
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("toggle-profile-settings")
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(|screen, _, _, cx| {
+                                    screen.show_profile_settings = !screen.show_profile_settings;
+                                    cx.notify();
+                                }))
+                                .child("Profile"),
+                        )
+                        .child(
+                            div()
+                                .id("toggle-notifications")
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(|screen, _, _, cx| {
+                                    screen.notifications_mode = screen.notifications_mode.next();
+                                    crate::client_notifications::save_notifications_mode(
+                                        screen.notifications_mode,
+                                    );
+                                    if let Some(home) = screen.home.clone() {
+                                        let mode = screen.notifications_mode;
+                                        home.update(cx, |home_screen, _| {
+                                            home_screen.set_notifications_mode(mode);
+                                        });
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(self.notifications_mode.label()),
+                        )
+                        .child(
+                            div()
+                                .id("devices")
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0xffffff22))
+                                .on_click(
+                                    cx.listener(|screen, _, _, cx| screen.refresh_devices(cx)),
+                                )
+                                .child("Devices"),
+                        )
+                        .child(
+                            div()
+                                .id("sign-out")
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0x5865f2ff))
+                                .on_click(cx.listener(|screen, _, _, cx| screen.sign_out(cx)))
+                                .child("Sign out"),
+                        ),
                 );
+            if self.show_profile_settings {
+                signed_in = signed_in.child(
+                    div()
+                        .mx_4()
+                        .mb_2()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(rgba(crate::theme::BG_PANEL))
+                        .border_1()
+                        .border_color(rgba(crate::theme::BORDER))
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_3()
+                        .child(field("Display name", self.profile_name_input.clone()))
+                        .child(
+                            div()
+                                .id("save-profile")
+                                .px_4()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(
+                                    cx.listener(|screen, _, _, cx| screen.save_profile_name(cx)),
+                                )
+                                .child("Save profile"),
+                        )
+                        .child(field("Status", self.status_input.clone()))
+                        .child(
+                            div()
+                                .id("save-status")
+                                .px_4()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(|screen, _, _, cx| screen.save_status(cx)))
+                                .child("Save status"),
+                        )
+                        .child(field("Avatar file path", self.avatar_path_input.clone()))
+                        .child(
+                            div()
+                                .id("upload-avatar")
+                                .px_4()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(|screen, _, _, cx| screen.upload_avatar(cx)))
+                                .child("Upload avatar"),
+                        ),
+                );
+            }
 
             if self.show_devices {
                 for device in &self.devices {
