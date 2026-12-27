@@ -92,7 +92,7 @@ fn render_image_from_rgba(
         smallvec::SmallVec::from_elem(frame, 1),
     )))
 }
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -266,12 +266,27 @@ struct RoomSession {
     speaking: SpeakingIdentities,
     screen_stop: Arc<AtomicBool>,
     camera_stop: Arc<AtomicBool>,
+    camera_source: Option<NativeVideoSource>,
+    screen_source: Option<NativeVideoSource>,
+    camera_generation: Arc<AtomicU64>,
+    screen_generation: Arc<AtomicU64>,
+    camera_alive: bool,
+    screen_alive: bool,
     _silence_task: Option<tokio::task::JoinHandle<()>>,
     _video_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 /// The mute state to apply now, given what was last applied: `None`
 /// means the desired state is already in effect.
+fn should_restart_capture(
+    was_muted: bool,
+    now_muted: bool,
+    capture_alive: bool,
+    has_source: bool,
+) -> bool {
+    was_muted && !now_muted && !capture_alive && has_source
+}
+
 fn mic_mute_to_apply(applied: Option<bool>, desired: bool) -> Option<bool> {
     if applied == Some(desired) {
         None
@@ -322,9 +337,28 @@ impl RoomSession {
                         }
                     }
                 }
+                let was_camera_muted = applied_camera_mute == Some(true);
                 applied_camera_mute = Some(muted);
                 if muted {
                     self.camera_stop.store(true, Ordering::SeqCst);
+                    self.camera_alive = false;
+                } else if should_restart_capture(
+                    was_camera_muted,
+                    muted,
+                    self.camera_alive,
+                    self.camera_source.is_some(),
+                ) {
+                    self.camera_generation.fetch_add(1, Ordering::SeqCst);
+                    self.camera_stop.store(false, Ordering::SeqCst);
+                    if let Some(source) = self.camera_source.clone() {
+                        self._video_tasks.push(spawn_camera_capture(
+                            source,
+                            self.frames.clone(),
+                            self.camera_stop.clone(),
+                            self.camera_generation.clone(),
+                        ));
+                    }
+                    self.camera_alive = true;
                 }
             }
             if let Some(muted) =
@@ -339,10 +373,33 @@ impl RoomSession {
                         }
                     }
                 }
+                let was_screen_muted = applied_screen_mute == Some(true);
                 applied_screen_mute = Some(muted);
                 if muted {
                     self.screen_stop.store(true, Ordering::SeqCst);
+                    self.screen_alive = false;
                 }
+                #[cfg(feature = "capture")]
+                if should_restart_capture(
+                    was_screen_muted,
+                    muted,
+                    self.screen_alive,
+                    self.screen_source.is_some(),
+                ) {
+                    self.screen_generation.fetch_add(1, Ordering::SeqCst);
+                    self.screen_stop.store(false, Ordering::SeqCst);
+                    if let Some(source) = self.screen_source.clone() {
+                        self._video_tasks.push(spawn_screen_capture(
+                            source,
+                            self.frames.clone(),
+                            self.screen_stop.clone(),
+                            self.screen_generation.clone(),
+                        ));
+                    }
+                    self.screen_alive = true;
+                }
+                #[cfg(not(feature = "capture"))]
+                let _ = was_screen_muted;
             }
             match tokio::time::timeout(Duration::from_millis(200), self.events.recv()).await {
                 Ok(Some(RoomEvent::TrackSubscribed {
@@ -402,8 +459,12 @@ fn spawn_camera_capture(
     source: NativeVideoSource,
     frames: VideoFrames,
     stop: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::task::spawn(async move {
+        let generation_at_start = generation.load(Ordering::SeqCst);
+        let generation = generation.clone();
+        let generation_for_capture = generation.clone();
         let capture = tokio::task::spawn_blocking(move || -> Option<mpsc::Receiver<Vec<u8>>> {
             use nokhwa::pixel_format::RgbFormat;
             use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
@@ -418,7 +479,9 @@ fn spawn_camera_capture(
                     Ok(camera) => camera,
                     Err(_) => return,
                 };
-                while !stop.load(Ordering::SeqCst) {
+                while !stop.load(Ordering::SeqCst)
+                    && generation_for_capture.load(Ordering::SeqCst) == generation_at_start
+                {
                     match camera.frame() {
                         Ok(buffer) => {
                             if let Ok(image) = buffer.decode_image::<RgbFormat>() {
@@ -461,7 +524,12 @@ fn spawn_camera_capture(
                         }
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if generation.load(Ordering::SeqCst) != generation_at_start {
+                        break;
+                    }
+                    continue;
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -473,8 +541,12 @@ fn spawn_screen_capture(
     source: NativeVideoSource,
     frames: VideoFrames,
     stop: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::task::spawn(async move {
+        let generation_at_start = generation.load(Ordering::SeqCst);
+        let generation = generation.clone();
+        let generation_for_capture = generation.clone();
         let capture = tokio::task::spawn_blocking(move || -> Option<mpsc::Receiver<Vec<u8>>> {
             let (tx, rx) = mpsc::channel::<Vec<u8>>();
             std::thread::spawn(move || {
@@ -482,7 +554,9 @@ fn spawn_screen_capture(
                     Ok(mut monitors) if !monitors.is_empty() => monitors.remove(0),
                     _ => return,
                 };
-                while !stop.load(Ordering::SeqCst) {
+                while !stop.load(Ordering::SeqCst)
+                    && generation_for_capture.load(Ordering::SeqCst) == generation_at_start
+                {
                     match monitor.capture_image() {
                         Ok(image) => {
                             let resized = image::imageops::resize(
@@ -528,7 +602,12 @@ fn spawn_screen_capture(
                         }
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if generation.load(Ordering::SeqCst) != generation_at_start {
+                        break;
+                    }
+                    continue;
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -615,6 +694,10 @@ async fn connect_room(
     let mut video_tasks = Vec::new();
     let screen_stop = Arc::new(AtomicBool::new(false));
     let camera_stop = Arc::new(AtomicBool::new(false));
+    let camera_generation = Arc::new(AtomicU64::new(0));
+    let screen_generation = Arc::new(AtomicU64::new(0));
+    let mut camera_source: Option<NativeVideoSource> = None;
+    let mut screen_source: Option<NativeVideoSource> = None;
     if camera {
         let source = NativeVideoSource::new(
             VideoResolution {
@@ -635,10 +718,12 @@ async fn connect_room(
             )
             .await
             .map_err(|error| format!("publish camera track: {error}"))?;
+        camera_source = Some(source.clone());
         video_tasks.push(spawn_camera_capture(
             source,
             frames.clone(),
             camera_stop.clone(),
+            camera_generation.clone(),
         ));
     }
     if screen {
@@ -665,10 +750,12 @@ async fn connect_room(
                 )
                 .await
                 .map_err(|error| format!("publish screen track: {error}"))?;
+            screen_source = Some(source.clone());
             video_tasks.push(spawn_screen_capture(
                 source,
                 frames.clone(),
                 screen_stop.clone(),
+                screen_generation.clone(),
             ));
         }
     }
@@ -681,6 +768,12 @@ async fn connect_room(
         speaking: Arc::new(Mutex::new(std::collections::HashSet::new())),
         screen_stop,
         camera_stop,
+        camera_alive: camera_source.is_some(),
+        screen_alive: screen_source.is_some(),
+        camera_source,
+        screen_source,
+        camera_generation,
+        screen_generation,
         _silence_task: silence_task,
         _video_tasks: video_tasks,
     })
@@ -691,6 +784,20 @@ mod tests {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn capture_restart_rules() {
+        // Unmuting after a mute-stopped capture restarts it.
+        assert!(should_restart_capture(true, false, false, true));
+        // Still muted: no restart.
+        assert!(!should_restart_capture(true, true, false, true));
+        // Capture never stopped: unmute alone is enough.
+        assert!(!should_restart_capture(true, false, true, true));
+        // No source was ever published: nothing to restart.
+        assert!(!should_restart_capture(true, false, false, false));
+        // Muting never restarts.
+        assert!(!should_restart_capture(false, true, false, true));
+    }
 
     #[test]
     fn speaking_set_change_rules() {

@@ -7836,10 +7836,6 @@ fn thread_title_from_body(body: &str) -> String {
 /// camera) belongs to a currently-speaking participant.
 /// Whether the screen track can still be toggled live: published at
 /// join and its capture task has not been stopped by an earlier mute.
-fn track_action_published(published: bool, capture_stopped: bool) -> bool {
-    published && !capture_stopped
-}
-
 fn tile_is_speaking(
     speaking: &std::collections::HashSet<String>,
     tile_identity: &str,
@@ -9174,10 +9170,7 @@ impl Render for HomeScreen {
                                     screen.status = "Camera applies on next join".to_string();
                                 } else {
                                     match media_toggle_action(
-                                        track_action_published(
-                                            screen.voice_camera_published,
-                                            screen.voice_camera_capture_stopped,
-                                        ),
+                                        screen.voice_camera_published,
                                         screen.voice_camera_on,
                                     ) {
                                         MediaToggleAction::Mute => {
@@ -9191,6 +9184,7 @@ impl Render for HomeScreen {
                                             if let Some(client) = &screen.voice_client {
                                                 client.set_camera_muted(false);
                                             }
+                                            screen.voice_camera_capture_stopped = false;
                                             screen.status = "Camera on".to_string();
                                         }
                                         MediaToggleAction::NextJoin => {
@@ -9221,10 +9215,7 @@ impl Render for HomeScreen {
                                     screen.status = "Screen share applies on next join".to_string();
                                 } else {
                                     match media_toggle_action(
-                                        track_action_published(
-                                            screen.voice_screen_published,
-                                            screen.voice_screen_capture_stopped,
-                                        ),
+                                        screen.voice_screen_published,
                                         screen.voice_screen_on,
                                     ) {
                                         MediaToggleAction::Mute => {
@@ -9238,6 +9229,7 @@ impl Render for HomeScreen {
                                             if let Some(client) = &screen.voice_client {
                                                 client.set_screen_muted(false);
                                             }
+                                            screen.voice_screen_capture_stopped = false;
                                             screen.status = "Screen share on".to_string();
                                         }
                                         MediaToggleAction::NextJoin => {
@@ -12206,11 +12198,10 @@ mod tests {
         media_toggle_action, newest_scroll_target, oldest_created_ms, parse_encrypted_poll_create,
         parse_encrypted_poll_vote, parse_inline_markup, poll_has_ended, quick_move_selection,
         quick_targets, reply_jump_index, server_unread_totals, sort_members_by_role, switch_draft,
-        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
-        track_action_published, typing_due, unique_download_path, unread_badge_suffix,
-        unread_total_for_kind, voice_count_suffix, window_title_text, EnterAction, ForwardTarget,
-        ForwardTargetKind, HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget,
-        QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due,
+        unique_download_path, unread_badge_suffix, unread_total_for_kind, voice_count_suffix,
+        window_title_text, EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
+        InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -12786,14 +12777,6 @@ mod tests {
         assert_eq!(reply_jump_index(&ids, "newest"), Some(2));
         assert_eq!(reply_jump_index(&ids, "missing"), None);
         assert_eq!(reply_jump_index(&[], "anything"), None);
-    }
-
-    #[test]
-    fn track_action_published_rules() {
-        assert!(track_action_published(true, false));
-        assert!(!track_action_published(true, true));
-        assert!(!track_action_published(false, false));
-        assert!(!track_action_published(false, true));
     }
 
     #[test]
