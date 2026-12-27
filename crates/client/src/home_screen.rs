@@ -11305,7 +11305,7 @@ fn category_move_label(category_name: Option<&str>) -> String {
 
 fn voice_count_suffix(count: i64) -> String {
     if count > 0 {
-        format!(" ({count})")
+        count.to_string()
     } else {
         String::new()
     }
@@ -11666,9 +11666,7 @@ impl Render for HomeScreen {
                     }))
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
-                        let voice_suffix = voice_count_suffix(
-                            self.voice_counts.get(&channel.id).copied().unwrap_or(0),
-                        );
+                        let voice_count = self.voice_counts.get(&channel.id).copied().unwrap_or(0);
                         let slow_suffix = if channel.slowmode_seconds > 0 {
                             format!(" \u{23f1}{}s", channel.slowmode_seconds)
                         } else {
@@ -11676,12 +11674,9 @@ impl Render for HomeScreen {
                         };
                         let lock_suffix = if channel.locked { " (locked)" } else { "" };
                         let label = if unread > 0 {
-                            format!(
-                                "{}{voice_suffix}{slow_suffix}{lock_suffix} ({unread})",
-                                channel.name
-                            )
+                            format!("{}{slow_suffix}{lock_suffix} ({unread})", channel.name)
                         } else {
-                            format!("{}{voice_suffix}{slow_suffix}{lock_suffix}", channel.name)
+                            format!("{}{slow_suffix}{lock_suffix}", channel.name)
                         };
                         let icon = if channel.kind == "voice" {
                             app_icon("volume", 16.0)
@@ -11697,6 +11692,15 @@ impl Render for HomeScreen {
                             .gap_1()
                             .child(icon)
                             .child(div().flex_1().child(label))
+                            .child(if voice_count > 0 {
+                                div()
+                                    .text_sm()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .child(voice_count_suffix(voice_count))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            })
                             .child(
                                 if self.hovered_channel.as_deref() == Some(channel.id.as_str()) {
                                     div()
@@ -13725,6 +13729,11 @@ impl Render for HomeScreen {
                                                         .when(grouped, |div| div.py_0p5())
                                                         .relative()
                                                         .w_full()
+                                                        .bg(if screen.is_hovered(&message.id) {
+                                                            rgba(0xffffff08)
+                                                        } else {
+                                                            rgba(0x00000000)
+                                                        })
                                                         .when(ix == 0, |div| div.mt_5())
                                                         .id(format!("row-{}", hover_id))
                                                         .on_hover(cx.listener(
@@ -14530,6 +14539,11 @@ impl Render for HomeScreen {
                                             .when(grouped, |div| div.py_0p5())
                                         .relative()
                                             .w_full()
+                                            .bg(if screen.is_hovered(&message.id) {
+                                                rgba(0xffffff08)
+                                            } else {
+                                                rgba(0x00000000)
+                                            })
                                             .when(ix == 0, |div| div.mt_5())
                                             .id(format!("row-{}", hover_id))
                                             .on_hover(cx.listener(move |screen, hovered, _, cx| {
@@ -15663,6 +15677,11 @@ impl Render for HomeScreen {
                                                             .when(grouped, |div| div.py_0p5())
                                                         .relative()
                                                             .w_full()
+                                                            .bg(if screen.is_hovered(&message.id) {
+                                                                rgba(0xffffff08)
+                                                            } else {
+                                                                rgba(0x00000000)
+                                                            })
                                                             .when(ix == 0, |div| div.mt_5())
                                                             .id(format!("row-{}", hover_id))
                                                             .on_hover(cx.listener(move |screen, hovered, _, cx| {
@@ -16160,6 +16179,11 @@ impl Render for HomeScreen {
                                                         .when(grouped, |div| div.py_0p5())
                                                     .relative()
                                                         .w_full()
+                                                        .bg(if screen.is_hovered(&message.id) {
+                                                            rgba(0xffffff08)
+                                                        } else {
+                                                            rgba(0x00000000)
+                                                        })
                                                         .when(ix == 0, |div| div.mt_5())
                                                         .id(format!("row-{}", hover_id))
                                                         .on_hover(cx.listener(move |screen, hovered, _, cx| {
@@ -16860,8 +16884,8 @@ mod tests {
     #[test]
     fn voice_count_suffix_rules() {
         assert_eq!(voice_count_suffix(0), "");
-        assert_eq!(voice_count_suffix(1), " (1)");
-        assert_eq!(voice_count_suffix(12), " (12)");
+        assert_eq!(voice_count_suffix(1), "1");
+        assert_eq!(voice_count_suffix(12), "12");
     }
 
     #[test]
@@ -17674,6 +17698,7 @@ mod tests {
                     screen.selected_channel_id = Some("chan1".to_string());
                     screen.show_server_tools = false;
                     screen.show_new_server = false;
+                    screen.voice_counts.insert("chan2".to_string(), 2);
 
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
