@@ -127,6 +127,10 @@ pub fn app(state: AppState) -> Router {
                 .delete(servers_api::delete_channel_handler),
         )
         .route(
+            "/servers/{id}/channels/{channel_id}/lock",
+            axum::routing::patch(servers_api::set_channel_lock_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/slowmode",
             axum::routing::patch(servers_api::set_slowmode_handler),
         )

@@ -98,6 +98,8 @@ pub struct ChannelSummary {
     pub topic: String,
     #[serde(default)]
     pub slowmode_seconds: i32,
+    #[serde(default)]
+    pub locked: bool,
 }
 
 pub const PERM_VIEW_CHANNELS: i64 = 1;
@@ -161,6 +163,11 @@ pub struct UpdateCategoryRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetChannelLockRequest {
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

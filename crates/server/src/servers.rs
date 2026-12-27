@@ -1272,6 +1272,88 @@ pub async fn record_channel_send(
     Ok(())
 }
 
+pub async fn is_channel_locked(pool: &PgPool, channel_id: Uuid) -> Result<bool, ServerError> {
+    let locked: Option<Uuid> =
+        sqlx::query_scalar("SELECT channel_id FROM channel_locks WHERE channel_id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(locked.is_some())
+}
+
+pub async fn list_locked_channels(
+    pool: &PgPool,
+    server_id: Uuid,
+) -> Result<std::collections::HashSet<Uuid>, ServerError> {
+    let rows: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT cl.channel_id FROM channel_locks cl JOIN channels c ON c.id = cl.channel_id WHERE c.server_id = $1",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub async fn set_channel_lock(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    locked: bool,
+) -> Result<bool, ServerError> {
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_CHANNELS,
+    )
+    .await?;
+    let channel_server: Option<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    if channel_server != Some(server_id) {
+        return Err(ServerError::ChannelNotFound);
+    }
+    if locked {
+        sqlx::query(
+            "INSERT INTO channel_locks (channel_id, locked_by) VALUES ($1, $2) ON CONFLICT (channel_id) DO UPDATE SET locked_by = EXCLUDED.locked_by, locked_at = now()",
+        )
+        .bind(channel_id)
+        .bind(actor_id)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM channel_locks WHERE channel_id = $1")
+            .bind(channel_id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(locked)
+}
+
+/// Rejects sends to a locked channel unless the actor is a server
+/// owner or admin.
+pub async fn check_channel_lock(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    if !is_channel_locked(pool, channel_id).await? {
+        return Ok(());
+    }
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if membership.role == "owner" || membership.role == "admin" {
+        return Ok(());
+    }
+    Err(ServerError::Validation {
+        field: "locked",
+        message: "channel is locked".to_string(),
+    })
+}
+
 pub async fn send_encrypted_channel_message(
     pool: &PgPool,
     scylla: &scylla::client::session::Session,
@@ -1291,6 +1373,7 @@ pub async fn send_encrypted_channel_message(
     )
     .await?;
     check_slowmode(pool, server_id, channel_id, sender_user_id).await?;
+    check_channel_lock(pool, server_id, channel_id, sender_user_id).await?;
     if ciphertext.is_empty() || ciphertext.len() > 65_536 {
         return Err(ServerError::Validation {
             field: "ciphertext",

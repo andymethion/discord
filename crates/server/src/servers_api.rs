@@ -106,12 +106,20 @@ async fn channel_summary_full(
     let seconds = crate::servers::slowmode_for_channel(&state.pool, channel.id)
         .await
         .map_err(map_server_error)?;
-    Ok(channel_summary_with_slowmode(channel, seconds))
+    let locked = crate::servers::is_channel_locked(&state.pool, channel.id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(channel_summary_with_slowmode(channel, seconds, locked))
 }
 
-fn channel_summary_with_slowmode(channel: &ChannelRecord, slowmode_seconds: i32) -> ChannelSummary {
+fn channel_summary_with_slowmode(
+    channel: &ChannelRecord,
+    slowmode_seconds: i32,
+    locked: bool,
+) -> ChannelSummary {
     ChannelSummary {
         slowmode_seconds,
+        locked,
         ..channel_summary(channel)
     }
 }
@@ -129,6 +137,7 @@ fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
         thread_root_message_id: channel.thread_root_message_id.map(|id| id.to_string()),
         topic: channel.topic.clone(),
         slowmode_seconds: 0,
+        locked: false,
     }
 }
 
@@ -731,6 +740,27 @@ pub async fn create_channel_handler(
     ))
 }
 
+pub async fn set_channel_lock_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::SetChannelLockRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let locked = crate::servers::set_channel_lock(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        request.locked,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(serde_json::json!({
+        "channel_id": channel_id.to_string(),
+        "locked": locked,
+    })))
+}
+
 pub async fn set_slowmode_handler(
     State(state): State<AppState>,
     user: AuthUser,
@@ -763,12 +793,16 @@ pub async fn list_channels(
     let slowmodes = crate::servers::list_slowmodes_for_server(&state.pool, server_id)
         .await
         .map_err(map_server_error)?;
+    let locked_channels = crate::servers::list_locked_channels(&state.pool, server_id)
+        .await
+        .map_err(map_server_error)?;
     Ok(Json(
         channels
             .iter()
             .map(|channel| {
                 let seconds = slowmodes.get(&channel.id).copied().unwrap_or(0);
-                channel_summary_with_slowmode(channel, seconds)
+                let locked = locked_channels.contains(&channel.id);
+                channel_summary_with_slowmode(channel, seconds, locked)
             })
             .collect(),
     ))

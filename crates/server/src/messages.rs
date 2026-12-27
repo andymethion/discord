@@ -93,6 +93,16 @@ pub async fn send_message_with_attachments(
             crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
             other => MessageError::Store(other.to_string()),
         })?;
+    crate::servers::check_channel_lock(pool, server_id, channel_id, author_id)
+        .await
+        .map_err(|error| match error {
+            crate::servers::ServerError::Validation { field, message } => {
+                MessageError::Validation { field, message }
+            }
+            crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+            crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+            other => MessageError::Store(other.to_string()),
+        })?;
 
     for file_id in attachment_ids {
         let file = crate::files::get_file(pool, *file_id).await?;

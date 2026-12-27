@@ -12308,6 +12308,7 @@ mod tests {
             thread_root_message_id: None,
             topic: String::new(),
             slowmode_seconds: 0,
+            locked: false,
         };
         let channels = vec![
             channel("chan1", "général", "text"),
@@ -12831,6 +12832,7 @@ mod tests {
             thread_root_message_id: None,
             topic: String::new(),
             slowmode_seconds: 0,
+            locked: false,
         };
         let channels = vec![
             channel("c1", "général", "text"),
@@ -13309,6 +13311,7 @@ mod tests {
                             thread_root_message_id: None,
                             topic: "Bienvenue à tous !".to_string(),
                             slowmode_seconds: 0,
+                            locked: false,
                         },
                         discord_core::servers::ChannelSummary {
                             id: "chan2".to_string(),
@@ -13322,6 +13325,7 @@ mod tests {
                             thread_root_message_id: None,
                             topic: String::new(),
                             slowmode_seconds: 0,
+                            locked: false,
                         },
                     ];
                     screen.categories = vec![discord_core::servers::CategorySummary {
