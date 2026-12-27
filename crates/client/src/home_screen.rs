@@ -126,6 +126,7 @@ pub struct HomeScreen {
     group_mls_id: Option<String>,
     group_composer: Entity<TextInput>,
     group_name_input: Entity<TextInput>,
+    rename_group_input: Entity<TextInput>,
     group_members_input: Entity<TextInput>,
     group_new_member_input: Entity<TextInput>,
     pending_group_count: usize,
@@ -272,6 +273,7 @@ impl HomeScreen {
             group_mls_id: None,
             group_composer: cx.new(|cx| TextInput::new(cx, "Encrypted group message")),
             group_name_input: cx.new(|cx| TextInput::new(cx, "Group name")),
+            rename_group_input: cx.new(|cx| TextInput::new(cx, "New group name")),
             group_members_input: cx.new(|cx| TextInput::new(cx, "User IDs, separated by commas")),
             group_new_member_input: cx.new(|cx| TextInput::new(cx, "User ID to add")),
             pending_group_count: 0,
@@ -5867,6 +5869,28 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn rename_selected_group(&mut self, cx: &mut Context<Self>) {
+        let Some(group_id) = self.selected_group_id.clone() else {
+            self.status = "select a group first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .rename_group_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::rename_group(&self.server_url, &self.access_token, &group_id, &name) {
+            Ok(renamed) => {
+                if let Some(group) = self.groups.iter_mut().find(|g| g.id == renamed.id) {
+                    *group = renamed;
+                }
+                self.rename_group_input.update(cx, |input, _| input.clear());
+                self.status = "Group renamed".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn remove_member_from_selected_group(&mut self, user_id: String, cx: &mut Context<Self>) {
         let (Some(group_id), Some(group_mls_id)) =
             (self.selected_group_id.clone(), self.group_mls_id.clone())
@@ -9324,6 +9348,22 @@ impl Render for HomeScreen {
                             screen.remove_member_from_selected_group(user_id, cx)
                         }))
                         .child("Leave group"),
+                )
+                .child(labelled_field(
+                    "Rename group to",
+                    self.rename_group_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("rename-group")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .text_center()
+                        .on_click(cx.listener(|screen, _, _, cx| screen.rename_selected_group(cx)))
+                        .child("Rename group"),
                 );
         }
 

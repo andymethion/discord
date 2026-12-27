@@ -794,6 +794,25 @@ pub fn create_group(
     request_json(base_url, "POST", "/groups", Some(&body), Some(access_token))
 }
 
+pub fn rename_group(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    name: &str,
+) -> Result<GroupSummary, String> {
+    let request = discord_core::groups::UpdateGroupRequest {
+        name: name.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        &format!("/groups/{group_id}"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
 pub fn list_groups(base_url: &str, access_token: &str) -> Result<Vec<GroupSummary>, String> {
     request_json(base_url, "GET", "/groups", None, Some(access_token))
 }
@@ -2425,8 +2444,8 @@ mod tests {
         list_pending_channel_welcomes, list_reactions, list_roles, list_server_members,
         list_threads, list_unread_counters, list_user_devices, list_voice_participants, login,
         mark_read, percent_encode, presign_attachment, presign_direct_attachment,
-        remove_channel_member, search_server, search_users, send_encrypted_channel_message,
-        send_group_message, send_message, store_channel_welcome,
+        remove_channel_member, rename_group, search_server, search_users,
+        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2543,6 +2562,20 @@ mod tests {
 
         assert_eq!(created.id, "grp1");
         assert_eq!(created.participant_count, 2);
+    }
+
+    #[test]
+    fn rename_group_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"id":"grp1","name":"Renamed crew","created_by":"user1","participant_count":3}"#,
+        );
+
+        let renamed = rename_group(&base, "token", "grp1", "Renamed crew").unwrap();
+
+        assert_eq!(renamed.id, "grp1");
+        assert_eq!(renamed.name, "Renamed crew");
+        assert_eq!(renamed.participant_count, 3);
     }
 
     #[test]
