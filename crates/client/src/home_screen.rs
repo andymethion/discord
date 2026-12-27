@@ -80,6 +80,8 @@ pub struct HomeScreen {
     rename_role_input: Entity<TextInput>,
     server_icon_path_input: Entity<TextInput>,
     show_new_group: bool,
+    show_new_dm: bool,
+    show_group_manage: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
     new_category_name: Entity<TextInput>,
@@ -246,6 +248,8 @@ impl HomeScreen {
             rename_role_input: cx.new(|cx| TextInput::new(cx, "Role name")),
             server_icon_path_input: cx.new(|cx| TextInput::new(cx, "Server icon file path")),
             show_new_group: false,
+            show_new_dm: false,
+            show_group_manage: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
             new_category_name: cx.new(|cx| TextInput::new(cx, "Category name")),
@@ -11074,20 +11078,42 @@ impl Render for HomeScreen {
             .border_r_1()
             .border_color(rgba(0xffffff22))
             .child(div().text_xl().child("Direct messages"))
-            .child(labelled_field("Username", self.search_input.clone()))
             .child(
                 div()
-                    .id("search-users")
+                    .id("new-dm-toggle")
                     .px_3()
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0x5865f2ff))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.search_users(cx)))
-                    .child("Search"),
-            )
-            .child(direct_results)
-            .child(direct_devices);
+                    .bg(rgba(0xffffff22))
+                    .text_center()
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_new_dm = !screen.show_new_dm;
+                        cx.notify();
+                    }))
+                    .child(if self.show_new_dm {
+                        "Hide new message form"
+                    } else {
+                        "New Message"
+                    }),
+            );
+        if self.show_new_dm {
+            direct_left = direct_left
+                .child(labelled_field("Username", self.search_input.clone()))
+                .child(
+                    div()
+                        .id("search-users")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0x5865f2ff))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.search_users(cx)))
+                        .child("Search"),
+                )
+                .child(direct_results)
+                .child(direct_devices);
+        }
 
         if self.pending_welcome_count > 0 {
             direct_left = direct_left.child(
@@ -11107,7 +11133,7 @@ impl Render for HomeScreen {
             );
         }
 
-        if self.selected_conversation_id.is_some() {
+        if self.selected_conversation_id.is_some() && self.show_new_dm {
             direct_left = direct_left.child(
                 div()
                     .id("add-another-device")
@@ -11295,6 +11321,28 @@ impl Render for HomeScreen {
             .child(group_members_list);
 
         if self.selected_group_id.is_some() {
+            group_left = group_left.child(
+                div()
+                    .id("toggle-group-manage")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .text_center()
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_group_manage = !screen.show_group_manage;
+                        cx.notify();
+                    }))
+                    .child(if self.show_group_manage {
+                        "Hide group settings"
+                    } else {
+                        "Group settings"
+                    }),
+            );
+        }
+
+        if self.selected_group_id.is_some() && self.show_group_manage {
             group_left = group_left
                 .child(labelled_field(
                     "Add member by user ID",
