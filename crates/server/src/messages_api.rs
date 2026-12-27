@@ -35,7 +35,7 @@ fn error(
     )
 }
 
-fn map_message_error(message_error: MessageError) -> (StatusCode, Json<ErrorBody>) {
+pub(crate) fn map_message_error(message_error: MessageError) -> (StatusCode, Json<ErrorBody>) {
     match message_error {
         MessageError::Validation { message, .. } => {
             error(StatusCode::BAD_REQUEST, "validation_failed", message)
@@ -66,7 +66,7 @@ fn map_message_error(message_error: MessageError) -> (StatusCode, Json<ErrorBody
     }
 }
 
-fn summary(message: &MessageRecord) -> MessageSummary {
+pub(crate) fn summary(message: &MessageRecord) -> MessageSummary {
     MessageSummary {
         id: message.id.to_string(),
         channel_id: message.channel_id.to_string(),
@@ -80,6 +80,7 @@ fn summary(message: &MessageRecord) -> MessageSummary {
             .map(|id| id.to_string())
             .collect(),
         reply_to_id: message.reply_to_id.map(|id| id.to_string()),
+        webhook_name: message.webhook_name.clone(),
     }
 }
 

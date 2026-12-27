@@ -92,5 +92,6 @@ pub async fn run_scylla_schema(session: &Session) -> Result<(), scylla::errors::
     add_reply_to_column(session, "discord.group_messages").await?;
     add_edited_at_column(session, "discord.direct_messages").await?;
     add_edited_at_column(session, "discord.group_messages").await?;
+    add_column_if_missing(session, "discord.messages", "webhook_name text").await?;
     Ok(())
 }

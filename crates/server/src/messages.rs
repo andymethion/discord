@@ -35,6 +35,7 @@ pub struct MessageRecord {
     pub deleted_at_ms: Option<i64>,
     pub attachment_ids: Vec<Uuid>,
     pub reply_to_id: Option<Uuid>,
+    pub webhook_name: Option<String>,
 }
 
 pub fn validate_message_body(body: &str) -> Result<String, MessageError> {
@@ -131,6 +132,7 @@ pub async fn send_message_with_attachments(
         body,
         attachment_ids.to_vec(),
         reply_to_id,
+        None,
     )
     .await?;
     for file_id in attachment_ids {
@@ -152,6 +154,53 @@ pub async fn send_message_with_attachments(
             crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
             other => MessageError::Store(other.to_string()),
         })?;
+    Ok(record)
+}
+
+pub async fn send_webhook_message(
+    pool: &PgPool,
+    scylla: &Session,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    webhook_name: &str,
+    content: &str,
+) -> Result<MessageRecord, MessageError> {
+    let body = validate_message_body(content)?;
+    let owner_server_id = require_channel_member(pool, channel_id, actor_id).await?;
+    if owner_server_id != server_id {
+        return Err(MessageError::ChannelNotFound);
+    }
+    crate::servers::check_channel_lock(pool, server_id, channel_id, actor_id)
+        .await
+        .map_err(|error| match error {
+            crate::servers::ServerError::Validation { field, message } => {
+                MessageError::Validation { field, message }
+            }
+            crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+            crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+            other => MessageError::Store(other.to_string()),
+        })?;
+    let record = insert_message_record(
+        scylla,
+        channel_id,
+        actor_id,
+        body,
+        Vec::new(),
+        None,
+        Some(webhook_name.to_string()),
+    )
+    .await?;
+    crate::search_index::index_message(
+        pool,
+        record.id,
+        channel_id,
+        server_id,
+        actor_id,
+        &record.body,
+        record.created_at_ms,
+    )
+    .await?;
     Ok(record)
 }
 
@@ -221,6 +270,7 @@ async fn insert_message_record(
     body: String,
     attachment_ids: Vec<Uuid>,
     reply_to_id: Option<Uuid>,
+    webhook_name: Option<String>,
 ) -> Result<MessageRecord, MessageError> {
     let created_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -233,7 +283,7 @@ async fn insert_message_record(
 
     scylla
         .query_unpaged(
-            "INSERT INTO discord.messages (channel_id, created_at_ms, id, author_id, body, attachment_ids, reply_to_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO discord.messages (channel_id, created_at_ms, id, author_id, body, attachment_ids, reply_to_id, webhook_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 channel_id,
                 created_at_ms,
@@ -242,6 +292,7 @@ async fn insert_message_record(
                 body.clone(),
                 attachment_ids.clone(),
                 reply_to_id,
+                webhook_name.clone(),
             ),
         )
         .await
@@ -257,6 +308,7 @@ async fn insert_message_record(
         deleted_at_ms: None,
         attachment_ids,
         reply_to_id,
+        webhook_name,
     })
 }
 
@@ -320,7 +372,7 @@ pub async fn list_messages(
         Some(before_ms) => {
             scylla
                 .query_unpaged(
-                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id FROM discord.messages WHERE channel_id = ? AND created_at_ms < ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
+                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id, webhook_name FROM discord.messages WHERE channel_id = ? AND created_at_ms < ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
                     (channel_id, before_ms, limit),
                 )
                 .await
@@ -328,7 +380,7 @@ pub async fn list_messages(
         None => {
             scylla
                 .query_unpaged(
-                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id FROM discord.messages WHERE channel_id = ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
+                    "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id, webhook_name FROM discord.messages WHERE channel_id = ? AND deleted_at_ms IS NULL ORDER BY created_at_ms DESC, id DESC LIMIT ? ALLOW FILTERING",
                     (channel_id, limit),
                 )
                 .await
@@ -350,6 +402,7 @@ pub async fn list_messages(
             Option<i64>,
             Option<Vec<Uuid>>,
             Option<Uuid>,
+            Option<String>,
         )>()
         .map_err(|error| MessageError::Store(error.to_string()))?;
 
@@ -365,6 +418,7 @@ pub async fn list_messages(
             deleted_at_ms,
             attachment_ids,
             reply_to_id,
+            webhook_name,
         ) = row.map_err(|error| MessageError::Store(error.to_string()))?;
         messages.push(MessageRecord {
             id,
@@ -376,6 +430,7 @@ pub async fn list_messages(
             deleted_at_ms,
             attachment_ids: attachment_ids.unwrap_or_default(),
             reply_to_id,
+            webhook_name,
         });
     }
     Ok(messages)
@@ -738,7 +793,7 @@ async fn edit_message_record(
 ) -> Result<MessageRecord, MessageError> {
     let rows_result = scylla
         .query_unpaged(
-            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
+            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id, webhook_name FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
             (channel_id, message_id),
         )
         .await
@@ -756,6 +811,7 @@ async fn edit_message_record(
             Option<i64>,
             Option<Vec<Uuid>>,
             Option<Uuid>,
+            Option<String>,
         )>()
         .map_err(|error| MessageError::Store(error.to_string()))?
         .next()
@@ -772,6 +828,7 @@ async fn edit_message_record(
         deleted_at_ms,
         attachment_ids,
         reply_to_id,
+        webhook_name,
     )) = existing
     else {
         return Err(MessageError::MessageNotFound);
@@ -811,6 +868,7 @@ async fn edit_message_record(
         deleted_at_ms: None,
         attachment_ids: attachment_ids.unwrap_or_default(),
         reply_to_id,
+        webhook_name,
     })
 }
 
@@ -850,7 +908,7 @@ async fn delete_message_record(
 ) -> Result<MessageRecord, MessageError> {
     let rows_result = scylla
         .query_unpaged(
-            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
+            "SELECT id, channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, attachment_ids, reply_to_id, webhook_name FROM discord.messages WHERE channel_id = ? AND id = ? ALLOW FILTERING",
             (channel_id, message_id),
         )
         .await
@@ -868,6 +926,7 @@ async fn delete_message_record(
             Option<i64>,
             Option<Vec<Uuid>>,
             Option<Uuid>,
+            Option<String>,
         )>()
         .map_err(|error| MessageError::Store(error.to_string()))?
         .next()
@@ -884,6 +943,7 @@ async fn delete_message_record(
         deleted_at_ms,
         attachment_ids,
         reply_to_id,
+        webhook_name,
     )) = existing
     else {
         return Err(MessageError::MessageNotFound);
@@ -933,6 +993,7 @@ async fn delete_message_record(
         deleted_at_ms: Some(deleted_at_ms),
         attachment_ids: attachment_ids.unwrap_or_default(),
         reply_to_id,
+        webhook_name,
     })
 }
 

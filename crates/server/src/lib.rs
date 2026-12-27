@@ -21,6 +21,7 @@ pub mod servers;
 pub mod servers_api;
 pub mod voice;
 pub mod voice_api;
+pub mod webhooks;
 
 use axum::{routing::get, Json, Router};
 use config::Config;
@@ -324,6 +325,19 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/servers/{id}/channels/{channel_id}/accessible-members",
             axum::routing::get(servers_api::list_accessible_channel_members_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/webhooks",
+            axum::routing::post(webhooks::create_webhook_handler)
+                .get(webhooks::list_webhooks_handler),
+        )
+        .route(
+            "/servers/{id}/channels/{channel_id}/webhooks/{webhook_id}",
+            axum::routing::delete(webhooks::delete_webhook_handler),
+        )
+        .route(
+            "/webhooks/{id}/execute",
+            axum::routing::post(webhooks::execute_webhook_handler),
         )
         .route(
             "/servers/{id}/channels/{channel_id}/members",

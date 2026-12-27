@@ -21,6 +21,8 @@ pub struct MessageSummary {
     pub attachment_ids: Vec<String>,
     #[serde(default)]
     pub reply_to_id: Option<String>,
+    #[serde(default)]
+    pub webhook_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,4 +73,26 @@ pub struct SavedMessageSummary {
     pub context_id: String,
     pub message_id: String,
     pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateWebhookRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebhookSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub name: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatedWebhookSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub name: String,
+    pub created_at_ms: i64,
+    pub token: String,
 }
