@@ -19,7 +19,7 @@ case "$(uname -s)" in
         # LiveKit's libwebrtc is built against the static MSVC runtime
         # (/MT); match it or the link fails with LNK2038 mismatches.
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
-        cargo build --release -p discord-client
+        cargo build --release --features capture -p discord-client
         BIN="target/release/discord-client.exe"
         ;;
     *)
@@ -29,7 +29,7 @@ case "$(uname -s)" in
         if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
             export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
         fi
-        cargo build --release --target "$TARGET" -p discord-client
+        cargo build --release --target "$TARGET" --features capture -p discord-client
         BIN="target/$TARGET/release/discord-client.exe"
         ;;
 esac

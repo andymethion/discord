@@ -16,7 +16,7 @@ case "$ARCH_RAW" in
 esac
 
 echo "== building discord-client $VERSION ($ARCH_RAW) =="
-cargo build --release -p discord-client
+cargo build --release --features capture -p discord-client
 BIN="target/release/discord-client"
 [ -f "$BIN" ] || { echo "release binary not found at $BIN" >&2; exit 1; }
 
@@ -44,7 +44,7 @@ Section: net
 Priority: optional
 Architecture: $DEB_ARCH
 Maintainer: discord contributors
-Depends: libc6, libfontconfig1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1
+Depends: libc6, libfontconfig1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1, libpipewire-0.3-0
 Description: Self-hosted Discord alternative desktop client
  A privacy-first, self-hosted community chat client with end-to-end
  encrypted conversations. Connects to a local discord-server instance.
@@ -69,7 +69,7 @@ Release: 1%{?dist}
 Summary: Self-hosted Discord alternative desktop client
 License: MIT
 Source0: discord-client_${VERSION}_linux-${RPM_ARCH}.tar.gz
-Requires: fontconfig, libwayland-client, libxkbcommon, libxkbcommon-x11, libxcb, vulkan-loader
+Requires: fontconfig, libwayland-client, libxkbcommon, libxkbcommon-x11, libxcb, vulkan-loader, pipewire-libs
 %description
 A privacy-first, self-hosted community chat client with end-to-end
 encrypted conversations.

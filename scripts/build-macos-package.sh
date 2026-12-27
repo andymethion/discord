@@ -15,7 +15,7 @@ if [ -z "$VERSION" ] || [ "$VERSION" = "workspace = true" ]; then
 fi
 
 echo "== building discord-client $VERSION (macOS) =="
-cargo build --release -p discord-client
+cargo build --release --features capture -p discord-client
 BIN="target/release/discord-client"
 [ -f "$BIN" ] || { echo "release binary not found at $BIN" >&2; exit 1; }
 
