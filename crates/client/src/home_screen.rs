@@ -5,7 +5,9 @@ use discord_core::auth::{DeviceSummary, UserSummary};
 use discord_core::conversations::{DirectConversationListItem, DirectMessageSummary};
 use discord_core::groups::{GroupMessageSummary, GroupSummary};
 use discord_core::messages::{MessageSummary, PollSummary};
-use discord_core::servers::{ChannelSummary, MemberSummary, PinnedMessageSummary, ServerSummary};
+use discord_core::servers::{
+    ChannelSummary, InviteListSummary, MemberSummary, PinnedMessageSummary, ServerSummary,
+};
 use gpui::{
     div, rgba, uniform_list, AppContext, Context, Entity, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
@@ -101,6 +103,7 @@ pub struct HomeScreen {
     editing_message_id: Option<String>,
     edit_input: Entity<TextInput>,
     invite_code: Option<String>,
+    invites: Vec<InviteListSummary>,
     mode: HomeMode,
     direct_conversations: Vec<DirectConversationListItem>,
     selected_conversation_id: Option<String>,
@@ -241,6 +244,7 @@ impl HomeScreen {
             editing_message_id: None,
             edit_input: cx.new(|cx| TextInput::new(cx, "Edit message")),
             invite_code: None,
+            invites: Vec::new(),
             mode: HomeMode::default(),
             direct_conversations: Vec::new(),
             selected_conversation_id: None,
@@ -443,6 +447,7 @@ impl HomeScreen {
                         }
                     }
                     self.server_members = members;
+                    self.load_invites();
                     self.load_avatar_images();
                 }
             }
@@ -2422,6 +2427,35 @@ impl HomeScreen {
                     .child("Cancel"),
             )
             .into_any_element()
+    }
+
+    fn load_invites(&mut self) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.invites.clear();
+            return;
+        };
+        if let Ok(invites) =
+            auth_api::list_invites(&self.server_url, &self.access_token, &server_id)
+        {
+            self.invites = invites;
+        } else {
+            self.invites.clear();
+        }
+    }
+
+    fn revoke_invite_action(&mut self, invite_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::revoke_invite(&self.server_url, &self.access_token, &server_id, &invite_id)
+        {
+            Ok(()) => {
+                self.status = "Invite revoked".to_string();
+                self.load_invites();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
     }
 
     fn load_polls(&mut self) {
@@ -6227,6 +6261,7 @@ impl HomeScreen {
             Ok(invite) => {
                 self.status = "Invite created".to_string();
                 self.invite_code = Some(invite.code);
+                self.load_invites();
             }
             Err(error) => self.status = error,
         }
@@ -8058,6 +8093,53 @@ impl Render for HomeScreen {
                         .text_color(rgba(0xffcc66ff))
                         .child(code.clone()),
                 );
+            }
+            for invite in &self.invites {
+                let invite_id = invite.id.clone();
+                let max_label = invite
+                    .max_uses
+                    .map(|uses| format!("/{uses}"))
+                    .unwrap_or_else(|| "/\u{221e}".to_string());
+                let expiry_label = match invite.expires_at_ms {
+                    Some(expires) => format!(" \u{00b7} expires {}", format_time_ms(expires)),
+                    None => String::new(),
+                };
+                let mut invite_row = div().flex().flex_row().items_center().gap_2().child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .text_color(rgba(if invite.revoked {
+                            crate::theme::TEXT_MUTED
+                        } else {
+                            0xa6adc8ff
+                        }))
+                        .child(format!(
+                            "Invite \u{00b7} {} used{max_label}{expiry_label}{}",
+                            invite.used_count,
+                            if invite.revoked {
+                                " \u{00b7} revoked"
+                            } else {
+                                ""
+                            }
+                        )),
+                );
+                if !invite.revoked {
+                    invite_row = invite_row.child(
+                        div()
+                            .id(format!("revoke-invite-{}", invite.id))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.revoke_invite_action(invite_id.clone(), cx)
+                            }))
+                            .child("Revoke"),
+                    );
+                }
+                channel_column = channel_column.child(invite_row);
             }
         }
 

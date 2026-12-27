@@ -341,6 +341,39 @@ pub fn list_channels(
     )
 }
 
+pub fn list_invites(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+) -> Result<Vec<discord_core::servers::InviteListSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/invites"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn revoke_invite(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    invite_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/invites/{invite_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn create_invite(
     base_url: &str,
     access_token: &str,
