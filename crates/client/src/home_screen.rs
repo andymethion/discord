@@ -10461,6 +10461,7 @@ impl Render for HomeScreen {
             "Attach file path (optional)",
             self.attach_path_input.clone(),
         ));
+        group_left = group_left.child(div().flex_1()).child(self.user_panel(cx));
 
         let mut group_main = div().flex_1().h_full().flex().flex_col().child(
             div()
@@ -10976,7 +10977,9 @@ impl Render for HomeScreen {
                     .child(labelled_field(
                         "Attach file path (optional)",
                         self.attach_path_input.clone(),
-                    )),
+                    ))
+                    .child(div().flex_1())
+                    .child(self.user_panel(cx)),
             )
             .child(
                 div()
