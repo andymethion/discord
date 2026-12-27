@@ -11523,6 +11523,30 @@ fn labelled_field(label: &'static str, input: Entity<TextInput>) -> impl IntoEle
 impl Render for HomeScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_fresh_token();
+        let desired_placeholder = match self.mode {
+            HomeMode::Servers => self
+                .selected_channel_id
+                .as_ref()
+                .and_then(|id| self.channels.iter().find(|channel| &channel.id == id))
+                .filter(|channel| channel.kind != "voice")
+                .map(|channel| format!("Message #{}", channel.name))
+                .unwrap_or_else(|| "Message".to_string()),
+            HomeMode::Direct => self
+                .selected_peer
+                .as_ref()
+                .map(|peer| format!("Message @{}", peer.display_name))
+                .unwrap_or_else(|| "Message".to_string()),
+            HomeMode::Groups => "Encrypted group message".to_string(),
+        };
+        let composer = match self.mode {
+            HomeMode::Servers => &self.composer_input,
+            HomeMode::Direct => &self.dm_composer,
+            HomeMode::Groups => &self.group_composer,
+        };
+        if composer.read_with(cx, |input, _| input.placeholder().to_string()) != desired_placeholder
+        {
+            composer.update(cx, |input, _| input.set_placeholder(&desired_placeholder));
+        }
         if self.realtime_key.is_none() {
             self.start_realtime_listener(cx);
         }
