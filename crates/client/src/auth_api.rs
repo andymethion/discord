@@ -2245,6 +2245,20 @@ fn percent_encode(value: &str) -> String {
     encoded
 }
 
+pub fn backfill_search_index(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+) -> Result<discord_core::search::SearchBackfillSummary, String> {
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/search/backfill"),
+        None,
+        Some(access_token),
+    )
+}
+
 pub fn search_server(
     base_url: &str,
     access_token: &str,
@@ -2403,15 +2417,16 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        add_channel_member, add_reaction, assign_channel_category, complete_attachment,
-        create_category, create_channel, create_group, create_role, create_server, delete_message,
-        download_url, edit_message, join_voice_channel, list_categories, list_channel_members,
-        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
-        list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
-        list_server_members, list_threads, list_unread_counters, list_user_devices,
-        list_voice_participants, login, mark_read, percent_encode, presign_attachment,
-        presign_direct_attachment, remove_channel_member, search_server, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
+        add_channel_member, add_reaction, assign_channel_category, backfill_search_index,
+        complete_attachment, create_category, create_channel, create_group, create_role,
+        create_server, delete_message, download_url, edit_message, join_voice_channel,
+        list_categories, list_channel_members, list_direct_conversations,
+        list_encrypted_channel_messages, list_group_messages, list_messages,
+        list_pending_channel_welcomes, list_reactions, list_roles, list_server_members,
+        list_threads, list_unread_counters, list_user_devices, list_voice_participants, login,
+        mark_read, percent_encode, presign_attachment, presign_direct_attachment,
+        remove_channel_member, search_server, search_users, send_encrypted_channel_message,
+        send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2851,6 +2866,15 @@ mod tests {
 
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].body, "deploy the rust binary");
+    }
+
+    #[test]
+    fn backfill_search_index_parses_the_count() {
+        let base = spawn_one_shot_server("200 OK", r#"{"indexed":42}"#);
+
+        let summary = backfill_search_index(&base, "token", "srv1").unwrap();
+
+        assert_eq!(summary.indexed, 42);
     }
 
     #[test]

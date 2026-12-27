@@ -2481,6 +2481,21 @@ impl HomeScreen {
             .into_any_element()
     }
 
+    fn backfill_search_action(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        match auth_api::backfill_search_index(&self.server_url, &self.access_token, &server_id) {
+            Ok(summary) => {
+                self.status = format!("Indexed {} message(s)", summary.indexed);
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_invites(&mut self) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.invites.clear();
@@ -8040,6 +8055,19 @@ impl Render for HomeScreen {
                                 cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)),
                             )
                             .child("Grant access to selected channel"),
+                    )
+                    .child(
+                        div()
+                            .id("backfill-search")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.backfill_search_action(cx)),
+                            )
+                            .child("Rebuild search index"),
                     );
                 for member in &self.channel_members {
                     let member_user_id = member.user_id.clone();
