@@ -2151,17 +2151,11 @@ pub async fn create_thread(
     .bind(parent_channel_id)
     .fetch_optional(pool)
     .await?;
-    let Some((_, parent_server_id, parent_kind, encryption_mode)) = parent else {
+    let Some((_, parent_server_id, parent_kind, _encryption_mode)) = parent else {
         return Err(ServerError::ChannelNotFound);
     };
     if parent_server_id != server_id || (parent_kind != "text" && parent_kind != "forum") {
         return Err(ServerError::ChannelNotFound);
-    }
-    if encryption_mode == "encrypted" {
-        return Err(ServerError::Validation {
-            field: "encryption_mode",
-            message: "threads are not supported on encrypted servers yet".to_string(),
-        });
     }
     if root_message_id.is_some() {
         // Root messages are only recorded as a link; existence in the parent

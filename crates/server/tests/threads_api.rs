@@ -208,7 +208,8 @@ async fn threads_live_inside_channels() {
     assert_eq!(body.as_array().unwrap().len(), 1);
     assert_eq!(body[0]["body"], "in the thread");
 
-    // Threads are not supported on encrypted servers yet.
+    // Threads also work on encrypted servers: the thread is its own
+    // channel row and exchanges encrypted messages like any other channel.
     let (status, body) = call(
         state.clone(),
         "POST",
@@ -230,7 +231,7 @@ async fn threads_live_inside_channels() {
     assert_eq!(status, StatusCode::CREATED);
     let encrypted_channel_id = body["id"].as_str().unwrap().to_string();
 
-    let (status, _) = call(
+    let (status, body) = call(
         state.clone(),
         "POST",
         &format!("/servers/{encrypted_server_id}/channels/{encrypted_channel_id}/threads"),
@@ -238,5 +239,48 @@ async fn threads_live_inside_channels() {
         json!({"title":"Secret thread"}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["kind"], "thread");
+    assert_eq!(body["name"], "Secret thread");
+    assert_eq!(body["parent_id"], encrypted_channel_id.as_str());
+    let encrypted_thread_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{encrypted_server_id}/channels/{encrypted_channel_id}/threads"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let threads = body.as_array().unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0]["id"], encrypted_thread_id.as_str());
+
+    let thread_uri =
+        format!("/servers/{encrypted_server_id}/channels/{encrypted_thread_id}/encrypted-messages");
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &thread_uri,
+        Some(&owner_token),
+        json!({"ciphertext_b64":"Y2lwaGVyLXRleHQ="}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["channel_id"], encrypted_thread_id.as_str());
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &thread_uri,
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = body.as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["ciphertext_b64"], "Y2lwaGVyLXRleHQ=");
 }
