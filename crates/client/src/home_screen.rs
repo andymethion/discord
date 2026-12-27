@@ -1132,7 +1132,7 @@ impl HomeScreen {
                 }
                 return;
             }
-            "poll.created" | "poll.voted" => {
+            "poll.created" | "poll.voted" | "poll.deleted" => {
                 if self.mode == HomeMode::Servers
                     && self.selected_channel_id.as_deref() == Some(event.channel_id.as_str())
                 {
@@ -2516,6 +2516,29 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn delete_poll_action(&mut self, poll_id: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::delete_poll(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &poll_id,
+        ) {
+            Ok(()) => {
+                self.status = "Poll deleted".to_string();
+                self.load_polls();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn poll_card(&self, poll: &PollSummary, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut card = div()
             .flex()
@@ -2579,13 +2602,30 @@ impl HomeScreen {
                     ),
             );
         }
-        card.child(
+        card = card.child(
             div()
                 .text_xs()
                 .text_color(rgba(crate::theme::TEXT_MUTED))
                 .child(format!("{} votes", poll.total_votes)),
-        )
-        .into_any_element()
+        );
+        if poll.created_by == self.current_user_id {
+            let delete_poll_id = poll.id.clone();
+            card = card.child(
+                div()
+                    .id(format!("delete-poll-{}", poll.id))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::DANGER))
+                    .text_xs()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.delete_poll_action(delete_poll_id.clone(), cx)
+                    }))
+                    .child("Delete poll"),
+            );
+        }
+        card.into_any_element()
     }
 
     fn poll_form(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -11301,6 +11341,7 @@ mod tests {
                             channel_id: "chan1".to_string(),
                             message_id: "msg2".to_string(),
                             question: "On valide le déploiement ?".to_string(),
+                            created_by: "user-owner".to_string(),
                             options: vec![
                                 discord_core::messages::PollOptionSummary {
                                     id: "opt1".to_string(),
