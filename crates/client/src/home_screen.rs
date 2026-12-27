@@ -11658,6 +11658,7 @@ impl Render for HomeScreen {
                     .px_3()
                     .py_2()
                     .rounded_md()
+                    .relative()
                     .cursor_pointer()
                     .font_weight(if channel_unread > 0 {
                         gpui::FontWeight::BOLD
@@ -11756,6 +11757,19 @@ impl Render for HomeScreen {
                                     div().into_any_element()
                                 },
                             )
+                    })
+                    .child(if channel_unread > 0 {
+                        div()
+                            .absolute()
+                            .left(gpui::px(0.0))
+                            .top(gpui::px(14.0))
+                            .w(gpui::px(4.0))
+                            .h(gpui::px(8.0))
+                            .rounded_full()
+                            .bg(rgba(0xffffffff))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
                     }),
             );
             if channel.kind == "voice" {
@@ -13773,9 +13787,22 @@ impl Render for HomeScreen {
                                                         .flex_row()
                                                         .gap_3()
                                                         .child(if grouped {
-                                                            div()
-                                                                .w(gpui::px(40.0))
-                                                                .into_any_element()
+                                                            if screen.is_hovered(&message.id) {
+                                                                div()
+                                                                    .w(gpui::px(40.0))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                                            .child(format_time_ms(message.created_at_ms)),
+                                                                    )
+                                                                    .into_any_element()
+                                                            } else {
+                                                                div().w(gpui::px(40.0)).into_any_element()
+                                                            }
                                                         } else {
                                                             screen.avatar_element(
                                                                 &message.sender_user_id,
@@ -14576,7 +14603,22 @@ impl Render for HomeScreen {
                                             .flex_row()
                                             .gap_3()
                                             .child(if grouped {
-                                                div().w(gpui::px(40.0)).into_any_element()
+                                                if screen.is_hovered(&message.id) {
+                                                    div()
+                                                        .w(gpui::px(40.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                                .child(format_time_ms(message.created_at_ms)),
+                                                        )
+                                                        .into_any_element()
+                                                } else {
+                                                    div().w(gpui::px(40.0)).into_any_element()
+                                                }
                                             } else {
                                                 screen.avatar_element(&message.sender_user_id, &author)
                                             })
@@ -15714,7 +15756,22 @@ impl Render for HomeScreen {
                                                             .flex_row()
                                                             .gap_3()
                                                             .child(if grouped {
-                                                                div().w(gpui::px(40.0)).into_any_element()
+                                                                if screen.is_hovered(&message.id) {
+                                                                    div()
+                                                                        .w(gpui::px(40.0))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .child(
+                                                                            div()
+                                                                                .text_xs()
+                                                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                                                .child(format_time_ms(message.created_at_ms)),
+                                                                        )
+                                                                        .into_any_element()
+                                                                } else {
+                                                                    div().w(gpui::px(40.0)).into_any_element()
+                                                                }
                                                             } else {
                                                                 screen.avatar_element(&message.sender_user_id, &author)
                                                             })
@@ -15858,7 +15915,22 @@ impl Render for HomeScreen {
                                                 };
                                                 item = item.child(body_element);
                                                 let avatar = if grouped {
-                                                    div().w(gpui::px(40.0)).into_any_element()
+                                                    if screen.is_hovered(&message.id) {
+                                                        div()
+                                                            .w(gpui::px(40.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                                    .child(format_time_ms(message.created_at_ms)),
+                                                            )
+                                                            .into_any_element()
+                                                    } else {
+                                                        div().w(gpui::px(40.0)).into_any_element()
+                                                    }
                                                 } else {
                                                     screen.avatar_element(&message.author_id, &author_label)
                                                 };
@@ -17720,6 +17792,7 @@ mod tests {
                     screen.show_server_tools = false;
                     screen.show_new_server = false;
                     screen.voice_counts.insert("chan2".to_string(), 2);
+                    screen.unread_counts.insert("channel:chan2".to_string(), 3);
 
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
@@ -17760,6 +17833,28 @@ mod tests {
                         .insert("user2".to_string(), crate::home_screen::now_ms() + 60_000);
                     screen.messages = vec![
                         discord_core::messages::MessageSummary {
+                            id: "msg2".to_string(),
+                            channel_id: "chan1".to_string(),
+                            author_id: "user2".to_string(),
+                            body: "Merci, tout fonctionne parfaitement.".to_string(),
+                            created_at_ms: 3_780_000,
+                            edited_at_ms: Some(3_800_000),
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                            webhook_name: None,
+                        },
+                        discord_core::messages::MessageSummary {
+                            id: "msg3".to_string(),
+                            channel_id: "chan1".to_string(),
+                            author_id: "user-owner".to_string(),
+                            body: "On d\u{00e9}ploie ce soir.".to_string(),
+                            created_at_ms: 3_750_000,
+                            edited_at_ms: None,
+                            attachment_ids: Vec::new(),
+                            reply_to_id: None,
+                            webhook_name: None,
+                        },
+                        discord_core::messages::MessageSummary {
                             id: "msg1".to_string(),
                             channel_id: "chan1".to_string(),
                             author_id: "user-owner".to_string(),
@@ -17767,17 +17862,6 @@ mod tests {
                                 .to_string(),
                             created_at_ms: 3_723_000,
                             edited_at_ms: None,
-                            attachment_ids: Vec::new(),
-                            reply_to_id: None,
-                            webhook_name: None,
-                        },
-                        discord_core::messages::MessageSummary {
-                            id: "msg2".to_string(),
-                            channel_id: "chan1".to_string(),
-                            author_id: "user2".to_string(),
-                            body: "Merci, tout fonctionne parfaitement.".to_string(),
-                            created_at_ms: 3_780_000,
-                            edited_at_ms: Some(3_800_000),
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
                             webhook_name: None,
