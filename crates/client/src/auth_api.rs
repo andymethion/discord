@@ -1454,10 +1454,12 @@ pub fn create_poll(
     channel_id: &str,
     question: &str,
     options: &[String],
+    duration_seconds: Option<i64>,
 ) -> Result<discord_core::messages::PollSummary, String> {
     let request = discord_core::messages::CreatePollRequest {
         question: question.to_string(),
         options: options.to_vec(),
+        duration_seconds,
     };
     let body = to_json(&request)?;
     request_json(

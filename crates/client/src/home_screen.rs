@@ -143,6 +143,7 @@ pub struct HomeScreen {
     polls_by_message: std::collections::HashMap<String, PollSummary>,
     show_poll_form: bool,
     poll_question_input: Entity<TextInput>,
+    poll_duration_input: Entity<TextInput>,
     poll_option_inputs: Vec<Entity<TextInput>>,
     user_statuses: std::collections::HashMap<String, String>,
     avatar_files: std::collections::HashMap<String, String>,
@@ -295,6 +296,7 @@ impl HomeScreen {
             polls_by_message: std::collections::HashMap::new(),
             show_poll_form: false,
             poll_question_input: cx.new(|cx| TextInput::new(cx, "Poll question")),
+            poll_duration_input: cx.new(|cx| TextInput::new(cx, "Duration seconds")),
             poll_option_inputs: (1..=4)
                 .map(|i| cx.new(|cx| TextInput::new(cx, &format!("Option {i}"))))
                 .collect(),
@@ -1437,7 +1439,7 @@ impl HomeScreen {
                         .cloned()
                         .map(|text| {
                             parse_encrypted_poll_create(&text)
-                                .map(|(question, _)| question)
+                                .map(|(question, _, _)| question)
                                 .unwrap_or(text)
                         })
                 }),
@@ -2886,8 +2888,24 @@ impl HomeScreen {
                 options.push(value);
             }
         }
+        let duration_raw = self
+            .poll_duration_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let duration_seconds: Option<i64> = if duration_raw.trim().is_empty() {
+            None
+        } else {
+            match duration_raw.trim().parse::<i64>() {
+                Ok(value) if (1..=604_800).contains(&value) => Some(value),
+                _ => {
+                    self.status = "poll duration must be 1-604800 seconds (or empty)".to_string();
+                    cx.notify();
+                    return;
+                }
+            }
+        };
         if self.selected_server_encrypted() {
-            match encrypted_poll_create_payload(&question, &options) {
+            let expires_at_ms = duration_seconds.map(|duration| now_ms() + duration * 1000);
+            match encrypted_poll_create_payload(&question, &options, expires_at_ms) {
                 Some(payload) => {
                     if self.send_encrypted_payload(payload, cx) {
                         self.show_poll_form = false;
@@ -2914,6 +2932,7 @@ impl HomeScreen {
             &channel_id,
             &question,
             &options,
+            duration_seconds,
         ) {
             Ok(_) => {
                 self.show_poll_form = false;
@@ -2932,6 +2951,16 @@ impl HomeScreen {
     }
 
     fn vote_poll_action(&mut self, poll_id: String, option_id: String, cx: &mut Context<Self>) {
+        let ended = self
+            .polls_by_message
+            .values()
+            .find(|poll| poll.id == poll_id)
+            .is_some_and(|poll| poll_has_ended(poll.expires_at_ms, now_ms()));
+        if ended {
+            self.status = "Poll has ended".to_string();
+            cx.notify();
+            return;
+        }
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -3061,11 +3090,16 @@ impl HomeScreen {
                     ),
             );
         }
+        let ended = poll_has_ended(poll.expires_at_ms, now_ms());
         card = card.child(
             div()
                 .text_xs()
                 .text_color(rgba(crate::theme::TEXT_MUTED))
-                .child(format!("{} votes", poll.total_votes)),
+                .child(if ended {
+                    "Poll ended".to_string()
+                } else {
+                    format!("{} votes", poll.total_votes)
+                }),
         );
         if poll.created_by == self.current_user_id {
             let delete_poll_id = poll.id.clone();
@@ -3101,6 +3135,10 @@ impl HomeScreen {
             .child(labelled_field(
                 "Poll question",
                 self.poll_question_input.clone(),
+            ))
+            .child(labelled_field(
+                "Duration seconds (optional)",
+                self.poll_duration_input.clone(),
             ));
         for input in &self.poll_option_inputs {
             form = form.child(labelled_field("Option", input.clone()));
@@ -7346,7 +7384,11 @@ fn first_unread_render_index(created_desc: &[i64], last_read_ms: i64) -> Option<
         .map(|(position, _)| created_desc.len() - 1 - position)
 }
 
-fn encrypted_poll_create_payload(question: &str, options: &[String]) -> Option<String> {
+fn encrypted_poll_create_payload(
+    question: &str,
+    options: &[String],
+    expires_at_ms: Option<i64>,
+) -> Option<String> {
     let question = question.trim();
     if question.is_empty() || question.chars().count() > 200 {
         return None;
@@ -7363,14 +7405,15 @@ fn encrypted_poll_create_payload(question: &str, options: &[String]) -> Option<S
         }
         labels.push(label.to_string());
     }
-    Some(
-        serde_json::json!({
-            "discord_poll": "create",
-            "question": question,
-            "options": labels,
-        })
-        .to_string(),
-    )
+    let mut payload = serde_json::json!({
+        "discord_poll": "create",
+        "question": question,
+        "options": labels,
+    });
+    if let Some(expires) = expires_at_ms {
+        payload["expires_at_ms"] = serde_json::json!(expires);
+    }
+    Some(payload.to_string())
 }
 
 fn encrypted_poll_vote_payload(poll_message_id: &str, option_index: usize) -> String {
@@ -7382,7 +7425,7 @@ fn encrypted_poll_vote_payload(poll_message_id: &str, option_index: usize) -> St
     .to_string()
 }
 
-fn parse_encrypted_poll_create(text: &str) -> Option<(String, Vec<String>)> {
+fn parse_encrypted_poll_create(text: &str) -> Option<(String, Vec<String>, Option<i64>)> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     if value.get("discord_poll")?.as_str()? != "create" {
         return None;
@@ -7404,7 +7447,11 @@ fn parse_encrypted_poll_create(text: &str) -> Option<(String, Vec<String>)> {
         }
         labels.push(label.to_string());
     }
-    Some((question, labels))
+    let expires_at_ms = value
+        .get("expires_at_ms")
+        .and_then(|v| v.as_i64())
+        .filter(|expires| *expires > 0);
+    Some((question, labels, expires_at_ms))
 }
 
 fn parse_encrypted_poll_vote(text: &str) -> Option<(String, usize)> {
@@ -7420,6 +7467,10 @@ fn parse_encrypted_poll_vote(text: &str) -> Option<(String, usize)> {
     Some((poll, option))
 }
 
+fn poll_has_ended(expires_at_ms: Option<i64>, now_ms: i64) -> bool {
+    expires_at_ms.is_some_and(|expires| now_ms >= expires)
+}
+
 fn build_encrypted_polls(
     messages: &[discord_core::servers::EncryptedChannelMessageSummary],
     plaintext: &std::collections::HashMap<String, String>,
@@ -7429,13 +7480,15 @@ fn build_encrypted_polls(
         messages.iter().collect();
     ordered.sort_by_key(|message| message.created_at_ms);
 
-    let mut creates: std::collections::HashMap<String, (String, Vec<String>, String, String, i64)> =
-        std::collections::HashMap::new();
+    let mut creates: std::collections::HashMap<
+        String,
+        (String, Vec<String>, String, String, i64, Option<i64>),
+    > = std::collections::HashMap::new();
     for message in &ordered {
         let Some(text) = plaintext.get(&message.id) else {
             continue;
         };
-        if let Some((question, options)) = parse_encrypted_poll_create(text) {
+        if let Some((question, options, expires_at_ms)) = parse_encrypted_poll_create(text) {
             creates.insert(
                 message.id.clone(),
                 (
@@ -7444,6 +7497,7 @@ fn build_encrypted_polls(
                     message.sender_user_id.clone(),
                     message.channel_id.clone(),
                     message.created_at_ms,
+                    expires_at_ms,
                 ),
             );
         }
@@ -7458,10 +7512,13 @@ fn build_encrypted_polls(
         let Some((poll_id, option_index)) = parse_encrypted_poll_vote(text) else {
             continue;
         };
-        let Some((_, options, _, _, created_at_ms)) = creates.get(&poll_id) else {
+        let Some((_, options, _, _, created_at_ms, expires_at_ms)) = creates.get(&poll_id) else {
             continue;
         };
         if message.created_at_ms < *created_at_ms || option_index >= options.len() {
+            continue;
+        }
+        if expires_at_ms.is_some_and(|expires| message.created_at_ms >= expires) {
             continue;
         }
         votes
@@ -7471,7 +7528,7 @@ fn build_encrypted_polls(
     }
 
     let mut polls = std::collections::HashMap::new();
-    for (message_id, (question, labels, created_by, channel_id, _)) in creates {
+    for (message_id, (question, labels, created_by, channel_id, _, expires_at_ms)) in creates {
         let poll_votes = votes.get(&message_id);
         let mut options: Vec<PollOptionSummary> = labels
             .iter()
@@ -7504,6 +7561,7 @@ fn build_encrypted_polls(
                 options: std::mem::take(&mut options),
                 total_votes,
                 user_vote_option_id,
+                expires_at_ms,
             },
         );
     }
@@ -12146,8 +12204,8 @@ mod tests {
         forward_targets, group_reactions, guess_content_type, is_continuation,
         is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
         media_toggle_action, newest_scroll_target, oldest_created_ms, parse_encrypted_poll_create,
-        parse_encrypted_poll_vote, parse_inline_markup, quick_move_selection, quick_targets,
-        reply_jump_index, server_unread_totals, sort_members_by_role, switch_draft,
+        parse_encrypted_poll_vote, parse_inline_markup, poll_has_ended, quick_move_selection,
+        quick_targets, reply_jump_index, server_unread_totals, sort_members_by_role, switch_draft,
         thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
         track_action_published, typing_due, unique_download_path, unread_badge_suffix,
         unread_total_for_kind, voice_count_suffix, window_title_text, EnterAction, ForwardTarget,
@@ -12454,11 +12512,24 @@ mod tests {
         let payload = encrypted_poll_create_payload(
             "  On valide ?  ",
             &[" Oui ".to_string(), "Non".to_string()],
+            None,
         )
         .unwrap();
-        let (question, options) = parse_encrypted_poll_create(&payload).unwrap();
+        let (question, options, expires) = parse_encrypted_poll_create(&payload).unwrap();
         assert_eq!(question, "On valide ?");
         assert_eq!(options, vec!["Oui".to_string(), "Non".to_string()]);
+        assert_eq!(expires, None);
+
+        let expiring = encrypted_poll_create_payload(
+            "Q?",
+            &["Oui".to_string(), "Non".to_string()],
+            Some(1_700_000_000_000),
+        )
+        .unwrap();
+        assert_eq!(
+            parse_encrypted_poll_create(&expiring).unwrap().2,
+            Some(1_700_000_000_000)
+        );
 
         let vote = encrypted_poll_vote_payload("msg1", 1);
         assert_eq!(
@@ -12473,9 +12544,10 @@ mod tests {
     #[test]
     fn encrypted_poll_payloads_validate_like_plaintext_polls() {
         assert!(
-            encrypted_poll_create_payload("", &["Oui".to_string(), "Non".to_string()]).is_none()
+            encrypted_poll_create_payload("", &["Oui".to_string(), "Non".to_string()], None)
+                .is_none()
         );
-        assert!(encrypted_poll_create_payload("Q?", &["Oui".to_string()]).is_none());
+        assert!(encrypted_poll_create_payload("Q?", &["Oui".to_string()], None).is_none());
         assert!(encrypted_poll_create_payload(
             "Q?",
             &[
@@ -12484,15 +12556,19 @@ mod tests {
                 "c".to_string(),
                 "d".to_string(),
                 "e".to_string()
-            ]
+            ],
+            None,
+        )
+        .is_none());
+        assert!(encrypted_poll_create_payload(
+            "Q?",
+            &["Oui".to_string(), " oui ".to_string()],
+            None
         )
         .is_none());
         assert!(
-            encrypted_poll_create_payload("Q?", &["Oui".to_string(), " oui ".to_string()])
+            encrypted_poll_create_payload("Q?", &["Oui".to_string(), " ".to_string()], None)
                 .is_none()
-        );
-        assert!(
-            encrypted_poll_create_payload("Q?", &["Oui".to_string(), " ".to_string()]).is_none()
         );
     }
 
@@ -12510,9 +12586,12 @@ mod tests {
                 edited_at_ms: None,
             }
         };
-        let create =
-            encrypted_poll_create_payload("On valide ?", &["Oui".to_string(), "Non".to_string()])
-                .unwrap();
+        let create = encrypted_poll_create_payload(
+            "On valide ?",
+            &["Oui".to_string(), "Non".to_string()],
+            None,
+        )
+        .unwrap();
         let mut plaintext = std::collections::HashMap::new();
         plaintext.insert("m1".to_string(), create);
         plaintext.insert("m2".to_string(), encrypted_poll_vote_payload("m1", 1));
@@ -12569,6 +12648,14 @@ mod tests {
         assert_eq!(unread_badge_suffix(-3), "");
         assert_eq!(unread_badge_suffix(1), " (1)");
         assert_eq!(unread_badge_suffix(42), " (42)");
+    }
+
+    #[test]
+    fn poll_ended_rules() {
+        assert!(!poll_has_ended(None, 1_700_000_000_000));
+        assert!(!poll_has_ended(Some(1_700_000_000_001), 1_700_000_000_000));
+        assert!(poll_has_ended(Some(1_700_000_000_000), 1_700_000_000_000));
+        assert!(poll_has_ended(Some(1_699_999_999_999), 1_700_000_000_000));
     }
 
     #[test]
@@ -13232,6 +13319,7 @@ mod tests {
                             ],
                             total_votes: 3,
                             user_vote_option_id: Some("opt1".to_string()),
+                            expires_at_ms: None,
                         },
                     );
                     screen.unread_boundary_ms = Some(3_723_500);
