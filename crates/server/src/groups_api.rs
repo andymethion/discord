@@ -174,6 +174,28 @@ pub async fn add_member(
     })))
 }
 
+pub async fn rename_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(group_id): Path<Uuid>,
+    Json(request): Json<discord_core::groups::UpdateGroupRequest>,
+) -> ApiResult<Json<discord_core::groups::GroupSummary>> {
+    let group = crate::groups::rename_group_conversation(
+        &state.pool,
+        group_id,
+        user.user_id,
+        &request.name,
+    )
+    .await
+    .map_err(map_group_error)?;
+    Ok(Json(discord_core::groups::GroupSummary {
+        id: group.id.to_string(),
+        name: group.name.clone(),
+        created_by: group.created_by.to_string(),
+        participant_count: group.participant_count.max(0) as usize,
+    }))
+}
+
 pub async fn remove_member(
     State(state): State<AppState>,
     user: AuthUser,

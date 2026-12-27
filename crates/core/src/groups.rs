@@ -16,6 +16,11 @@ pub struct GroupSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateGroupRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddGroupMemberRequest {
     pub user_id: String,
 }

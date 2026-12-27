@@ -237,4 +237,51 @@ async fn group_membership_welcome_and_commit_delivery_over_http() {
     let members = body.as_array().unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0]["user_id"], carol_id.as_str());
+
+    // Any participant can rename the group.
+    let (status, body) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/groups/{group_id}"),
+        Some(&carol_token),
+        json!({"name":"  Renamed club  "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], group_id.as_str());
+    assert_eq!(body["name"], "Renamed club");
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/groups",
+        Some(&carol_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let groups = body.as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["name"], "Renamed club");
+
+    // Non-participants cannot rename, and empty names are rejected.
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/groups/{group_id}"),
+        Some(&bob_token),
+        json!({"name":"Bob club"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/groups/{group_id}"),
+        Some(&carol_token),
+        json!({"name":"   "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

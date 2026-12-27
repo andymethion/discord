@@ -202,6 +202,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(groups_api::create_group).get(groups_api::list_groups),
         )
         .route(
+            "/groups/{id}",
+            axum::routing::patch(groups_api::rename_group),
+        )
+        .route(
             "/groups/pending-welcomes",
             get(groups_api::list_pending_welcomes),
         )

@@ -161,6 +161,28 @@ pub async fn list_groups_for_user(
     Ok(rows)
 }
 
+pub async fn rename_group_conversation(
+    pool: &PgPool,
+    group_id: Uuid,
+    actor_id: Uuid,
+    name: &str,
+) -> Result<GroupListRecord, GroupError> {
+    require_participant(pool, group_id, actor_id).await?;
+    let name = validate_group_name(name)?;
+    sqlx::query("UPDATE group_conversations SET name = $1 WHERE id = $2")
+        .bind(&name)
+        .bind(group_id)
+        .execute(pool)
+        .await?;
+    let record: Option<GroupListRecord> = sqlx::query_as(
+        "SELECT g.id, g.name, g.created_by, COUNT(p.user_id) AS participant_count FROM group_conversations g LEFT JOIN group_participants p ON p.conversation_id = g.id WHERE g.id = $1 GROUP BY g.id, g.name, g.created_by",
+    )
+    .bind(group_id)
+    .fetch_optional(pool)
+    .await?;
+    record.ok_or(GroupError::NotFound)
+}
+
 pub async fn add_group_member(
     pool: &PgPool,
     group_id: Uuid,
