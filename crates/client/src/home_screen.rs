@@ -5929,6 +5929,18 @@ impl HomeScreen {
             return;
         }
 
+        if user_id == self.current_user_id {
+            self.selected_group_id = None;
+            self.group_mls_id = None;
+            self.group_members.clear();
+            self.group_messages.clear();
+            self.group_plaintext.clear();
+            self.stop_realtime();
+            self.refresh_groups();
+            self.status = "You left the group".to_string();
+            cx.notify();
+            return;
+        }
         if let Ok(members) =
             auth_api::list_group_members(&self.server_url, &self.access_token, &group_id)
         {
@@ -9297,6 +9309,21 @@ impl Render for HomeScreen {
                             cx.listener(|screen, _, _, cx| screen.add_member_to_selected_group(cx)),
                         )
                         .child("Add member"),
+                )
+                .child(
+                    div()
+                        .id("leave-group")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::DANGER))
+                        .text_center()
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            let user_id = screen.current_user_id.clone();
+                            screen.remove_member_from_selected_group(user_id, cx)
+                        }))
+                        .child("Leave group"),
                 );
         }
 
