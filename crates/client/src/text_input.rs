@@ -8,6 +8,7 @@ pub struct TextInput {
     content: String,
     cursor: usize,
     placeholder: String,
+    flat: bool,
 }
 
 impl TextInput {
@@ -17,7 +18,15 @@ impl TextInput {
             content: String::new(),
             cursor: 0,
             placeholder: placeholder.to_string(),
+            flat: false,
         }
+    }
+
+    /// Borderless transparent variant for embedding inside a composer pill.
+    pub fn new_flat(cx: &mut Context<Self>, placeholder: &str) -> Self {
+        let mut input = Self::new(cx, placeholder);
+        input.flat = true;
+        input
     }
 
     pub fn content(&self) -> &str {
@@ -100,7 +109,7 @@ impl Focusable for TextInput {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.content.is_empty();
-        div()
+        let mut element = div()
             .id(("text-input", cx.entity_id()))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key))
@@ -111,19 +120,24 @@ impl Render for TextInput {
                 }),
             )
             .w_full()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(gpui::rgba(crate::theme::BG_INPUT))
-            .border_1()
-            .border_color(gpui::rgba(crate::theme::BORDER_STRONG))
             .text_base()
             .text_color(if is_empty {
                 gpui::rgba(crate::theme::TEXT_MUTED)
             } else {
                 gpui::rgba(crate::theme::TEXT)
-            })
-            .child(self.display_text())
+            });
+        element = if self.flat {
+            element.px_1().py_1()
+        } else {
+            element
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(gpui::rgba(crate::theme::BG_INPUT))
+                .border_1()
+                .border_color(gpui::rgba(crate::theme::BORDER_STRONG))
+        };
+        element.child(self.display_text())
     }
 }
 
