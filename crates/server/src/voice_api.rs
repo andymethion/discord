@@ -63,6 +63,42 @@ fn map_server_error(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) 
     }
 }
 
+pub async fn join_dm_voice_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+) -> ApiResult<Json<JoinVoiceResponse>> {
+    let (room_name, token) = crate::voice::mint_dm_voice_token(
+        &state.pool,
+        &state.config,
+        conversation_id,
+        user.user_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(JoinVoiceResponse {
+        livekit_url: state.config.livekit_ws_url.clone(),
+        token,
+        room_name,
+    }))
+}
+
+pub async fn join_group_voice_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(group_id): Path<Uuid>,
+) -> ApiResult<Json<JoinVoiceResponse>> {
+    let (room_name, token) =
+        crate::voice::mint_group_voice_token(&state.pool, &state.config, group_id, user.user_id)
+            .await
+            .map_err(map_server_error)?;
+    Ok(Json(JoinVoiceResponse {
+        livekit_url: state.config.livekit_ws_url.clone(),
+        token,
+        room_name,
+    }))
+}
+
 pub async fn join_voice_handler(
     State(state): State<AppState>,
     user: AuthUser,

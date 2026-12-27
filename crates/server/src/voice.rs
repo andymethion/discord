@@ -37,6 +37,14 @@ pub fn room_name(server_id: Uuid, channel_id: Uuid) -> String {
     format!("server-{server_id}-channel-{channel_id}")
 }
 
+pub fn dm_room_name(conversation_id: Uuid) -> String {
+    format!("dm-{conversation_id}")
+}
+
+pub fn group_room_name(group_id: Uuid) -> String {
+    format!("group-{group_id}")
+}
+
 pub fn mint_livekit_token(
     config: &Config,
     user_id: Uuid,
@@ -98,6 +106,51 @@ async fn username_of(pool: &PgPool, user_id: Uuid) -> Result<String, ServerError
         .fetch_optional(pool)
         .await?;
     username.ok_or(ServerError::MemberNotFound)
+}
+
+pub async fn mint_dm_voice_token(
+    pool: &PgPool,
+    config: &Config,
+    conversation_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(String, String), ServerError> {
+    let is_participant =
+        crate::conversations::user_is_direct_participant(pool, conversation_id, actor_id)
+            .await
+            .map_err(|error| match error {
+                crate::conversations::ConversationError::Database(db_error) => {
+                    ServerError::Database(db_error)
+                }
+                _ => ServerError::Forbidden,
+            })?;
+    if !is_participant {
+        return Err(ServerError::Forbidden);
+    }
+    let username = username_of(pool, actor_id).await?;
+    let room = dm_room_name(conversation_id);
+    let token = mint_livekit_token(config, actor_id, &username, &room)?;
+    Ok((room, token))
+}
+
+pub async fn mint_group_voice_token(
+    pool: &PgPool,
+    config: &Config,
+    group_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(String, String), ServerError> {
+    let is_participant = crate::groups::user_is_group_participant(pool, group_id, actor_id)
+        .await
+        .map_err(|error| match error {
+            crate::groups::GroupError::Database(db_error) => ServerError::Database(db_error),
+            _ => ServerError::Forbidden,
+        })?;
+    if !is_participant {
+        return Err(ServerError::Forbidden);
+    }
+    let username = username_of(pool, actor_id).await?;
+    let room = group_room_name(group_id);
+    let token = mint_livekit_token(config, actor_id, &username, &room)?;
+    Ok((room, token))
 }
 
 pub async fn join_voice_channel(

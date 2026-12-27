@@ -213,6 +213,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(conversations_api::mark_welcome_consumed_handler),
         )
         .route(
+            "/conversations/direct/{id}/voice/token",
+            axum::routing::post(voice_api::join_dm_voice_handler),
+        )
+        .route(
             "/conversations/direct/{id}/pins",
             axum::routing::post(conversations_api::pin_direct_message_handler)
                 .get(conversations_api::list_direct_pins_handler),
@@ -267,6 +271,10 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/groups/{id}/welcomes",
             axum::routing::post(groups_api::store_welcome),
+        )
+        .route(
+            "/groups/{id}/voice/token",
+            axum::routing::post(voice_api::join_group_voice_handler),
         )
         .route(
             "/groups/{id}/pins",
