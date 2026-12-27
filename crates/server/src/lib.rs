@@ -141,6 +141,18 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/servers/{id}/members", get(servers_api::list_members))
         .route(
+            "/servers/{id}/members/{user_id}/ban",
+            axum::routing::post(servers_api::ban_member_handler),
+        )
+        .route(
+            "/servers/{id}/bans",
+            axum::routing::get(servers_api::list_bans_handler),
+        )
+        .route(
+            "/servers/{id}/bans/{user_id}",
+            axum::routing::delete(servers_api::unban_member_handler),
+        )
+        .route(
             "/servers/{id}/members/{user_id}/timeout",
             axum::routing::patch(servers_api::set_member_timeout_handler),
         )

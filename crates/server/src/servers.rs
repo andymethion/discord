@@ -470,6 +470,17 @@ pub async fn join_server_by_invite(
         return Err(ServerError::InvalidInvite);
     };
 
+    let is_banned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM server_bans WHERE server_id = $1 AND user_id = $2)",
+    )
+    .bind(invite.server_id)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if is_banned {
+        return Err(ServerError::Forbidden);
+    }
+
     let already_member: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM server_members WHERE server_id = $1 AND user_id = $2)",
     )
@@ -1722,6 +1733,125 @@ pub async fn require_not_timed_out(
         return Err(ServerError::Forbidden);
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct BanRecord {
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub reason: String,
+    pub banned_by: Uuid,
+    pub created_at_ms: i64,
+}
+
+pub async fn ban_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    target_user_id: Uuid,
+    actor_id: Uuid,
+    reason: &str,
+) -> Result<(), ServerError> {
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_MEMBERS,
+    )
+    .await?;
+    require_not_managing_owner(pool, server_id, target_user_id, actor_id).await?;
+    let actor_ceiling = role_ceiling(pool, server_id, actor_id).await?;
+    if !actor_ceiling.bypass {
+        let target_ceiling = role_ceiling(pool, server_id, target_user_id).await?;
+        if target_ceiling.highest_position >= actor_ceiling.highest_position {
+            return Err(ServerError::Forbidden);
+        }
+    } else {
+        get_server_with_role(pool, server_id, target_user_id).await?;
+    }
+    let reason = reason.trim();
+    if reason.chars().count() > 512 {
+        return Err(ServerError::Validation {
+            field: "reason",
+            message: "must be at most 512 characters".to_string(),
+        });
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO server_bans (server_id, user_id, banned_by, reason) VALUES ($1, $2, $3, $4) ON CONFLICT (server_id, user_id) DO UPDATE SET banned_by = EXCLUDED.banned_by, reason = EXCLUDED.reason",
+    )
+    .bind(server_id)
+    .bind(target_user_id)
+    .bind(actor_id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM server_member_roles WHERE user_id = $1 AND role_id IN (SELECT id FROM roles WHERE server_id = $2)",
+    )
+    .bind(target_user_id)
+    .bind(server_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM channel_members WHERE user_id = $1 AND channel_id IN (SELECT id FROM channels WHERE server_id = $2)",
+    )
+    .bind(target_user_id)
+    .bind(server_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM server_members WHERE server_id = $1 AND user_id = $2")
+        .bind(server_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn unban_member(
+    pool: &PgPool,
+    server_id: Uuid,
+    target_user_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_MEMBERS,
+    )
+    .await?;
+    let result = sqlx::query("DELETE FROM server_bans WHERE server_id = $1 AND user_id = $2")
+        .bind(server_id)
+        .bind(target_user_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::MemberNotFound);
+    }
+    Ok(())
+}
+
+pub async fn list_bans(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<BanRecord>, ServerError> {
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_MEMBERS,
+    )
+    .await?;
+    let rows = sqlx::query_as::<_, BanRecord>(
+        "SELECT b.user_id, u.username, u.display_name, b.reason, b.banned_by, (extract(epoch from b.created_at) * 1000)::bigint AS created_at_ms FROM server_bans b JOIN users u ON u.id = b.user_id WHERE b.server_id = $1 ORDER BY b.created_at DESC, b.user_id",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
 pub async fn send_encrypted_channel_message(

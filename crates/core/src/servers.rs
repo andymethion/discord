@@ -361,3 +361,19 @@ pub struct AuditEntrySummary {
 pub struct SetTimeoutRequest {
     pub timeout_seconds: i64,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BanMemberRequest {
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BanEntrySummary {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub reason: String,
+    pub banned_by: String,
+    pub created_at_ms: i64,
+}

@@ -994,6 +994,73 @@ pub async fn list_members(
     ))
 }
 
+pub async fn ban_member_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_user_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::BanMemberRequest>,
+) -> ApiResult<StatusCode> {
+    crate::servers::ban_member(
+        &state.pool,
+        server_id,
+        target_user_id,
+        user.user_id,
+        &request.reason,
+    )
+    .await
+    .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "member.banned",
+        &target_user_id.to_string(),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unban_member_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_user_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::unban_member(&state.pool, server_id, target_user_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "member.unbanned",
+        &target_user_id.to_string(),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_bans_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::BanEntrySummary>>> {
+    let bans = crate::servers::list_bans(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        bans.into_iter()
+            .map(|ban| discord_core::servers::BanEntrySummary {
+                user_id: ban.user_id.to_string(),
+                username: ban.username,
+                display_name: ban.display_name,
+                reason: ban.reason,
+                banned_by: ban.banned_by.to_string(),
+                created_at_ms: ban.created_at_ms,
+            })
+            .collect(),
+    ))
+}
+
 pub async fn set_member_timeout_handler(
     State(state): State<AppState>,
     user: AuthUser,
