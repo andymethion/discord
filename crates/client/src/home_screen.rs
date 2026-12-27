@@ -6770,6 +6770,14 @@ fn decode_image(bytes: &[u8]) -> Result<std::sync::Arc<gpui::RenderImage>, Strin
 
 /// Total unread across one context kind ("direct", "group", ...)
 /// from the "kind:id" -> count map (for rail badges).
+fn unread_badge_suffix(count: i64) -> String {
+    if count > 0 {
+        format!(" ({count})")
+    } else {
+        String::new()
+    }
+}
+
 fn unread_total_for_kind(counts: &std::collections::HashMap<String, i64>, kind: &str) -> i64 {
     let prefix = format!("{kind}:");
     counts
@@ -8408,10 +8416,12 @@ impl Render for HomeScreen {
                                 .find(|entry| entry.topic.id == thread.id)
                                 .map(|entry| entry.tags.join(", "))
                                 .unwrap_or_default();
+                            let suffix =
+                                unread_badge_suffix(self.unread_for("channel", &thread.id));
                             if tags.is_empty() {
-                                format!("🧵 {}", thread.name)
+                                format!("🧵 {}{suffix}", thread.name)
                             } else {
-                                format!("🧵 {} [{}]", thread.name, tags)
+                                format!("🧵 {} [{tags}]{suffix}", thread.name)
                             }
                         }),
                 );
@@ -11430,10 +11440,10 @@ mod tests {
         parse_encrypted_poll_vote, parse_inline_markup, quick_move_selection, quick_targets,
         reply_jump_index, server_unread_totals, sort_members_by_role, switch_draft,
         thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
-        track_action_published, typing_due, unique_download_path, unread_total_for_kind,
-        voice_count_suffix, window_title_text, EnterAction, ForwardTarget, ForwardTargetKind,
-        HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind,
-        MAX_ATTACHMENT_BYTES,
+        track_action_published, typing_due, unique_download_path, unread_badge_suffix,
+        unread_total_for_kind, voice_count_suffix, window_title_text, EnterAction, ForwardTarget,
+        ForwardTargetKind, HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget,
+        QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -11841,6 +11851,14 @@ mod tests {
         drafts.insert("direct:9".to_string(), "hey".to_string());
         let restored = switch_draft(&mut drafts, None, "", Some("direct:9"));
         assert_eq!(restored, "hey");
+    }
+
+    #[test]
+    fn unread_badge_suffix_rules() {
+        assert_eq!(unread_badge_suffix(0), "");
+        assert_eq!(unread_badge_suffix(-3), "");
+        assert_eq!(unread_badge_suffix(1), " (1)");
+        assert_eq!(unread_badge_suffix(42), " (42)");
     }
 
     #[test]
