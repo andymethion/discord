@@ -588,6 +588,67 @@ async fn channel_polls_create_vote_and_change_vote() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().unwrap().len(), 0);
+
+    // A poll with a one-second duration accepts votes briefly, then closes.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &polls_uri,
+        Some(&owner_token),
+        json!({"question":"Short?","options":["Oui","Non"],"duration_seconds":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(body["expires_at_ms"].as_i64().is_some_and(|v| v > 0));
+    let short_poll_id = body["id"].as_str().unwrap().to_string();
+    let short_option_id = body["options"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("{polls_uri}/{short_poll_id}/vote"),
+        Some(&guest_token),
+        json!({"option_id": short_option_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("{polls_uri}/{short_poll_id}/vote"),
+        Some(&guest_token),
+        json!({"option_id": short_option_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Invalid durations are rejected at creation.
+    for duration_seconds in [-5, 0, 99999999] {
+        let (status, _) = call(
+            state.clone(),
+            "POST",
+            &polls_uri,
+            Some(&owner_token),
+            json!({"question":"Bad?","options":["Oui","Non"],"duration_seconds": duration_seconds}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // Polls without a duration never expire.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &polls_uri,
+        Some(&owner_token),
+        json!({"question":"Forever?","options":["Oui","Non"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(body["expires_at_ms"].is_null());
 }
 
 #[tokio::test]

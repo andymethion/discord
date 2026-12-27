@@ -440,6 +440,7 @@ pub struct PollRecord {
     pub message_id: Uuid,
     pub question: String,
     pub created_by: Uuid,
+    pub expires_at_ms: Option<i64>,
     pub options: Vec<PollOptionRecord>,
     pub total_votes: i64,
     pub user_vote_option_id: Option<Uuid>,
@@ -456,9 +457,10 @@ async fn load_poll_record(
         message_id: Uuid,
         question: String,
         created_by: Uuid,
+        expires_at_ms: Option<i64>,
     }
     let row: Option<PollRow> = sqlx::query_as(
-        "SELECT channel_id, message_id, question, created_by FROM polls WHERE id = $1",
+        "SELECT channel_id, message_id, question, created_by, expires_at_ms FROM polls WHERE id = $1",
     )
     .bind(poll_id)
     .fetch_optional(pool)
@@ -492,10 +494,20 @@ async fn load_poll_record(
         message_id: row.message_id,
         question: row.question,
         created_by: row.created_by,
+        expires_at_ms: row.expires_at_ms,
         options,
         total_votes,
         user_vote_option_id: user_vote,
     })
+}
+
+pub const MAX_POLL_DURATION_SECONDS: i64 = 604_800;
+
+fn poll_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub async fn create_poll(
@@ -506,9 +518,18 @@ pub async fn create_poll(
     actor_id: Uuid,
     question: &str,
     options: &[String],
+    duration_seconds: Option<i64>,
 ) -> Result<PollRecord, MessageError> {
     let question = validate_poll_question(question)?;
     let options = validate_poll_options(options)?;
+    if let Some(duration) = duration_seconds {
+        if !(1..=MAX_POLL_DURATION_SECONDS).contains(&duration) {
+            return Err(MessageError::Validation {
+                field: "duration_seconds",
+                message: format!("must be between 1 and {MAX_POLL_DURATION_SECONDS}"),
+            });
+        }
+    }
     let encryption_mode: Option<String> =
         sqlx::query_scalar("SELECT encryption_mode FROM servers WHERE id = $1")
             .bind(server_id)
@@ -532,15 +553,17 @@ pub async fn create_poll(
     )
     .await?;
     let poll_id = Uuid::now_v7();
+    let expires_at_ms = duration_seconds.map(|duration| message.created_at_ms + duration * 1000);
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO polls (id, channel_id, message_id, question, created_by) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO polls (id, channel_id, message_id, question, created_by, expires_at_ms) VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(poll_id)
     .bind(channel_id)
     .bind(message.id)
     .bind(&question)
     .bind(actor_id)
+    .bind(expires_at_ms)
     .execute(&mut *tx)
     .await?;
     for (position, label) in options.iter().enumerate() {
@@ -575,6 +598,15 @@ pub async fn vote_poll(
     option_id: Uuid,
 ) -> Result<PollRecord, MessageError> {
     let record = get_poll(pool, poll_id, actor_id).await?;
+    if record
+        .expires_at_ms
+        .is_some_and(|expires| poll_now_ms() >= expires)
+    {
+        return Err(MessageError::Validation {
+            field: "poll",
+            message: "poll has ended".to_string(),
+        });
+    }
     if !record.options.iter().any(|option| option.id == option_id) {
         return Err(MessageError::Validation {
             field: "option_id",

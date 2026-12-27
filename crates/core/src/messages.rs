@@ -27,6 +27,8 @@ pub struct MessageSummary {
 pub struct CreatePollRequest {
     pub question: String,
     pub options: Vec<String>,
+    #[serde(default)]
+    pub duration_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +54,8 @@ pub struct PollSummary {
     pub options: Vec<PollOptionSummary>,
     pub total_votes: i64,
     pub user_vote_option_id: Option<String>,
+    #[serde(default)]
+    pub expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

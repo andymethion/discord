@@ -167,6 +167,7 @@ fn poll_summary(record: &crate::messages::PollRecord) -> PollSummary {
             })
             .collect(),
         total_votes: record.total_votes,
+        expires_at_ms: record.expires_at_ms,
         user_vote_option_id: record.user_vote_option_id.map(|id| id.to_string()),
     }
 }
@@ -186,6 +187,7 @@ pub async fn create_poll_handler(
         user.user_id,
         &request.question,
         &request.options,
+        request.duration_seconds,
     )
     .await
     .map_err(map_message_error)?;

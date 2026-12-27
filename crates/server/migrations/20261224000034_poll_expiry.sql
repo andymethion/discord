@@ -1,0 +1,1 @@
+ALTER TABLE polls ADD COLUMN IF NOT EXISTS expires_at_ms BIGINT;
