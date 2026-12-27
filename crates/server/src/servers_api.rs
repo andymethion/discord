@@ -99,6 +99,16 @@ fn created_summary(record: &ServerRecord, role: &str) -> ServerSummary {
     }
 }
 
+async fn channel_summary_full(
+    state: &AppState,
+    channel: &ChannelRecord,
+) -> ApiResult<ChannelSummary> {
+    let seconds = crate::servers::slowmode_for_channel(&state.pool, channel.id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(channel_summary_with_slowmode(channel, seconds))
+}
+
 fn channel_summary_with_slowmode(channel: &ChannelRecord, slowmode_seconds: i32) -> ChannelSummary {
     ChannelSummary {
         slowmode_seconds,
@@ -232,7 +242,7 @@ pub async fn set_channel_topic_handler(
     )
     .await
     .map_err(map_server_error)?;
-    Ok(Json(channel_summary(&channel)))
+    Ok(Json(channel_summary_full(&state, &channel).await?))
 }
 
 pub async fn rename_channel_handler(
@@ -250,7 +260,7 @@ pub async fn rename_channel_handler(
     )
     .await
     .map_err(map_server_error)?;
-    Ok(Json(channel_summary(&channel)))
+    Ok(Json(channel_summary_full(&state, &channel).await?))
 }
 
 pub async fn delete_channel_handler(
@@ -715,7 +725,10 @@ pub async fn create_channel_handler(
     )
     .await
     .map_err(map_server_error)?;
-    Ok((StatusCode::CREATED, Json(channel_summary(&channel))))
+    Ok((
+        StatusCode::CREATED,
+        Json(channel_summary_full(&state, &channel).await?),
+    ))
 }
 
 pub async fn set_slowmode_handler(

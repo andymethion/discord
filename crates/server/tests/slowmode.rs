@@ -229,6 +229,7 @@ async fn slowmode_limits_member_sends_but_not_admins() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["slowmode_seconds"], 10);
     let slow_channel_id = body["id"].as_str().unwrap().to_string();
 
     let (status, body) = call(
