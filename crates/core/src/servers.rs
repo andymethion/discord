@@ -94,6 +94,8 @@ pub struct ChannelSummary {
     pub thread_root_message_id: Option<String>,
     #[serde(default)]
     pub topic: String,
+    #[serde(default)]
+    pub slowmode_seconds: i32,
 }
 
 pub const PERM_VIEW_CHANNELS: i64 = 1;
@@ -157,6 +159,11 @@ pub struct UpdateCategoryRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub position: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetSlowmodeRequest {
+    pub seconds: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

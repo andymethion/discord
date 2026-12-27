@@ -99,6 +99,13 @@ fn created_summary(record: &ServerRecord, role: &str) -> ServerSummary {
     }
 }
 
+fn channel_summary_with_slowmode(channel: &ChannelRecord, slowmode_seconds: i32) -> ChannelSummary {
+    ChannelSummary {
+        slowmode_seconds,
+        ..channel_summary(channel)
+    }
+}
+
 fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
     ChannelSummary {
         id: channel.id.to_string(),
@@ -111,6 +118,7 @@ fn channel_summary(channel: &ChannelRecord) -> ChannelSummary {
         parent_id: channel.parent_id.map(|id| id.to_string()),
         thread_root_message_id: channel.thread_root_message_id.map(|id| id.to_string()),
         topic: channel.topic.clone(),
+        slowmode_seconds: 0,
     }
 }
 
@@ -709,6 +717,27 @@ pub async fn create_channel_handler(
     Ok((StatusCode::CREATED, Json(channel_summary(&channel))))
 }
 
+pub async fn set_slowmode_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::SetSlowmodeRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let seconds = crate::servers::set_slowmode(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+        request.seconds,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(serde_json::json!({
+        "channel_id": channel_id.to_string(),
+        "slowmode_seconds": seconds,
+    })))
+}
+
 pub async fn list_channels(
     State(state): State<AppState>,
     user: AuthUser,
@@ -717,7 +746,18 @@ pub async fn list_channels(
     let channels = list_channels_for_member(&state.pool, server_id, user.user_id)
         .await
         .map_err(map_server_error)?;
-    Ok(Json(channels.iter().map(channel_summary).collect()))
+    let slowmodes = crate::servers::list_slowmodes_for_server(&state.pool, server_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        channels
+            .iter()
+            .map(|channel| {
+                let seconds = slowmodes.get(&channel.id).copied().unwrap_or(0);
+                channel_summary_with_slowmode(channel, seconds)
+            })
+            .collect(),
+    ))
 }
 
 pub async fn list_members(

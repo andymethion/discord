@@ -1130,6 +1130,133 @@ pub struct EncryptedChannelMessageRecord {
     pub edited_at_ms: Option<i64>,
 }
 
+pub const MAX_SLOWMODE_SECONDS: i32 = 21600;
+
+fn slowmode_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub async fn slowmode_for_channel(pool: &PgPool, channel_id: Uuid) -> Result<i32, ServerError> {
+    let seconds: Option<i32> =
+        sqlx::query_scalar("SELECT seconds FROM channel_slowmodes WHERE channel_id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(seconds.unwrap_or(0))
+}
+
+pub async fn list_slowmodes_for_server(
+    pool: &PgPool,
+    server_id: Uuid,
+) -> Result<std::collections::HashMap<Uuid, i32>, ServerError> {
+    let rows: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT cs.channel_id, cs.seconds FROM channel_slowmodes cs JOIN channels c ON c.id = cs.channel_id WHERE c.server_id = $1",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub async fn set_slowmode(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+    seconds: i32,
+) -> Result<i32, ServerError> {
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_CHANNELS,
+    )
+    .await?;
+    let channel_server: Option<Uuid> =
+        sqlx::query_scalar("SELECT server_id FROM channels WHERE id = $1")
+            .bind(channel_id)
+            .fetch_optional(pool)
+            .await?;
+    if channel_server != Some(server_id) {
+        return Err(ServerError::ChannelNotFound);
+    }
+    if !(0..=MAX_SLOWMODE_SECONDS).contains(&seconds) {
+        return Err(ServerError::Validation {
+            field: "seconds",
+            message: format!("must be between 0 and {MAX_SLOWMODE_SECONDS}"),
+        });
+    }
+    if seconds == 0 {
+        sqlx::query("DELETE FROM channel_slowmodes WHERE channel_id = $1")
+            .bind(channel_id)
+            .execute(pool)
+            .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO channel_slowmodes (channel_id, seconds) VALUES ($1, $2) ON CONFLICT (channel_id) DO UPDATE SET seconds = EXCLUDED.seconds, updated_at = now()",
+        )
+        .bind(channel_id)
+        .bind(seconds)
+        .execute(pool)
+        .await?;
+    }
+    Ok(seconds)
+}
+
+/// Enforces a channel's slowmode for one send attempt. Owners and admins
+/// are exempt.
+pub async fn check_slowmode(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    let seconds = slowmode_for_channel(pool, channel_id).await?;
+    if seconds <= 0 {
+        return Ok(());
+    }
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if membership.role == "owner" || membership.role == "admin" {
+        return Ok(());
+    }
+    let last: Option<i64> = sqlx::query_scalar(
+        "SELECT last_sent_at_ms FROM channel_last_sent WHERE channel_id = $1 AND user_id = $2",
+    )
+    .bind(channel_id)
+    .bind(actor_id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(last) = last {
+        let wait_ms = i64::from(seconds) * 1000 - (slowmode_now_ms() - last);
+        if wait_ms > 0 {
+            return Err(ServerError::Validation {
+                field: "slowmode",
+                message: format!("retry in {}s", (wait_ms + 999) / 1000),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub async fn record_channel_send(
+    pool: &PgPool,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    sqlx::query(
+        "INSERT INTO channel_last_sent (channel_id, user_id, last_sent_at_ms) VALUES ($1, $2, $3) ON CONFLICT (channel_id, user_id) DO UPDATE SET last_sent_at_ms = EXCLUDED.last_sent_at_ms",
+    )
+    .bind(channel_id)
+    .bind(actor_id)
+    .bind(slowmode_now_ms())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn send_encrypted_channel_message(
     pool: &PgPool,
     scylla: &scylla::client::session::Session,
@@ -1148,6 +1275,7 @@ pub async fn send_encrypted_channel_message(
         discord_core::servers::PERM_SEND_MESSAGES,
     )
     .await?;
+    check_slowmode(pool, server_id, channel_id, sender_user_id).await?;
     if ciphertext.is_empty() || ciphertext.len() > 65_536 {
         return Err(ServerError::Validation {
             field: "ciphertext",
@@ -1198,6 +1326,7 @@ pub async fn send_encrypted_channel_message(
     for file_id in attachment_ids {
         crate::files::link_file_to_message(pool, *file_id, id).await?;
     }
+    record_channel_send(pool, channel_id, sender_user_id).await?;
 
     Ok(EncryptedChannelMessageRecord {
         id,
