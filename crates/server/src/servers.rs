@@ -209,13 +209,6 @@ pub async fn create_channel_full(
         });
     }
     let name = validate_channel_name(name)?;
-    require_permission(
-        pool,
-        server_id,
-        actor_id,
-        discord_core::servers::PERM_CREATE_INSTANT_INVITE,
-    )
-    .await?;
 
     let mut tx = pool.begin().await?;
 
@@ -423,6 +416,14 @@ pub async fn create_invite(
             message: "must be positive".to_string(),
         });
     }
+
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_CREATE_INSTANT_INVITE,
+    )
+    .await?;
 
     let mut tx = pool.begin().await?;
     let server_row: Option<Uuid> =
