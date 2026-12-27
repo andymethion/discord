@@ -292,7 +292,7 @@ impl HomeScreen {
             forwarding_message: None,
             hovered_message: None,
             revealed_spoilers: std::collections::HashSet::new(),
-            notifications_enabled: true,
+            notifications_enabled: crate::client_notifications::load_notifications_enabled(),
             show_quick_switch: false,
             quick_query_input: cx.new(|cx| TextInput::new(cx, "Jump to...")),
             last_quick_snapshot: String::new(),

@@ -3,6 +3,41 @@ pub fn should_notify(author_id: Option<&str>, current_user_id: &str) -> bool {
     author_id != Some(current_user_id)
 }
 
+/// Parses the persisted notifications preference; anything unreadable
+/// or absent defaults to enabled.
+pub fn parse_notifications_enabled(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| value.get("notifications_enabled").and_then(|v| v.as_bool()))
+        .unwrap_or(true)
+}
+
+pub fn preferences_path() -> std::path::PathBuf {
+    match std::env::var_os("HOME") {
+        Some(home) => std::path::PathBuf::from(home)
+            .join(".config")
+            .join("discord-client")
+            .join("preferences.json"),
+        None => std::env::temp_dir().join("discord-client-preferences.json"),
+    }
+}
+
+pub fn load_notifications_enabled() -> bool {
+    match std::fs::read_to_string(preferences_path()) {
+        Ok(contents) => parse_notifications_enabled(&contents),
+        Err(_) => true,
+    }
+}
+
+pub fn save_notifications_enabled(enabled: bool) {
+    let path = preferences_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let contents = serde_json::json!({ "notifications_enabled": enabled }).to_string();
+    let _ = std::fs::write(path, contents);
+}
+
 /// Same as [`should_notify`], additionally gated by the user's
 /// notification preference.
 pub fn should_notify_with(enabled: bool, author_id: Option<&str>, current_user_id: &str) -> bool {
@@ -38,13 +73,28 @@ pub fn show_notification(context_kind: &str, preview: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{notification_text, should_notify, should_notify_with};
+    use super::{
+        notification_text, parse_notifications_enabled, should_notify, should_notify_with,
+    };
 
     #[test]
     fn own_messages_do_not_notify() {
         assert!(!should_notify(Some("me"), "me"));
         assert!(should_notify(Some("someone-else"), "me"));
         assert!(should_notify(None, "me"));
+    }
+
+    #[test]
+    fn notifications_preference_parsing() {
+        assert!(parse_notifications_enabled(
+            r#"{"notifications_enabled":true}"#
+        ));
+        assert!(!parse_notifications_enabled(
+            r#"{"notifications_enabled":false}"#
+        ));
+        assert!(parse_notifications_enabled("{}"));
+        assert!(parse_notifications_enabled("not json"));
+        assert!(parse_notifications_enabled(r#"{"other":1}"#));
     }
 
     #[test]

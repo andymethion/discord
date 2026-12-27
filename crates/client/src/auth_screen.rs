@@ -50,7 +50,7 @@ impl AuthScreen {
             recovery_input: cx.new(|cx| TextInput::new(cx, "Recovery phrase")),
             profile_name_input: cx.new(|cx| TextInput::new(cx, "Display name")),
             status_input: cx.new(|cx| TextInput::new(cx, "Status")),
-            notifications_enabled: true,
+            notifications_enabled: crate::client_notifications::load_notifications_enabled(),
             avatar_path_input: cx.new(|cx| TextInput::new(cx, "Avatar image file path")),
             device_keys_missing,
             status: initial_status.clone(),
@@ -688,6 +688,9 @@ impl Render for AuthScreen {
                         .bg(rgba(crate::theme::BG_RAISED))
                         .on_click(cx.listener(|screen, _, _, cx| {
                             screen.notifications_enabled = !screen.notifications_enabled;
+                            crate::client_notifications::save_notifications_enabled(
+                                screen.notifications_enabled,
+                            );
                             if let Some(home) = screen.home.clone() {
                                 let enabled = screen.notifications_enabled;
                                 home.update(cx, |home_screen, _| {
