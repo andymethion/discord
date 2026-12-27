@@ -153,6 +153,7 @@ pub struct HomeScreen {
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
     saved_messages: Vec<SavedMessageSummary>,
+    profile_user: Option<MemberSummary>,
     show_saved: bool,
     forwarding_message: Option<ForwardingMessage>,
     forward_channels: Vec<(String, String, bool, Vec<ChannelSummary>)>,
@@ -309,6 +310,7 @@ impl HomeScreen {
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
             saved_messages: Vec::new(),
+            profile_user: None,
             show_saved: false,
             forwarding_message: None,
             forward_channels: Vec::new(),
@@ -534,6 +536,7 @@ impl HomeScreen {
                 member.display_name.clone()
             };
             let online = self.online_users.contains(&member.user_id);
+            let profile_member = member.clone();
             let mut row = div()
                 .flex()
                 .flex_row()
@@ -593,9 +596,14 @@ impl HomeScreen {
                 )
                 .child(
                     div()
+                        .id(format!("profile-open-{}", member.user_id))
                         .flex()
                         .flex_col()
                         .flex_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.open_profile(profile_member.clone(), cx)
+                        }))
                         .child(div().text_sm().child(label.clone()))
                         .child(
                             div()
@@ -711,6 +719,7 @@ impl HomeScreen {
         self.stop_realtime();
         self.channels.clear();
         self.channel_members.clear();
+        self.profile_user = None;
         self.load_channels();
         cx.notify();
     }
@@ -2639,6 +2648,129 @@ impl HomeScreen {
             &self.encrypted_plaintext,
             &self.current_user_id,
         );
+    }
+
+    fn open_profile(&mut self, member: MemberSummary, cx: &mut Context<Self>) {
+        if let Some(file_id) = &member.avatar_file_id {
+            self.avatar_files
+                .insert(member.user_id.clone(), file_id.clone());
+            let file_id = file_id.clone();
+            self.fetch_avatar_image(&file_id);
+        }
+        self.profile_user = Some(member);
+        cx.notify();
+    }
+
+    fn message_profile_user(&mut self, cx: &mut Context<Self>) {
+        let Some(member) = self.profile_user.take() else {
+            return;
+        };
+        let summary = member_to_user_summary(&member);
+        self.enter_direct_mode(cx);
+        self.select_peer(summary, cx);
+    }
+
+    fn profile_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut panel = div()
+            .w(gpui::px(264.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(rgba(crate::theme::BG_PANEL))
+            .border_r_1()
+            .border_color(rgba(crate::theme::BORDER))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("Profile"),
+                    )
+                    .child(
+                        div()
+                            .id("profile-close")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.profile_user = None;
+                                cx.notify();
+                            }))
+                            .child("\u{00d7}"),
+                    ),
+            );
+        let Some(member) = self.profile_user.clone() else {
+            return panel;
+        };
+        let is_me = member.user_id == self.current_user_id;
+        let is_blocked = self.blocked_users.contains(&member.user_id);
+        panel = panel
+            .child(self.avatar_element(&member.user_id, &member.display_name))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(member.display_name.clone()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child(format!("@{}", member.username)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                    .child(format!("Role: {}", member.role)),
+            );
+        if !member.status_text.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                    .child(member.status_text.clone()),
+            );
+        }
+        if !is_me {
+            let message_id = member.user_id.clone();
+            panel = panel.child(
+                div()
+                    .id(format!("profile-message-{message_id}"))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::ACCENT))
+                    .text_center()
+                    .on_click(cx.listener(|screen, _, _, cx| screen.message_profile_user(cx)))
+                    .child("Message"),
+            );
+            let block_id = member.user_id.clone();
+            panel = panel.child(
+                div()
+                    .id(format!("profile-block-{block_id}"))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_RAISED))
+                    .text_center()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.toggle_block_user(block_id.clone(), cx)
+                    }))
+                    .child(if is_blocked { "Unblock" } else { "Block" }),
+            );
+        }
+        panel
     }
 
     fn load_saved_messages(&mut self) {
@@ -7821,6 +7953,16 @@ fn screen_share_next_join_status(capture_included: bool) -> &'static str {
     }
 }
 
+fn member_to_user_summary(member: &MemberSummary) -> UserSummary {
+    UserSummary {
+        id: member.user_id.clone(),
+        email: String::new(),
+        username: member.username.clone(),
+        display_name: member.display_name.clone(),
+        avatar_file_id: member.avatar_file_id.clone(),
+    }
+}
+
 fn media_toggle_action(published: bool, turning_on: bool) -> MediaToggleAction {
     match (published, turning_on) {
         (false, true) => MediaToggleAction::NextJoin,
@@ -9990,12 +10132,17 @@ impl Render for HomeScreen {
 
         let mut group_members_list = div().flex().flex_col().gap_1();
         for member in &self.group_members {
-            let mut row = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().child(member.display_name.clone()));
+            let profile_member = member.clone();
+            let mut row = div().flex().flex_row().items_center().gap_2().child(
+                div()
+                    .id(format!("profile-open-group-{}", member.user_id))
+                    .flex_1()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.open_profile(profile_member.clone(), cx)
+                    }))
+                    .child(member.display_name.clone()),
+            );
             if member.user_id != self.current_user_id {
                 let remove_id = member.user_id.clone();
                 row = row.child(
@@ -11144,6 +11291,11 @@ impl Render for HomeScreen {
             .child(mode_column)
             .child(if self.show_saved {
                 self.saved_panel(cx)
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.profile_user.is_some() {
+                self.profile_panel(cx).into_any_element()
             } else {
                 div().into_any_element()
             })
@@ -12340,14 +12492,15 @@ mod tests {
         first_unread_render_index, format_datetime_ms, format_time_ms, format_typing_summary,
         forward_targets, group_reactions, guess_content_type, is_continuation,
         is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
-        media_toggle_action, newest_scroll_target, oldest_created_ms, parse_encrypted_poll_create,
-        parse_encrypted_poll_vote, parse_inline_markup, poll_has_ended, quick_move_selection,
-        quick_targets, reply_jump_index, screen_share_next_join_status, server_unread_totals,
-        should_auto_rejoin_voice, sort_members_by_role, switch_draft, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due, unique_download_path,
-        unread_badge_suffix, unread_total_for_kind, video_frames_changed, voice_count_suffix,
-        window_title_text, EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
-        InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        media_toggle_action, member_to_user_summary, newest_scroll_target, oldest_created_ms,
+        parse_encrypted_poll_create, parse_encrypted_poll_vote, parse_inline_markup,
+        poll_has_ended, quick_move_selection, quick_targets, reply_jump_index,
+        screen_share_next_join_status, server_unread_totals, should_auto_rejoin_voice,
+        sort_members_by_role, switch_draft, thread_title_from_body, tile_is_speaking,
+        token_expiry_ms, token_refresh_due, typing_due, unique_download_path, unread_badge_suffix,
+        unread_total_for_kind, video_frames_changed, voice_count_suffix, window_title_text,
+        EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, InlineKind,
+        MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -12848,6 +13001,24 @@ mod tests {
             screen_share_next_join_status(false),
             "Screen sharing is not included in this build"
         );
+    }
+
+    #[test]
+    fn member_to_user_summary_carries_identity_fields() {
+        let member = discord_core::servers::MemberSummary {
+            user_id: "u42".to_string(),
+            username: "marie".to_string(),
+            display_name: "Marie Dupont".to_string(),
+            role: "admin".to_string(),
+            status_text: "En reunion".to_string(),
+            avatar_file_id: Some("file7".to_string()),
+        };
+        let user = member_to_user_summary(&member);
+        assert_eq!(user.id, "u42");
+        assert_eq!(user.username, "marie");
+        assert_eq!(user.display_name, "Marie Dupont");
+        assert_eq!(user.avatar_file_id.as_deref(), Some("file7"));
+        assert!(user.email.is_empty());
     }
 
     #[test]
@@ -13474,6 +13645,14 @@ mod tests {
                     }];
                     screen.show_pinned = true;
                     screen.show_saved = true;
+                    screen.profile_user = Some(discord_core::servers::MemberSummary {
+                        user_id: "user2".to_string(),
+                        username: "marie".to_string(),
+                        display_name: "Marie Dupont".to_string(),
+                        role: "member".to_string(),
+                        avatar_file_id: None,
+                        status_text: "En reunion".to_string(),
+                    });
                     screen.saved_messages = vec![discord_core::messages::SavedMessageSummary {
                         kind: "channel".to_string(),
                         context_id: "chan1".to_string(),
