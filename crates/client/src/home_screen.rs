@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{DeviceSummary, UserSummary};
 use discord_core::conversations::{DirectConversationListItem, DirectMessageSummary};
 use discord_core::groups::{GroupMessageSummary, GroupSummary};
-use discord_core::messages::{MessageSummary, PollSummary};
+use discord_core::messages::{MessageSummary, PollOptionSummary, PollSummary};
 use discord_core::servers::{
     ChannelSummary, InviteListSummary, MemberSummary, PinnedMessageSummary, ServerSummary,
 };
@@ -1358,7 +1358,16 @@ impl HomeScreen {
                 .iter()
                 .find(|message| message.id == target_id)
                 .map(|message| message.body.clone())
-                .or_else(|| self.encrypted_plaintext.get(target_id).cloned()),
+                .or_else(|| {
+                    self.encrypted_plaintext
+                        .get(target_id)
+                        .cloned()
+                        .map(|text| {
+                            parse_encrypted_poll_create(&text)
+                                .map(|(question, _)| question)
+                                .unwrap_or(text)
+                        })
+                }),
         }
     }
 
@@ -1600,6 +1609,7 @@ impl HomeScreen {
                 let added =
                     append_older_page(&mut self.messages, page, |m: &MessageSummary| m.id.as_str());
                 self.history_exhausted = added == 0;
+                self.rebuild_encrypted_polls();
                 self.status = if added == 0 {
                     "No older messages".to_string()
                 } else {
@@ -2478,9 +2488,17 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn rebuild_encrypted_polls(&mut self) {
+        self.polls_by_message = build_encrypted_polls(
+            &self.encrypted_messages,
+            &self.encrypted_plaintext,
+            &self.current_user_id,
+        );
+    }
+
     fn load_polls(&mut self) {
         if self.selected_server_encrypted() {
-            self.polls_by_message.clear();
+            self.rebuild_encrypted_polls();
             return;
         }
         let (Some(server_id), Some(channel_id)) = (
@@ -2526,6 +2544,27 @@ impl HomeScreen {
                 options.push(value);
             }
         }
+        if self.selected_server_encrypted() {
+            match encrypted_poll_create_payload(&question, &options) {
+                Some(payload) => {
+                    if self.send_encrypted_payload(payload, cx) {
+                        self.show_poll_form = false;
+                        self.poll_question_input
+                            .update(cx, |input, _| input.clear());
+                        for input in &self.poll_option_inputs {
+                            input.update(cx, |input, _| input.clear());
+                        }
+                        self.status = "Poll created".to_string();
+                        self.rebuild_encrypted_polls();
+                    }
+                }
+                None => {
+                    self.status = "check the poll question and options".to_string();
+                }
+            }
+            cx.notify();
+            return;
+        }
         match auth_api::create_poll(
             &self.server_url,
             &self.access_token,
@@ -2557,6 +2596,22 @@ impl HomeScreen {
         ) else {
             return;
         };
+        if self.selected_server_encrypted() {
+            match option_id.parse::<usize>() {
+                Ok(option_index) => {
+                    if self.send_encrypted_payload(
+                        encrypted_poll_vote_payload(&poll_id, option_index),
+                        cx,
+                    ) {
+                        self.status = "Vote recorded".to_string();
+                        self.rebuild_encrypted_polls();
+                    }
+                }
+                Err(_) => self.status = "invalid poll option".to_string(),
+            }
+            cx.notify();
+            return;
+        }
         match auth_api::vote_poll(
             &self.server_url,
             &self.access_token,
@@ -2581,6 +2636,10 @@ impl HomeScreen {
         ) else {
             return;
         };
+        if self.selected_server_encrypted() {
+            self.delete_encrypted_message_action(poll_id, cx);
+            return;
+        }
         match auth_api::delete_poll(
             &self.server_url,
             &self.access_token,
@@ -4050,6 +4109,7 @@ impl HomeScreen {
         self.load_reactions_for("channel", &channel_id);
         self.mark_context_read("channel", &channel_id, latest_encrypted);
         self.encrypted_plaintext = plaintext;
+        self.rebuild_encrypted_polls();
     }
 
     fn save_encrypted_edit(&mut self, cx: &mut Context<Self>) {
@@ -4135,6 +4195,68 @@ impl HomeScreen {
             Err(error) => self.status = error,
         }
         cx.notify();
+    }
+
+    fn send_encrypted_payload(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        let (Some(server_id), Some(channel_id), Some(group_mls_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+            self.channel_mls_id.clone(),
+        ) else {
+            self.status = "encrypted channel group is not available yet".to_string();
+            cx.notify();
+            return false;
+        };
+        let provider =
+            match crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path()) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    self.status = format!("MLS storage unavailable: {error}");
+                    cx.notify();
+                    return false;
+                }
+            };
+        let Some(signer) = self.current_signer(&provider) else {
+            cx.notify();
+            return false;
+        };
+        let ciphertext = match crate::mls_session::encrypt_direct(
+            &provider,
+            &group_mls_id,
+            &signer,
+            text.as_bytes(),
+        ) {
+            Ok(ciphertext) => ciphertext,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return false;
+            }
+        };
+        match auth_api::send_encrypted_channel_message_with_attachments(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &ciphertext,
+            &[],
+            None,
+        ) {
+            Ok(sent) => {
+                self.encrypted_plaintext.insert(sent.id.clone(), text);
+                self.encrypted_messages.insert(0, sent);
+                self.scroll_to_newest(
+                    &self.encrypted_messages_scroll,
+                    self.encrypted_messages.len(),
+                );
+                true
+            }
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                false
+            }
+        }
     }
 
     fn send_encrypted_current_message(&mut self, cx: &mut Context<Self>) {
@@ -6615,6 +6737,170 @@ fn first_unread_render_index(created_desc: &[i64], last_read_ms: i64) -> Option<
         .rev()
         .find(|(_, created_ms)| **created_ms > last_read_ms)
         .map(|(position, _)| created_desc.len() - 1 - position)
+}
+
+fn encrypted_poll_create_payload(question: &str, options: &[String]) -> Option<String> {
+    let question = question.trim();
+    if question.is_empty() || question.chars().count() > 200 {
+        return None;
+    }
+    if options.len() < 2 || options.len() > 4 {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut labels = Vec::new();
+    for option in options {
+        let label = option.trim();
+        if label.is_empty() || label.chars().count() > 80 || !seen.insert(label.to_lowercase()) {
+            return None;
+        }
+        labels.push(label.to_string());
+    }
+    Some(
+        serde_json::json!({
+            "discord_poll": "create",
+            "question": question,
+            "options": labels,
+        })
+        .to_string(),
+    )
+}
+
+fn encrypted_poll_vote_payload(poll_message_id: &str, option_index: usize) -> String {
+    serde_json::json!({
+        "discord_poll": "vote",
+        "poll": poll_message_id,
+        "option": option_index,
+    })
+    .to_string()
+}
+
+fn parse_encrypted_poll_create(text: &str) -> Option<(String, Vec<String>)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("discord_poll")?.as_str()? != "create" {
+        return None;
+    }
+    let question = value.get("question")?.as_str()?.trim().to_string();
+    if question.is_empty() || question.chars().count() > 200 {
+        return None;
+    }
+    let raw_options = value.get("options")?.as_array()?;
+    if raw_options.len() < 2 || raw_options.len() > 4 {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut labels = Vec::new();
+    for raw in raw_options {
+        let label = raw.as_str()?.trim();
+        if label.is_empty() || label.chars().count() > 80 || !seen.insert(label.to_lowercase()) {
+            return None;
+        }
+        labels.push(label.to_string());
+    }
+    Some((question, labels))
+}
+
+fn parse_encrypted_poll_vote(text: &str) -> Option<(String, usize)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("discord_poll")?.as_str()? != "vote" {
+        return None;
+    }
+    let poll = value.get("poll")?.as_str()?.trim().to_string();
+    if poll.is_empty() {
+        return None;
+    }
+    let option = usize::try_from(value.get("option")?.as_u64()?).ok()?;
+    Some((poll, option))
+}
+
+fn build_encrypted_polls(
+    messages: &[discord_core::servers::EncryptedChannelMessageSummary],
+    plaintext: &std::collections::HashMap<String, String>,
+    current_user_id: &str,
+) -> std::collections::HashMap<String, PollSummary> {
+    let mut ordered: Vec<&discord_core::servers::EncryptedChannelMessageSummary> =
+        messages.iter().collect();
+    ordered.sort_by_key(|message| message.created_at_ms);
+
+    let mut creates: std::collections::HashMap<String, (String, Vec<String>, String, String, i64)> =
+        std::collections::HashMap::new();
+    for message in &ordered {
+        let Some(text) = plaintext.get(&message.id) else {
+            continue;
+        };
+        if let Some((question, options)) = parse_encrypted_poll_create(text) {
+            creates.insert(
+                message.id.clone(),
+                (
+                    question,
+                    options,
+                    message.sender_user_id.clone(),
+                    message.channel_id.clone(),
+                    message.created_at_ms,
+                ),
+            );
+        }
+    }
+
+    let mut votes: std::collections::HashMap<String, std::collections::HashMap<String, usize>> =
+        std::collections::HashMap::new();
+    for message in &ordered {
+        let Some(text) = plaintext.get(&message.id) else {
+            continue;
+        };
+        let Some((poll_id, option_index)) = parse_encrypted_poll_vote(text) else {
+            continue;
+        };
+        let Some((_, options, _, _, created_at_ms)) = creates.get(&poll_id) else {
+            continue;
+        };
+        if message.created_at_ms < *created_at_ms || option_index >= options.len() {
+            continue;
+        }
+        votes
+            .entry(poll_id)
+            .or_default()
+            .insert(message.sender_user_id.clone(), option_index);
+    }
+
+    let mut polls = std::collections::HashMap::new();
+    for (message_id, (question, labels, created_by, channel_id, _)) in creates {
+        let poll_votes = votes.get(&message_id);
+        let mut options: Vec<PollOptionSummary> = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| PollOptionSummary {
+                id: index.to_string(),
+                label: label.clone(),
+                votes: poll_votes
+                    .map(|by_sender| {
+                        by_sender
+                            .values()
+                            .filter(|choice| **choice == index)
+                            .count() as i64
+                    })
+                    .unwrap_or(0),
+            })
+            .collect();
+        let total_votes: i64 = options.iter().map(|option| option.votes).sum();
+        let user_vote_option_id = poll_votes
+            .and_then(|by_sender| by_sender.get(current_user_id))
+            .map(|index| index.to_string());
+        polls.insert(
+            message_id.clone(),
+            PollSummary {
+                id: message_id.clone(),
+                channel_id,
+                message_id,
+                question,
+                created_by,
+                options: std::mem::take(&mut options),
+                total_votes,
+                user_vote_option_id,
+            },
+        );
+    }
+    polls
 }
 
 fn day_number(ms: i64) -> i64 {
@@ -10057,6 +10343,15 @@ impl Render for HomeScreen {
                                                         .unwrap_or_else(|| {
                                                             "[encrypted message]".to_string()
                                                         });
+                                                    if parse_encrypted_poll_vote(&body).is_some() {
+                                                        items.push(
+                                                            div().id(format!(
+                                                                "poll-vote-{}",
+                                                                message.id
+                                                            )),
+                                                        );
+                                                        continue;
+                                                    }
                                                                                                         let quote = screen.quote_element("channel", message.reply_to_id.as_deref(), cx);
                                                                                                         let chips = screen.reaction_row(
                                                         "channel",
@@ -10102,7 +10397,12 @@ impl Render for HomeScreen {
                                                     let dbl_body = body.clone();
                                                     let render_body = dbl_body.clone();
                                                     let dbl_id = message.id.clone();
-                                                    let body_element: gpui::AnyElement = if message.sender_user_id == screen.current_user_id {
+                                                    let is_poll = screen.polls_by_message.contains_key(&message.id);
+                                                    let body_element: gpui::AnyElement = if let Some(poll) =
+                                                        screen.polls_by_message.get(&message.id).cloned()
+                                                    {
+                                                        screen.poll_card(&poll, cx)
+                                                    } else if message.sender_user_id == screen.current_user_id {
                                                         div()
                                                             .id(format!("body-{}", message.id))
                                                             .cursor_pointer()
@@ -10123,6 +10423,7 @@ impl Render for HomeScreen {
                                                         content = content.child(screen.attachment_element(file_id, screen.channel_mls_id.clone(), cx));
                                                     }
                                                     content = content.child(chips);
+                                                    if !is_poll {
                                                     let copy_id = message.id.clone();
                                                     let copy_body = screen.encrypted_plaintext.get(&message.id).cloned().unwrap_or_default();
                                                     let forward_body = copy_body.clone();
@@ -10207,8 +10508,9 @@ impl Render for HomeScreen {
                                                                             .child("Forward"),
                                                                     ),
                                                         );
+                                                    }
 
-                                    if screen.can_manage_pins() && screen.is_hovered(&message.id) {
+                                    if screen.can_manage_pins() && screen.is_hovered(&message.id) && !is_poll {
                                         let pin_id = message.id.clone();
                                         content = content.child(
                                             div()
@@ -10235,7 +10537,7 @@ impl Render for HomeScreen {
                                                 ),
                                         );
                                     }
-                                    if screen.is_hovered(&message.id) {
+                                    if screen.is_hovered(&message.id) && !is_poll {
                                         let thread_message_id = message.id.clone();
                                         let thread_body = screen
                                             .encrypted_plaintext
@@ -10267,7 +10569,7 @@ impl Render for HomeScreen {
                                                 ),
                                         );
                                     }
-                                    if message.sender_user_id == screen.current_user_id && screen.is_hovered(&message.id) {
+                                    if message.sender_user_id == screen.current_user_id && screen.is_hovered(&message.id) && !is_poll {
                                         if screen.editing_message_id.as_deref()
                                             == Some(message.id.as_str())
                                         {
@@ -10850,7 +11152,7 @@ impl Render for HomeScreen {
                                 })
                                 .child(self.forward_picker(cx))
                                 .child(
-                                    if self.show_poll_form && !self.selected_server_encrypted() {
+                                    if self.show_poll_form {
                                         self.poll_form(cx).into_any_element()
                                     } else {
                                         div().into_any_element()
@@ -10904,14 +11206,8 @@ impl Render for HomeScreen {
                                                 .cursor_pointer()
                                                 .bg(rgba(0xffffff22))
                                                 .on_click(cx.listener(|screen, _, _, cx| {
-                                                    if screen.selected_server_encrypted() {
-                                                        screen.status =
-                                                            "Polls are not available on encrypted servers yet"
-                                                                .to_string();
-                                                    } else {
-                                                        screen.show_poll_form =
-                                                            !screen.show_poll_form;
-                                                    }
+                                                    screen.show_poll_form =
+                                                        !screen.show_poll_form;
                                                     cx.notify();
                                                 }))
                                                 .child("Poll"),
@@ -10981,18 +11277,19 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, attachment_too_large,
-        auto_load_fires, category_move_label, channel_in_collapsed_category, day_header_label,
-        day_number, decode_image, dropped_attachment_path, edited_suffix, enter_action,
+        auto_load_fires, build_encrypted_polls, category_move_label, channel_in_collapsed_category,
+        day_header_label, day_number, decode_image, dropped_attachment_path, edited_suffix,
+        encrypted_poll_create_payload, encrypted_poll_vote_payload, enter_action,
         first_unread_render_index, format_datetime_ms, format_time_ms, format_typing_summary,
         forward_targets, group_reactions, guess_content_type, is_continuation,
         is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
-        media_toggle_action, newest_scroll_target, oldest_created_ms, parse_inline_markup,
-        quick_move_selection, quick_targets, reply_jump_index, server_unread_totals,
-        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
-        token_refresh_due, track_action_published, typing_due, unique_download_path,
-        unread_total_for_kind, voice_count_suffix, window_title_text, EnterAction, ForwardTarget,
-        ForwardTargetKind, HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget,
-        QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        media_toggle_action, newest_scroll_target, oldest_created_ms, parse_encrypted_poll_create,
+        parse_encrypted_poll_vote, parse_inline_markup, quick_move_selection, quick_targets,
+        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
+        unique_download_path, unread_total_for_kind, voice_count_suffix, window_title_text,
+        EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, InlineKind,
+        MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -11265,6 +11562,99 @@ mod tests {
         assert_eq!(enter_action(false, false, false), EnterAction::None);
         assert_eq!(enter_action(true, true, false), EnterAction::None);
         assert_eq!(enter_action(true, false, true), EnterAction::None);
+    }
+
+    #[test]
+    fn encrypted_poll_payloads_round_trip() {
+        let payload = encrypted_poll_create_payload(
+            "  On valide ?  ",
+            &[" Oui ".to_string(), "Non".to_string()],
+        )
+        .unwrap();
+        let (question, options) = parse_encrypted_poll_create(&payload).unwrap();
+        assert_eq!(question, "On valide ?");
+        assert_eq!(options, vec!["Oui".to_string(), "Non".to_string()]);
+
+        let vote = encrypted_poll_vote_payload("msg1", 1);
+        assert_eq!(
+            parse_encrypted_poll_vote(&vote),
+            Some(("msg1".to_string(), 1))
+        );
+        assert_eq!(parse_encrypted_poll_vote(&payload), None);
+        assert_eq!(parse_encrypted_poll_create("hello"), None);
+        assert_eq!(parse_encrypted_poll_create(&vote), None);
+    }
+
+    #[test]
+    fn encrypted_poll_payloads_validate_like_plaintext_polls() {
+        assert!(
+            encrypted_poll_create_payload("", &["Oui".to_string(), "Non".to_string()]).is_none()
+        );
+        assert!(encrypted_poll_create_payload("Q?", &["Oui".to_string()]).is_none());
+        assert!(encrypted_poll_create_payload(
+            "Q?",
+            &[
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "d".to_string(),
+                "e".to_string()
+            ]
+        )
+        .is_none());
+        assert!(
+            encrypted_poll_create_payload("Q?", &["Oui".to_string(), " oui ".to_string()])
+                .is_none()
+        );
+        assert!(
+            encrypted_poll_create_payload("Q?", &["Oui".to_string(), " ".to_string()]).is_none()
+        );
+    }
+
+    #[test]
+    fn encrypted_polls_aggregate_the_latest_vote_per_sender() {
+        let message = |id: &str, sender: &str, created: i64| {
+            discord_core::servers::EncryptedChannelMessageSummary {
+                id: id.to_string(),
+                channel_id: "chan1".to_string(),
+                sender_user_id: sender.to_string(),
+                ciphertext_b64: String::new(),
+                created_at_ms: created,
+                attachment_ids: Vec::new(),
+                reply_to_id: None,
+                edited_at_ms: None,
+            }
+        };
+        let create =
+            encrypted_poll_create_payload("On valide ?", &["Oui".to_string(), "Non".to_string()])
+                .unwrap();
+        let mut plaintext = std::collections::HashMap::new();
+        plaintext.insert("m1".to_string(), create);
+        plaintext.insert("m2".to_string(), encrypted_poll_vote_payload("m1", 1));
+        plaintext.insert("m3".to_string(), encrypted_poll_vote_payload("m1", 0));
+        plaintext.insert("m4".to_string(), encrypted_poll_vote_payload("m1", 1));
+        plaintext.insert("m5".to_string(), encrypted_poll_vote_payload("ghost", 0));
+        plaintext.insert("m6".to_string(), encrypted_poll_vote_payload("m1", 9));
+        plaintext.insert("m7".to_string(), "ordinary chatter".to_string());
+        let messages = vec![
+            message("m7", "bob", 700),
+            message("m6", "bob", 600),
+            message("m5", "carol", 500),
+            message("m4", "alice", 400),
+            message("m3", "alice", 300),
+            message("m2", "bob", 200),
+            message("m1", "alice", 100),
+        ];
+        let polls = build_encrypted_polls(&messages, &plaintext, "bob");
+        let poll = polls.get("m1").expect("poll rebuilt from payload");
+        assert_eq!(poll.question, "On valide ?");
+        assert_eq!(poll.created_by, "alice");
+        assert_eq!(poll.options.len(), 2);
+        assert_eq!(poll.options[0].label, "Oui");
+        assert_eq!(poll.options[0].votes, 0);
+        assert_eq!(poll.options[1].votes, 2);
+        assert_eq!(poll.total_votes, 2);
+        assert_eq!(poll.user_vote_option_id.as_deref(), Some("1"));
     }
 
     #[test]
