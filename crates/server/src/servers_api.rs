@@ -269,6 +269,14 @@ pub async fn rename_channel_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "channel.renamed",
+        &channel.name,
+    )
+    .await;
     Ok(Json(channel_summary_full(&state, &channel).await?))
 }
 
@@ -280,6 +288,14 @@ pub async fn delete_channel_handler(
     delete_channel(&state.pool, server_id, channel_id, user.user_id)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "channel.deleted",
+        &channel_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -542,6 +558,14 @@ pub async fn assign_role_handler(
     crate::servers::assign_role_to_member(&state.pool, server_id, target_id, user.user_id, role_id)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "member.role_assigned",
+        &role_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::CREATED)
 }
 
@@ -559,6 +583,14 @@ pub async fn remove_role_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "member.role_removed",
+        &role_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -734,9 +766,41 @@ pub async fn create_channel_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "channel.created",
+        &channel.name,
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(channel_summary_full(&state, &channel).await?),
+    ))
+}
+
+pub async fn list_audit_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::AuditEntrySummary>>> {
+    let entries = crate::servers::list_audit_entries(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        entries
+            .into_iter()
+            .map(|entry| discord_core::servers::AuditEntrySummary {
+                id: entry.id.to_string(),
+                actor_id: entry.actor_id.to_string(),
+                actor_username: entry.actor_username,
+                actor_display_name: entry.actor_display_name,
+                action: entry.action,
+                target: entry.target,
+                created_at_ms: entry.created_at_ms,
+            })
+            .collect(),
     ))
 }
 
@@ -755,6 +819,18 @@ pub async fn set_channel_lock_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        if locked {
+            "channel.locked"
+        } else {
+            "channel.unlocked"
+        },
+        &channel_id.to_string(),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "channel_id": channel_id.to_string(),
         "locked": locked,
@@ -776,6 +852,14 @@ pub async fn set_slowmode_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "channel.slowmode",
+        &seconds.to_string(),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "channel_id": channel_id.to_string(),
         "slowmode_seconds": seconds,
@@ -839,6 +923,14 @@ pub async fn remove_member_handler(
     crate::servers::remove_server_member(&state.pool, server_id, user.user_id, target_user_id)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "member.removed",
+        &target_user_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -875,6 +967,14 @@ pub async fn revoke_invite_handler(
     crate::servers::revoke_invite(&state.pool, server_id, invite_id, user.user_id)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "invite.revoked",
+        &invite_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

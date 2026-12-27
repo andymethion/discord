@@ -1354,6 +1354,48 @@ pub async fn check_channel_lock(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct AuditEntryRecord {
+    pub id: Uuid,
+    pub actor_id: Uuid,
+    pub actor_username: String,
+    pub actor_display_name: String,
+    pub action: String,
+    pub target: String,
+    pub created_at_ms: i64,
+}
+
+/// Best-effort audit trail insert; failures never break the main action.
+pub async fn log_audit(pool: &PgPool, server_id: Uuid, actor_id: Uuid, action: &str, target: &str) {
+    let _ = sqlx::query(
+        "INSERT INTO audit_entries (server_id, actor_id, action, target) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(server_id)
+    .bind(actor_id)
+    .bind(action)
+    .bind(target)
+    .execute(pool)
+    .await;
+}
+
+pub async fn list_audit_entries(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<AuditEntryRecord>, ServerError> {
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if membership.role != "owner" && membership.role != "admin" {
+        return Err(ServerError::Forbidden);
+    }
+    let rows = sqlx::query_as::<_, AuditEntryRecord>(
+        "SELECT a.id, a.actor_id, u.username AS actor_username, u.display_name AS actor_display_name, a.action, a.target, (extract(epoch from a.created_at) * 1000)::bigint AS created_at_ms FROM audit_entries a JOIN users u ON u.id = a.actor_id WHERE a.server_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 100",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 pub async fn send_encrypted_channel_message(
     pool: &PgPool,
     scylla: &scylla::client::session::Session,

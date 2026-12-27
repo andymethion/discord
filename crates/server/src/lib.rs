@@ -269,6 +269,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::get(voice_api::list_voice_participants_handler),
         )
         .route(
+            "/servers/{id}/audit",
+            axum::routing::get(servers_api::list_audit_handler),
+        )
+        .route(
             "/saved-messages",
             axum::routing::post(saved::save_message_handler)
                 .get(saved::list_saved_messages_handler),

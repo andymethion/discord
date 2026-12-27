@@ -136,6 +136,16 @@ pub async fn delete_message(
     )
     .await
     .map_err(map_message_error)?;
+    if message.author_id != user.user_id {
+        crate::servers::log_audit(
+            &state.pool,
+            server_id,
+            user.user_id,
+            "message.moderated",
+            &message_id.to_string(),
+        )
+        .await;
+    }
     crate::realtime::publish_event(
         &state,
         crate::realtime::RealtimeEvent::message_deleted(summary(&message)),

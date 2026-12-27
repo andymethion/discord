@@ -343,3 +343,14 @@ pub struct MemberSummary {
     #[serde(default)]
     pub avatar_file_id: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntrySummary {
+    pub id: String,
+    pub actor_id: String,
+    pub actor_username: String,
+    pub actor_display_name: String,
+    pub action: String,
+    pub target: String,
+    pub created_at_ms: i64,
+}
