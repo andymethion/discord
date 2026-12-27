@@ -370,6 +370,7 @@ mod tests {
             edited_at_ms: None,
             attachment_ids: Vec::new(),
             reply_to_id: None,
+            webhook_name: None,
         });
 
         let json = serde_json::to_string(&event).unwrap();

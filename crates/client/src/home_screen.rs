@@ -110,6 +110,9 @@ pub struct HomeScreen {
     edit_input: Entity<TextInput>,
     invite_code: Option<String>,
     invites: Vec<InviteListSummary>,
+    webhooks: Vec<discord_core::messages::WebhookSummary>,
+    webhook_name_input: Entity<TextInput>,
+    webhook_token: Option<String>,
     mode: HomeMode,
     direct_conversations: Vec<DirectConversationListItem>,
     selected_conversation_id: Option<String>,
@@ -266,6 +269,9 @@ impl HomeScreen {
             edit_input: cx.new(|cx| TextInput::new(cx, "Edit message")),
             invite_code: None,
             invites: Vec::new(),
+            webhooks: Vec::new(),
+            webhook_name_input: cx.new(|cx| TextInput::new(cx, "Webhook name")),
+            webhook_token: None,
             mode: HomeMode::default(),
             direct_conversations: Vec::new(),
             selected_conversation_id: None,
@@ -411,6 +417,78 @@ impl HomeScreen {
         }
     }
 
+    fn load_webhooks(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.webhooks.clear();
+            return;
+        };
+        match auth_api::list_webhooks(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(hooks) => self.webhooks = hooks,
+            Err(_) => self.webhooks.clear(),
+        }
+    }
+
+    fn create_webhook_action(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let name = self
+            .webhook_name_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::create_webhook(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            name.trim(),
+        ) {
+            Ok(created) => {
+                self.webhook_token = Some(created.token);
+                self.webhook_name_input.update(cx, |input, _| input.clear());
+                self.status = "Webhook created - copy the token now".to_string();
+                self.load_webhooks();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_webhook_action(&mut self, webhook_id: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::delete_webhook(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &webhook_id,
+        ) {
+            Ok(()) => {
+                self.status = "Webhook deleted".to_string();
+                self.load_webhooks();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_audit_entries(&mut self) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.audit_entries.clear();
@@ -427,6 +505,7 @@ impl HomeScreen {
             self.channels.clear();
             self.server_members.clear();
             self.audit_entries.clear();
+            self.webhooks.clear();
             return;
         };
         match auth_api::list_channels(&self.server_url, &self.access_token, &server_id) {
@@ -451,6 +530,7 @@ impl HomeScreen {
                     self.roles = roles;
                 }
                 self.load_audit_entries();
+                self.load_webhooks();
                 self.voice_counts.clear();
                 let voice_channel_ids: Vec<String> = self
                     .channels
@@ -9953,6 +10033,68 @@ impl Render for HomeScreen {
                 }
                 channel_column = channel_column.child(invite_row);
             }
+            channel_column = channel_column
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                        .child("Webhooks"),
+                )
+                .child(labelled_field(
+                    "Webhook name",
+                    self.webhook_name_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("create-webhook")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.create_webhook_action(cx)))
+                        .child("Create webhook in selected channel"),
+                );
+            if let Some(token) = &self.webhook_token {
+                let copy_token = token.clone();
+                channel_column = channel_column.child(
+                    div()
+                        .id("copy-webhook-token")
+                        .text_sm()
+                        .text_color(rgba(0xffcc66ff))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.copy_message_text(copy_token.clone(), cx)
+                        }))
+                        .child(token.clone()),
+                );
+            }
+            for webhook in &self.webhooks {
+                let delete_id = webhook.id.clone();
+                channel_column = channel_column.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().text_sm().child(webhook.name.clone()))
+                        .child(
+                            div()
+                                .id(format!("delete-webhook-{}", webhook.id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::DANGER))
+                                .text_xs()
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.delete_webhook_action(delete_id.clone(), cx)
+                                }))
+                                .child("Delete"),
+                        ),
+                );
+            }
             if !self.audit_entries.is_empty() {
                 channel_column = channel_column.child(
                     div()
@@ -12516,13 +12658,16 @@ impl Render for HomeScreen {
                                                 let grouped = previous.is_some_and(|prev| {
                                                     is_continuation(prev, message)
                                                 });
-                                                let author_label = if message.author_id
-                                                    == screen.current_user_id
-                                                {
-                                                    "You".to_string()
-                                                } else {
-                                                    author_prefix.clone()
-                                                };
+                                                let author_label =
+                                                    if let Some(webhook_name) = &message.webhook_name {
+                                                        webhook_name.clone()
+                                                    } else if message.author_id
+                                                        == screen.current_user_id
+                                                    {
+                                                        "You".to_string()
+                                                    } else {
+                                                        author_prefix.clone()
+                                                    };
                                                 let mut item = div().flex().flex_col().gap_1().flex_1();
 
                                                 if previous.is_none()
@@ -14048,6 +14193,7 @@ mod tests {
             edited_at_ms: None,
             attachment_ids: Vec::new(),
             reply_to_id: reply.then(|| "other".to_string()),
+            webhook_name: None,
         };
         let first = make("alice", 1_000_000, false);
         assert!(is_continuation(&first, &make("alice", 1_060_000, false)));
@@ -14280,6 +14426,7 @@ mod tests {
                             edited_at_ms: None,
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
+                            webhook_name: None,
                         },
                         discord_core::messages::MessageSummary {
                             id: "msg2".to_string(),
@@ -14290,6 +14437,7 @@ mod tests {
                             edited_at_ms: Some(3_800_000),
                             attachment_ids: Vec::new(),
                             reply_to_id: None,
+                            webhook_name: None,
                         },
                     ];
                     screen.pinned_messages = vec![discord_core::servers::PinnedMessageSummary {

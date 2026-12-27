@@ -2316,6 +2316,61 @@ pub fn remove_saved_message(
     Ok(())
 }
 
+pub fn create_webhook(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    name: &str,
+) -> Result<discord_core::messages::CreatedWebhookSummary, String> {
+    let request = discord_core::messages::CreateWebhookRequest {
+        name: name.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/webhooks"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_webhooks(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+) -> Result<Vec<discord_core::messages::WebhookSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/channels/{channel_id}/webhooks"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn delete_webhook(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    webhook_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}/webhooks/{webhook_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn list_roles(
     base_url: &str,
     access_token: &str,
@@ -2768,17 +2823,18 @@ mod tests {
     use super::{
         add_channel_member, add_reaction, assign_channel_category, assign_forum_tag,
         backfill_search_index, close_direct_conversation, close_group, complete_attachment,
-        create_category, create_channel, create_group, create_role, create_server, delete_message,
-        download_url, edit_message, join_voice_channel, list_accessible_channel_members,
-        list_audit_entries, list_categories, list_channel_members, list_direct_conversations,
-        list_encrypted_channel_messages, list_group_messages, list_group_pins, list_messages,
-        list_pending_channel_welcomes, list_reactions, list_roles, list_saved_messages,
-        list_server_members, list_threads, list_unread_counters, list_user_devices,
-        list_voice_participants, login, mark_read, percent_encode, pin_direct_message,
-        presign_attachment, presign_direct_attachment, remove_channel_member,
-        remove_role_from_member, remove_saved_message, rename_group, revoke_channel_role,
-        save_message, search_server, search_users, send_encrypted_channel_message,
-        send_group_message, send_message, set_channel_lock, set_slowmode, store_channel_welcome,
+        create_category, create_channel, create_group, create_role, create_server, create_webhook,
+        delete_message, delete_webhook, download_url, edit_message, join_voice_channel,
+        list_accessible_channel_members, list_audit_entries, list_categories, list_channel_members,
+        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
+        list_group_pins, list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
+        list_saved_messages, list_server_members, list_threads, list_unread_counters,
+        list_user_devices, list_voice_participants, list_webhooks, login, mark_read,
+        percent_encode, pin_direct_message, presign_attachment, presign_direct_attachment,
+        remove_channel_member, remove_role_from_member, remove_saved_message, rename_group,
+        revoke_channel_role, save_message, search_server, search_users,
+        send_encrypted_channel_message, send_group_message, send_message, set_channel_lock,
+        set_slowmode, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2991,6 +3047,32 @@ mod tests {
 
         assert_eq!(pins.len(), 1);
         assert_eq!(pins[0].kind, "group");
+    }
+
+    #[test]
+    fn create_webhook_parses_the_token() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"id":"hook1","channel_id":"chan1","name":"CI bot","created_at_ms":7,"token":"abc123"}"#,
+        );
+
+        let created = create_webhook(&base, "token", "srv1", "chan1", "CI bot").unwrap();
+
+        assert_eq!(created.id, "hook1");
+        assert_eq!(created.token, "abc123");
+    }
+
+    #[test]
+    fn list_webhooks_parses_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"id":"hook1","channel_id":"chan1","name":"CI bot","created_at_ms":7}]"#,
+        );
+
+        let hooks = list_webhooks(&base, "token", "srv1", "chan1").unwrap();
+
+        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks[0].name, "CI bot");
     }
 
     #[test]
