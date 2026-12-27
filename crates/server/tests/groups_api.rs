@@ -171,12 +171,12 @@ async fn group_membership_welcome_and_commit_delivery_over_http() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().unwrap().len(), 1);
 
-    // The creator cannot be removed.
+    // Nobody else can remove the creator.
     let (status, _) = call(
         state.clone(),
         "DELETE",
         &format!("/groups/{group_id}/members/{alice_id}"),
-        Some(&alice_token),
+        Some(&carol_token),
         Value::Null,
     )
     .await;
@@ -202,4 +202,39 @@ async fn group_membership_welcome_and_commit_delivery_over_http() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The creator can leave the group themselves; the group survives
+    // without them and Carol remains a participant.
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/groups/{group_id}/members/{alice_id}"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = call(
+        state.clone(),
+        "GET",
+        &format!("/groups/{group_id}/members"),
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/groups/{group_id}/members"),
+        Some(&carol_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let members = body.as_array().unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0]["user_id"], carol_id.as_str());
 }

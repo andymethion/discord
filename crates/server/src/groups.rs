@@ -197,7 +197,9 @@ pub async fn remove_group_member(
     target_user_id: Uuid,
 ) -> Result<(), GroupError> {
     let creator_id = require_participant(pool, group_id, actor_id).await?;
-    if target_user_id == creator_id {
+    // The creator cannot be removed by somebody else, but may always
+    // leave the group themselves.
+    if target_user_id == creator_id && target_user_id != actor_id {
         return Err(GroupError::Forbidden);
     }
 
