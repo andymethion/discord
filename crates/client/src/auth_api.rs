@@ -2015,6 +2015,48 @@ pub fn create_role(
     )
 }
 
+pub fn update_role(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    role_id: &str,
+    name: &str,
+    permissions: i64,
+) -> Result<discord_core::servers::RoleSummary, String> {
+    let request = discord_core::servers::UpdateRoleRequest {
+        name: Some(name.to_string()),
+        permissions: Some(permissions),
+        position: None,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        &format!("/servers/{server_id}/roles/{role_id}"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn delete_role(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    role_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/roles/{role_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn assign_role(
     base_url: &str,
     access_token: &str,

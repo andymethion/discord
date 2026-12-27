@@ -65,6 +65,7 @@ pub struct HomeScreen {
     rename_channel_input: Entity<TextInput>,
     channel_topic_input: Entity<TextInput>,
     rename_category_input: Entity<TextInput>,
+    rename_role_input: Entity<TextInput>,
     server_icon_path_input: Entity<TextInput>,
     show_new_group: bool,
     voice_screen_on: bool,
@@ -205,6 +206,7 @@ impl HomeScreen {
             rename_channel_input: cx.new(|cx| TextInput::new(cx, "New channel name")),
             channel_topic_input: cx.new(|cx| TextInput::new(cx, "Channel topic")),
             rename_category_input: cx.new(|cx| TextInput::new(cx, "Category name")),
+            rename_role_input: cx.new(|cx| TextInput::new(cx, "Role name")),
             server_icon_path_input: cx.new(|cx| TextInput::new(cx, "Server icon file path")),
             show_new_group: false,
             voice_screen_on: false,
@@ -6101,6 +6103,44 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn rename_role_action(&mut self, role_id: String, permissions: i64, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        let name = self
+            .rename_role_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::update_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &role_id,
+            &name,
+            permissions,
+        ) {
+            Ok(_) => {
+                self.status = "Role renamed".to_string();
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_role_action(&mut self, role_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::delete_role(&self.server_url, &self.access_token, &server_id, &role_id) {
+            Ok(()) => {
+                self.status = "Role deleted".to_string();
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn assign_selected_channel_category(
         &mut self,
         category_id: Option<String>,
@@ -7526,15 +7566,62 @@ impl Render for HomeScreen {
                             )
                             .child("Grant access to selected channel"),
                     );
+                channel_column = channel_column.child(labelled_field(
+                    "Rename role to",
+                    self.rename_role_input.clone(),
+                ));
                 for role in &self.roles {
-                    channel_column = channel_column.child(
-                        div().text_sm().text_color(rgba(0xa6adc8ff)).child(format!(
-                            "@{} · {} · {}",
-                            role.name,
-                            role.id.chars().take(8).collect::<String>(),
-                            role.permissions
-                        )),
-                    );
+                    let rename_role_id = role.id.clone();
+                    let delete_role_id = role.id.clone();
+                    let role_permissions = role.permissions;
+                    let mut role_row = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().text_sm().text_color(rgba(0xa6adc8ff)).child(
+                            format!(
+                                "@{} \u{00b7} {} \u{00b7} {}",
+                                role.name,
+                                role.id.chars().take(8).collect::<String>(),
+                                role.permissions
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .id(format!("rename-role-{}", role.id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0xffffff22))
+                                .text_xs()
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.rename_role_action(
+                                        rename_role_id.clone(),
+                                        role_permissions,
+                                        cx,
+                                    )
+                                }))
+                                .child("Rename"),
+                        );
+                    if !role.is_default {
+                        role_row = role_row.child(
+                            div()
+                                .id(format!("delete-role-{}", role.id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::DANGER))
+                                .text_xs()
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.delete_role_action(delete_role_id.clone(), cx)
+                                }))
+                                .child("Delete"),
+                        );
+                    }
+                    channel_column = channel_column.child(role_row);
                 }
                 channel_column = channel_column
                     .child(labelled_field("Role name", self.role_name_input.clone()))
