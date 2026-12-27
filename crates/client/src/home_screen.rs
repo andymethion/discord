@@ -1062,27 +1062,49 @@ impl HomeScreen {
                     .as_ref()
                     .is_some_and(|client| !client.is_connected());
                 if voice_dropped {
+                    let rejoin_target = if should_auto_rejoin_voice(
+                        screen.joined_voice_channel_id.as_deref(),
+                        screen.selected_channel_id.as_deref(),
+                        false,
+                    ) {
+                        screen
+                            .selected_server_id
+                            .clone()
+                            .zip(screen.joined_voice_channel_id.clone())
+                    } else {
+                        None
+                    };
                     if let Some(client) = screen.voice_client.take() {
                         client.stop();
                     }
-                    if let (Some(server_id), Some(channel_id)) = (
-                        screen.selected_server_id.clone(),
-                        screen.joined_voice_channel_id.clone(),
-                    ) {
-                        let _ = auth_api::leave_voice_channel(
-                            &screen.server_url,
-                            &screen.access_token,
-                            &server_id,
-                            &channel_id,
-                        );
+                    let mut rejoined = false;
+                    if let Some((server_id, channel_id)) = rejoin_target {
+                        screen.join_voice_channel(&server_id, &channel_id, cx);
+                        rejoined = screen.voice_client.is_some();
+                        if rejoined {
+                            screen.status = "Reconnected to voice".to_string();
+                        }
                     }
-                    screen.joined_voice_channel_id = None;
-                    screen.voice_camera_published = false;
-                    screen.voice_camera_capture_stopped = false;
-                    screen.voice_screen_published = false;
-                    screen.voice_screen_capture_stopped = false;
-                    screen.refresh_voice_participants();
-                    screen.status = "Voice disconnected".to_string();
+                    if !rejoined {
+                        if let (Some(server_id), Some(channel_id)) = (
+                            screen.selected_server_id.clone(),
+                            screen.joined_voice_channel_id.clone(),
+                        ) {
+                            let _ = auth_api::leave_voice_channel(
+                                &screen.server_url,
+                                &screen.access_token,
+                                &server_id,
+                                &channel_id,
+                            );
+                        }
+                        screen.joined_voice_channel_id = None;
+                        screen.voice_camera_published = false;
+                        screen.voice_camera_capture_stopped = false;
+                        screen.voice_screen_published = false;
+                        screen.voice_screen_capture_stopped = false;
+                        screen.refresh_voice_participants();
+                        screen.status = "Voice disconnected".to_string();
+                    }
                     changed = true;
                 }
                 let current_speaking = screen
@@ -3888,6 +3910,12 @@ impl HomeScreen {
             cx.notify();
             return;
         };
+        self.join_voice_channel(&server_id, &channel_id, cx);
+    }
+
+    fn join_voice_channel(&mut self, server_id: &str, channel_id: &str, cx: &mut Context<Self>) {
+        let server_id = server_id.to_string();
+        let channel_id = channel_id.to_string();
         match auth_api::join_voice_channel(
             &self.server_url,
             &self.access_token,
@@ -7702,6 +7730,14 @@ enum MediaToggleAction {
 
 /// Decides what a camera toggle does: real-time when a camera track was
 /// published at join, otherwise the change waits for the next join.
+fn should_auto_rejoin_voice(
+    joined_channel_id: Option<&str>,
+    selected_channel_id: Option<&str>,
+    connected: bool,
+) -> bool {
+    !connected && joined_channel_id.is_some() && joined_channel_id == selected_channel_id
+}
+
 fn media_toggle_action(published: bool, turning_on: bool) -> MediaToggleAction {
     match (published, turning_on) {
         (false, true) => MediaToggleAction::NextJoin,
@@ -12197,11 +12233,12 @@ mod tests {
         is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
         media_toggle_action, newest_scroll_target, oldest_created_ms, parse_encrypted_poll_create,
         parse_encrypted_poll_vote, parse_inline_markup, poll_has_ended, quick_move_selection,
-        quick_targets, reply_jump_index, server_unread_totals, sort_members_by_role, switch_draft,
-        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due,
-        unique_download_path, unread_badge_suffix, unread_total_for_kind, voice_count_suffix,
-        window_title_text, EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
-        InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        quick_targets, reply_jump_index, server_unread_totals, should_auto_rejoin_voice,
+        sort_members_by_role, switch_draft, thread_title_from_body, tile_is_speaking,
+        token_expiry_ms, token_refresh_due, typing_due, unique_download_path, unread_badge_suffix,
+        unread_total_for_kind, voice_count_suffix, window_title_text, EnterAction, ForwardTarget,
+        ForwardTargetKind, HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget,
+        QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -12647,6 +12684,31 @@ mod tests {
         assert!(!poll_has_ended(Some(1_700_000_000_001), 1_700_000_000_000));
         assert!(poll_has_ended(Some(1_700_000_000_000), 1_700_000_000_000));
         assert!(poll_has_ended(Some(1_699_999_999_999), 1_700_000_000_000));
+    }
+
+    #[test]
+    fn auto_rejoin_voice_rules() {
+        // Session dropped while still viewing the joined voice channel.
+        assert!(should_auto_rejoin_voice(
+            Some("voice1"),
+            Some("voice1"),
+            false
+        ));
+        // Still connected: nothing to do.
+        assert!(!should_auto_rejoin_voice(
+            Some("voice1"),
+            Some("voice1"),
+            true
+        ));
+        // User moved to another channel: do not drag them back.
+        assert!(!should_auto_rejoin_voice(
+            Some("voice1"),
+            Some("text1"),
+            false
+        ));
+        // Not in a voice channel at all.
+        assert!(!should_auto_rejoin_voice(None, Some("text1"), false));
+        assert!(!should_auto_rejoin_voice(Some("voice1"), None, false));
     }
 
     #[test]
