@@ -10493,6 +10493,26 @@ impl Render for HomeScreen {
         if direct_badge > 0 {
             direct_circle = direct_circle.child(rail_badge(direct_badge));
         }
+        direct_circle = direct_circle.child(
+            div()
+                .absolute()
+                .left(gpui::px(-12.0))
+                .top(gpui::px(4.0))
+                .w(gpui::px(4.0))
+                .h(if self.mode == HomeMode::Direct {
+                    gpui::px(40.0)
+                } else if direct_badge > 0 {
+                    gpui::px(20.0)
+                } else {
+                    gpui::px(16.0)
+                })
+                .rounded_full()
+                .bg(if self.mode == HomeMode::Direct || direct_badge > 0 {
+                    rgba(0xffffffff)
+                } else {
+                    rgba(0x00000000)
+                }),
+        );
         mode_column = mode_column.child(div().relative().child(direct_circle));
 
         // Groups button.
@@ -10505,6 +10525,26 @@ impl Render for HomeScreen {
         if group_badge > 0 {
             groups_circle = groups_circle.child(rail_badge(group_badge));
         }
+        groups_circle = groups_circle.child(
+            div()
+                .absolute()
+                .left(gpui::px(-12.0))
+                .top(gpui::px(4.0))
+                .w(gpui::px(4.0))
+                .h(if self.mode == HomeMode::Groups {
+                    gpui::px(40.0)
+                } else if group_badge > 0 {
+                    gpui::px(20.0)
+                } else {
+                    gpui::px(16.0)
+                })
+                .rounded_full()
+                .bg(if self.mode == HomeMode::Groups || group_badge > 0 {
+                    rgba(0xffffffff)
+                } else {
+                    rgba(0x00000000)
+                }),
+        );
         mode_column = mode_column.child(div().relative().child(groups_circle));
 
         mode_column = mode_column.child(
@@ -10534,7 +10574,6 @@ impl Render for HomeScreen {
             };
             let mut circle = rail_circle(selected)
                 .id(format!("rail-server-{}", server.id))
-                .bg(rgba(author_color(&server.id)))
                 .on_click(cx.listener(move |screen, _, _, cx| {
                     screen.enter_servers_mode(cx);
                     screen.select_server(server_id.clone(), cx)
@@ -10559,19 +10598,26 @@ impl Render for HomeScreen {
                         div().text_base().child(label).into_any_element()
                     },
                 );
+            let unread_count = self
+                .server_unread_counts
+                .get(&server.id)
+                .copied()
+                .unwrap_or(0);
             circle = circle.child(
                 div()
                     .absolute()
-                    .left(gpui::px(-14.0))
+                    .left(gpui::px(-12.0))
                     .top(gpui::px(4.0))
                     .w(gpui::px(4.0))
                     .h(if selected {
                         gpui::px(40.0)
+                    } else if unread_count > 0 {
+                        gpui::px(20.0)
                     } else {
                         gpui::px(16.0)
                     })
                     .rounded_full()
-                    .bg(if selected {
+                    .bg(if selected || unread_count > 0 {
                         rgba(0xffffffff)
                     } else {
                         rgba(0x00000000)
@@ -10741,23 +10787,25 @@ impl Render for HomeScreen {
                     .flex()
                     .flex_row()
                     .items_center()
+                    .gap_3()
                     .px_3()
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .font_weight(if item_unread > 0 {
+                    .font_weight(if item_unread > 0 || selected {
                         gpui::FontWeight::BOLD
                     } else {
                         gpui::FontWeight::NORMAL
                     })
                     .bg(if selected {
-                        rgba(0x5865f2ff)
+                        rgba(0xffffff14)
                     } else {
-                        rgba(0xffffff11)
+                        rgba(0x00000000)
                     })
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_conversation(clicked.clone(), cx)
                     }))
+                    .child(self.avatar_element(&item.peer_user_id, &item.peer_display_name))
                     .child(div().flex_1().child(if item_unread > 0 {
                         format!("{} ({})", item.peer_display_name, item_unread)
                     } else {
@@ -10866,23 +10914,25 @@ impl Render for HomeScreen {
                         .flex()
                         .flex_row()
                         .items_center()
+                        .gap_3()
                         .px_3()
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .font_weight(if group_unread > 0 {
+                        .font_weight(if group_unread > 0 || selected {
                             gpui::FontWeight::BOLD
                         } else {
                             gpui::FontWeight::NORMAL
                         })
                         .bg(if selected {
-                            rgba(0x5865f2ff)
+                            rgba(0xffffff14)
                         } else {
-                            rgba(0xffffff11)
+                            rgba(0x00000000)
                         })
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.select_group(clicked.clone(), cx)
                         }))
+                        .child(avatar_circle(&group.id, &group.name))
                         .child(div().flex_1().child(if group_unread > 0 {
                             format!(
                                 "{} ({}) \u{00b7} {}",
@@ -11882,6 +11932,7 @@ impl Render for HomeScreen {
                                         content = content.child(screen.attachment_element(file_id, screen.direct_group_id.clone(), cx));
                                     }
                                     content = content.child(chips);
+                                if screen.is_hovered(&message.id) {
                                     let copy_id = message.id.clone();
                                     let copy_body = screen.direct_plaintext.get(&message.id).cloned().unwrap_or_default();
                                     let forward_body = copy_body.clone();
@@ -12035,6 +12086,7 @@ impl Render for HomeScreen {
                                                     ,
                                         );
 
+                                }
                                     if message.sender_user_id == screen.current_user_id && screen.is_hovered(&message.id) {
                                         if screen.editing_message_id.as_deref()
                                             == Some(message.id.as_str())
