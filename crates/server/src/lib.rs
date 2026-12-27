@@ -149,7 +149,8 @@ pub fn app(state: AppState) -> Router {
         )
         .route(
             "/servers/{server_id}/channels/{channel_id}/polls/{poll_id}",
-            axum::routing::get(messages_api::get_poll_handler),
+            axum::routing::get(messages_api::get_poll_handler)
+                .delete(messages_api::delete_poll_handler),
         )
         .route(
             "/servers/{server_id}/channels/{channel_id}/polls/{poll_id}/vote",

@@ -156,6 +156,7 @@ fn poll_summary(record: &crate::messages::PollRecord) -> PollSummary {
         channel_id: record.channel_id.to_string(),
         message_id: record.message_id.to_string(),
         question: record.question.clone(),
+        created_by: record.created_by.to_string(),
         options: record
             .options
             .iter()
@@ -243,6 +244,22 @@ pub async fn vote_poll_handler(
     )
     .await;
     Ok(Json(summary))
+}
+
+pub async fn delete_poll_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((_, channel_id, poll_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::messages::delete_poll(&state.pool, poll_id, user.user_id)
+        .await
+        .map_err(map_message_error)?;
+    crate::realtime::publish_event(
+        &state,
+        crate::realtime::RealtimeEvent::poll_deleted(&channel_id.to_string()),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn send_message(

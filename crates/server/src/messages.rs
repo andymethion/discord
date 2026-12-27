@@ -422,6 +422,7 @@ pub struct PollRecord {
     pub channel_id: Uuid,
     pub message_id: Uuid,
     pub question: String,
+    pub created_by: Uuid,
     pub options: Vec<PollOptionRecord>,
     pub total_votes: i64,
     pub user_vote_option_id: Option<Uuid>,
@@ -437,12 +438,14 @@ async fn load_poll_record(
         channel_id: Uuid,
         message_id: Uuid,
         question: String,
+        created_by: Uuid,
     }
-    let row: Option<PollRow> =
-        sqlx::query_as("SELECT channel_id, message_id, question FROM polls WHERE id = $1")
-            .bind(poll_id)
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<PollRow> = sqlx::query_as(
+        "SELECT channel_id, message_id, question, created_by FROM polls WHERE id = $1",
+    )
+    .bind(poll_id)
+    .fetch_optional(pool)
+    .await?;
     let Some(row) = row else {
         return Err(MessageError::ChannelNotFound);
     };
@@ -471,6 +474,7 @@ async fn load_poll_record(
         channel_id: row.channel_id,
         message_id: row.message_id,
         question: row.question,
+        created_by: row.created_by,
         options,
         total_votes,
         user_vote_option_id: user_vote,
@@ -574,6 +578,31 @@ pub async fn vote_poll(
         .await?;
     tx.commit().await?;
     load_poll_record(pool, poll_id, actor_id).await
+}
+
+pub async fn delete_poll(pool: &PgPool, poll_id: Uuid, actor_id: Uuid) -> Result<(), MessageError> {
+    let record = load_poll_record(pool, poll_id, actor_id).await?;
+    let server_id = require_channel_member(pool, record.channel_id, actor_id).await?;
+    if record.created_by != actor_id {
+        let membership = crate::servers::get_server_with_role(pool, server_id, actor_id)
+            .await
+            .map_err(|error| match error {
+                crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+                crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+                other => MessageError::Store(other.to_string()),
+            })?;
+        if membership.role != "owner" && membership.role != "admin" {
+            return Err(MessageError::Forbidden);
+        }
+    }
+    let result = sqlx::query("DELETE FROM polls WHERE id = $1")
+        .bind(poll_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(MessageError::ChannelNotFound);
+    }
+    Ok(())
 }
 
 pub async fn list_polls_for_channel(

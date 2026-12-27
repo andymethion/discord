@@ -47,6 +47,8 @@ pub struct PollSummary {
     pub channel_id: String,
     pub message_id: String,
     pub question: String,
+    #[serde(default)]
+    pub created_by: String,
     pub options: Vec<PollOptionSummary>,
     pub total_votes: i64,
     pub user_vote_option_id: Option<String>,

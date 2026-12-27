@@ -546,4 +546,46 @@ async fn channel_polls_create_vote_and_change_vote() {
     let polls = body.as_array().unwrap();
     assert_eq!(polls.len(), 1);
     assert_eq!(polls[0]["options"][1]["votes"], 1);
+
+    // Only the creator (or a server admin) may delete the poll.
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("{polls_uri}/{poll_id}"),
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("{polls_uri}/{poll_id}"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = call(
+        state.clone(),
+        "GET",
+        &format!("{polls_uri}/{poll_id}"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &polls_uri,
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
 }

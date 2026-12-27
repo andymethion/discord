@@ -308,6 +308,20 @@ impl RealtimeEvent {
         }
     }
 
+    pub fn poll_deleted(channel_id: &str) -> Self {
+        Self {
+            event_type: "poll.deleted".to_string(),
+            channel_id: channel_id.to_string(),
+            author_id: None,
+            message: None,
+            direct_message: None,
+            group_message: None,
+            encrypted_channel_message: None,
+            status_text: None,
+            poll: None,
+        }
+    }
+
     pub fn poll_created(poll: crate::messages::PollSummary) -> Self {
         Self {
             event_type: "poll.created".to_string(),
