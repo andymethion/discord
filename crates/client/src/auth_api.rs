@@ -2124,6 +2124,63 @@ pub fn create_category(
     )
 }
 
+pub fn ban_member(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    user_id: &str,
+    reason: &str,
+) -> Result<(), String> {
+    let request = discord_core::servers::BanMemberRequest {
+        reason: reason.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/members/{user_id}/ban"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn unban_member(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/bans/{user_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_bans(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+) -> Result<Vec<discord_core::servers::BanEntrySummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/servers/{server_id}/bans"),
+        None,
+        Some(access_token),
+    )
+}
+
 pub fn list_audit_entries(
     base_url: &str,
     access_token: &str,
@@ -2841,19 +2898,20 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         add_channel_member, add_reaction, assign_channel_category, assign_forum_tag,
-        backfill_search_index, close_direct_conversation, close_group, complete_attachment,
-        create_category, create_channel, create_group, create_role, create_server, create_webhook,
-        delete_message, delete_webhook, download_url, edit_message, join_voice_channel,
-        list_accessible_channel_members, list_audit_entries, list_categories, list_channel_members,
-        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
-        list_group_pins, list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
-        list_saved_messages, list_server_members, list_threads, list_unread_counters,
-        list_user_devices, list_voice_participants, list_webhooks, login, mark_read,
-        percent_encode, pin_direct_message, presign_attachment, presign_direct_attachment,
-        remove_channel_member, remove_role_from_member, remove_saved_message, rename_group,
-        revoke_channel_role, save_message, search_server, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, set_channel_lock,
-        set_member_timeout, set_slowmode, store_channel_welcome,
+        backfill_search_index, ban_member, close_direct_conversation, close_group,
+        complete_attachment, create_category, create_channel, create_group, create_role,
+        create_server, create_webhook, delete_message, delete_webhook, download_url, edit_message,
+        join_voice_channel, list_accessible_channel_members, list_audit_entries, list_bans,
+        list_categories, list_channel_members, list_direct_conversations,
+        list_encrypted_channel_messages, list_group_messages, list_group_pins, list_messages,
+        list_pending_channel_welcomes, list_reactions, list_roles, list_saved_messages,
+        list_server_members, list_threads, list_unread_counters, list_user_devices,
+        list_voice_participants, list_webhooks, login, mark_read, percent_encode,
+        pin_direct_message, presign_attachment, presign_direct_attachment, remove_channel_member,
+        remove_role_from_member, remove_saved_message, rename_group, revoke_channel_role,
+        save_message, search_server, search_users, send_encrypted_channel_message,
+        send_group_message, send_message, set_channel_lock, set_member_timeout, set_slowmode,
+        store_channel_welcome, unban_member,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -3106,6 +3164,20 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].action, "channel.locked");
         assert_eq!(entries[0].actor_username, "alice");
+    }
+
+    #[test]
+    fn list_bans_parses_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"user_id":"u9","username":"gwen","display_name":"Gwen","reason":"spam","banned_by":"u1","created_at_ms":42}]"#,
+        );
+
+        let bans = list_bans(&base, "token", "srv1").unwrap();
+
+        assert_eq!(bans.len(), 1);
+        assert_eq!(bans[0].username, "gwen");
+        assert_eq!(bans[0].reason, "spam");
     }
 
     #[test]

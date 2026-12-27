@@ -35,6 +35,7 @@ pub struct HomeScreen {
     server_members: Vec<MemberSummary>,
     channel_members: Vec<MemberSummary>,
     audit_entries: Vec<discord_core::servers::AuditEntrySummary>,
+    ban_entries: Vec<discord_core::servers::BanEntrySummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
     collapsed_categories: std::collections::HashSet<String>,
     roles: Vec<discord_core::servers::RoleSummary>,
@@ -195,6 +196,7 @@ impl HomeScreen {
             server_members: Vec::new(),
             channel_members: Vec::new(),
             audit_entries: Vec::new(),
+            ban_entries: Vec::new(),
             categories: Vec::new(),
             collapsed_categories: std::collections::HashSet::new(),
             roles: Vec::new(),
@@ -489,6 +491,51 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn load_bans(&mut self) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.ban_entries.clear();
+            return;
+        };
+        match auth_api::list_bans(&self.server_url, &self.access_token, &server_id) {
+            Ok(bans) => self.ban_entries = bans,
+            Err(_) => self.ban_entries.clear(),
+        }
+    }
+
+    fn ban_member_action(&mut self, user_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::ban_member(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &user_id,
+            "",
+        ) {
+            Ok(()) => {
+                self.status = "Member banned".to_string();
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn unban_member_action(&mut self, user_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::unban_member(&self.server_url, &self.access_token, &server_id, &user_id) {
+            Ok(()) => {
+                self.status = "Member unbanned".to_string();
+                self.load_bans();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_audit_entries(&mut self) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.audit_entries.clear();
@@ -530,6 +577,7 @@ impl HomeScreen {
                     self.roles = roles;
                 }
                 self.load_audit_entries();
+                self.load_bans();
                 self.load_webhooks();
                 self.voice_counts.clear();
                 let voice_channel_ids: Vec<String> = self
@@ -796,6 +844,21 @@ impl HomeScreen {
                         } else {
                             "Timeout 5m"
                         }),
+                );
+                let ban_user_id = member.user_id.clone();
+                row = row.child(
+                    div()
+                        .id(format!("ban-{}", member.user_id))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::DANGER))
+                        .text_xs()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.ban_member_action(ban_user_id.clone(), cx)
+                        }))
+                        .child("Ban"),
                 );
                 let user_id = member.user_id.clone();
                 row = row.child(
@@ -10149,6 +10212,49 @@ impl Render for HomeScreen {
                                 .child("Delete"),
                         ),
                 );
+            }
+            if !self.ban_entries.is_empty() {
+                channel_column = channel_column.child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                        .child("Banned members"),
+                );
+                for ban in &self.ban_entries {
+                    let unban_id = ban.user_id.clone();
+                    channel_column = channel_column.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().text_sm().child(format!(
+                                "{} (@{}){}",
+                                ban.display_name,
+                                ban.username,
+                                if ban.reason.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" \u{00b7} {}", ban.reason)
+                                }
+                            )))
+                            .child(
+                                div()
+                                    .id(format!("unban-{}", ban.user_id))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgba(0xffffff22))
+                                    .text_xs()
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        screen.unban_member_action(unban_id.clone(), cx)
+                                    }))
+                                    .child("Unban"),
+                            ),
+                    );
+                }
             }
             if !self.audit_entries.is_empty() {
                 channel_column = channel_column.child(
