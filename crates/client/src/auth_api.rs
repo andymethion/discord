@@ -301,7 +301,15 @@ pub fn create_channel_with_visibility(
     name: &str,
     is_private: bool,
 ) -> Result<ChannelSummary, String> {
-    create_channel_full(base_url, access_token, server_id, name, is_private, "text")
+    create_channel_full(
+        base_url,
+        access_token,
+        server_id,
+        name,
+        is_private,
+        "text",
+        0,
+    )
 }
 
 pub fn create_channel_full(
@@ -311,11 +319,13 @@ pub fn create_channel_full(
     name: &str,
     is_private: bool,
     kind: &str,
+    slowmode_seconds: i32,
 ) -> Result<ChannelSummary, String> {
     let request = CreateChannelRequest {
         name: name.to_string(),
         is_private,
         kind: Some(kind.to_string()),
+        slowmode_seconds: (slowmode_seconds > 0).then_some(slowmode_seconds),
     };
     let body = to_json(&request)?;
     request_json(

@@ -102,6 +102,7 @@ pub struct HomeScreen {
     join_code_input: Entity<TextInput>,
     show_new_channel: bool,
     new_channel_name: Entity<TextInput>,
+    create_slowmode_input: Entity<TextInput>,
     composer_input: Entity<TextInput>,
     editing_message_id: Option<String>,
     edit_input: Entity<TextInput>,
@@ -253,6 +254,7 @@ impl HomeScreen {
             join_code_input: cx.new(|cx| TextInput::new(cx, "Invite code")),
             show_new_channel: false,
             new_channel_name: cx.new(|cx| TextInput::new(cx, "Channel name")),
+            create_slowmode_input: cx.new(|cx| TextInput::new(cx, "Slowmode seconds")),
             composer_input: cx.new(|cx| TextInput::new(cx, "Message")),
             editing_message_id: None,
             edit_input: cx.new(|cx| TextInput::new(cx, "Edit message")),
@@ -6423,6 +6425,21 @@ impl HomeScreen {
         let name = self
             .new_channel_name
             .read_with(cx, |input, _| input.content().to_string());
+        let slowmode_raw = self
+            .create_slowmode_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let slowmode_seconds = if slowmode_raw.trim().is_empty() {
+            0
+        } else {
+            match slowmode_raw.trim().parse::<i32>() {
+                Ok(value) => value,
+                Err(_) => {
+                    self.status = "slowmode must be a whole number of seconds".to_string();
+                    cx.notify();
+                    return;
+                }
+            }
+        };
         match auth_api::create_channel_full(
             &self.server_url,
             &self.access_token,
@@ -6430,6 +6447,7 @@ impl HomeScreen {
             &name,
             self.private_channel,
             if self.forum_channel { "forum" } else { "text" },
+            slowmode_seconds,
         ) {
             Ok(created) => {
                 self.new_channel_name.update(cx, |input, _| input.clear());
@@ -8427,6 +8445,10 @@ impl Render for HomeScreen {
             if self.show_new_channel {
                 channel_column = channel_column
                     .child(labelled_field("Name", self.new_channel_name.clone()))
+                    .child(labelled_field(
+                        "Slowmode seconds (optional)",
+                        self.create_slowmode_input.clone(),
+                    ))
                     .child(
                         div()
                             .id("toggle-private-channel")
