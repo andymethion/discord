@@ -146,6 +146,7 @@ pub struct HomeScreen {
     show_pinned: bool,
     forwarding_message: Option<ForwardingMessage>,
     revealed_spoilers: std::collections::HashSet<String>,
+    notifications_enabled: bool,
     show_quick_switch: bool,
     quick_query_input: Entity<TextInput>,
     last_quick_snapshot: String,
@@ -289,6 +290,7 @@ impl HomeScreen {
             show_pinned: false,
             forwarding_message: None,
             revealed_spoilers: std::collections::HashSet::new(),
+            notifications_enabled: true,
             show_quick_switch: false,
             quick_query_input: cx.new(|cx| TextInput::new(cx, "Jump to...")),
             last_quick_snapshot: String::new(),
@@ -1116,8 +1118,16 @@ impl HomeScreen {
         self.refresh_unread_counters();
     }
 
+    pub(crate) fn set_notifications_enabled(&mut self, enabled: bool) {
+        self.notifications_enabled = enabled;
+    }
+
     fn notify_for_event(&self, context_kind: &str, author_id: Option<&str>, preview: &str) {
-        if crate::client_notifications::should_notify(author_id, &self.current_user_id) {
+        if crate::client_notifications::should_notify_with(
+            self.notifications_enabled,
+            author_id,
+            &self.current_user_id,
+        ) {
             crate::client_notifications::show_notification(context_kind, preview);
         }
     }

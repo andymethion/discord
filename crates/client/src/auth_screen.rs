@@ -24,6 +24,7 @@ pub struct AuthScreen {
     recovery_input: Entity<TextInput>,
     profile_name_input: Entity<TextInput>,
     status_input: Entity<TextInput>,
+    notifications_enabled: bool,
     avatar_path_input: Entity<TextInput>,
     device_keys_missing: bool,
     status: String,
@@ -49,6 +50,7 @@ impl AuthScreen {
             recovery_input: cx.new(|cx| TextInput::new(cx, "Recovery phrase")),
             profile_name_input: cx.new(|cx| TextInput::new(cx, "Display name")),
             status_input: cx.new(|cx| TextInput::new(cx, "Status")),
+            notifications_enabled: true,
             avatar_path_input: cx.new(|cx| TextInput::new(cx, "Avatar image file path")),
             device_keys_missing,
             status: initial_status.clone(),
@@ -676,6 +678,30 @@ impl Render for AuthScreen {
                         .on_click(cx.listener(|screen, _, _, cx| screen.save_status(cx)))
                         .child("Save status"),
                 )
+                .child(
+                    div()
+                        .id("toggle-notifications")
+                        .px_4()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::BG_RAISED))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.notifications_enabled = !screen.notifications_enabled;
+                            if let Some(home) = screen.home.clone() {
+                                let enabled = screen.notifications_enabled;
+                                home.update(cx, |home_screen, _| {
+                                    home_screen.set_notifications_enabled(enabled);
+                                });
+                            }
+                            cx.notify();
+                        }))
+                        .child(if self.notifications_enabled {
+                            "Notifications: On"
+                        } else {
+                            "Notifications: Off"
+                        }),
+                )
                 .child(field("Avatar file path", self.avatar_path_input.clone()))
                 .child(
                     div()
@@ -742,6 +768,7 @@ impl Render for AuthScreen {
                     let server_url = self.server_url.clone();
                     let user_id = session.user.id.clone();
                     let device_id = session.device_id.clone().unwrap_or_default();
+                    let notifications_enabled = self.notifications_enabled;
                     let refresh_token = session.refresh_token.clone();
                     let expires_at_ms = session.expires_at_ms;
                     let user = session.user.clone();
@@ -754,6 +781,7 @@ impl Render for AuthScreen {
                             device_id,
                         );
                         home.set_session_refresh(refresh_token, expires_at_ms, user);
+                        home.set_notifications_enabled(notifications_enabled);
                         home
                     }));
                 }

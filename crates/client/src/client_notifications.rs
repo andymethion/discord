@@ -3,6 +3,12 @@ pub fn should_notify(author_id: Option<&str>, current_user_id: &str) -> bool {
     author_id != Some(current_user_id)
 }
 
+/// Same as [`should_notify`], additionally gated by the user's
+/// notification preference.
+pub fn should_notify_with(enabled: bool, author_id: Option<&str>, current_user_id: &str) -> bool {
+    enabled && should_notify(author_id, current_user_id)
+}
+
 pub fn notification_text(context_kind: &str, preview: &str) -> (String, String) {
     let title = match context_kind {
         "direct" => "New direct message",
@@ -32,13 +38,21 @@ pub fn show_notification(context_kind: &str, preview: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{notification_text, should_notify};
+    use super::{notification_text, should_notify, should_notify_with};
 
     #[test]
     fn own_messages_do_not_notify() {
         assert!(!should_notify(Some("me"), "me"));
         assert!(should_notify(Some("someone-else"), "me"));
         assert!(should_notify(None, "me"));
+    }
+
+    #[test]
+    fn enabled_preference_gates_notifications() {
+        assert!(should_notify_with(true, Some("other"), "me"));
+        assert!(!should_notify_with(false, Some("other"), "me"));
+        assert!(!should_notify_with(true, Some("me"), "me"));
+        assert!(!should_notify_with(false, Some("me"), "me"));
     }
 
     #[test]
