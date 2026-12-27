@@ -893,14 +893,18 @@ impl HomeScreen {
     }
 
     fn establish_encrypted_channel(&mut self, server_id: &str, channel_id: &str) -> bool {
-        let members =
-            match auth_api::list_server_members(&self.server_url, &self.access_token, server_id) {
-                Ok(members) => members,
-                Err(error) => {
-                    self.status = error;
-                    return false;
-                }
-            };
+        let members = match auth_api::list_accessible_channel_members(
+            &self.server_url,
+            &self.access_token,
+            server_id,
+            channel_id,
+        ) {
+            Ok(members) => members,
+            Err(error) => {
+                self.status = error;
+                return false;
+            }
+        };
 
         let mut key_packages: Vec<(String, Vec<u8>)> = Vec::new();
         for member in members
@@ -6521,14 +6525,18 @@ impl HomeScreen {
         let Some(group_mls_id) = self.channel_mls_id.clone() else {
             return;
         };
-        let members =
-            match auth_api::list_server_members(&self.server_url, &self.access_token, server_id) {
-                Ok(members) => members,
-                Err(error) => {
-                    self.status = error;
-                    return;
-                }
-            };
+        let members = match auth_api::list_accessible_channel_members(
+            &self.server_url,
+            &self.access_token,
+            server_id,
+            channel_id,
+        ) {
+            Ok(members) => members,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
         let desired: Vec<String> = members
             .iter()
             .map(|member| member.user_id.clone())
