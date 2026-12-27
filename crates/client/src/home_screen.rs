@@ -88,6 +88,8 @@ pub struct HomeScreen {
     show_new_group: bool,
     show_new_dm: bool,
     show_friends: bool,
+    show_nitro: bool,
+    show_shop: bool,
     friends_tab: u8,
     show_add_friend: bool,
     friends_search_input: Entity<TextInput>,
@@ -267,6 +269,8 @@ impl HomeScreen {
             show_new_group: false,
             show_new_dm: false,
             show_friends: false,
+            show_nitro: false,
+            show_shop: false,
             friends_tab: 0,
             show_add_friend: false,
             friends_search_input: cx.new(|cx| TextInput::new(cx, "Username")),
@@ -5543,6 +5547,10 @@ impl HomeScreen {
                     .py_0p5()
                     .rounded_md()
                     .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
                     .text_color(rgba(0xa6adc8ff))
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.toggle_reaction(
@@ -5553,7 +5561,15 @@ impl HomeScreen {
                             cx,
                         )
                     }))
-                    .child("👍＋"),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_0p5()
+                            .child(app_icon("smile", 14.0))
+                            .child(div().text_xs().child("+")),
+                    ),
             );
         }
         row
@@ -7061,6 +7077,52 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn dm_placeholder_page(
+        &self,
+        title: &'static str,
+        icon: &'static str,
+        body: &'static str,
+    ) -> gpui::Div {
+        div()
+            .absolute()
+            .top(gpui::px(0.0))
+            .right(gpui::px(0.0))
+            .bottom(gpui::px(0.0))
+            .left(gpui::px(312.0))
+            .flex()
+            .flex_col()
+            .bg(rgba(crate::theme::BG_APP))
+            .child(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff22))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(app_icon(icon, 20.0))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(title),
+                    ),
+            )
+            .child(
+                div().flex_1().flex().items_center().justify_center().child(
+                    div()
+                        .max_w(gpui::px(420.0))
+                        .text_sm()
+                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                        .text_center()
+                        .child(body),
+                ),
+            )
+    }
+
     fn friends_page(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut peers: Vec<&DirectConversationListItem> = Vec::new();
         for item in &self.direct_conversations {
@@ -7410,6 +7472,8 @@ impl HomeScreen {
     fn enter_direct_mode(&mut self, cx: &mut Context<Self>) {
         self.mode = HomeMode::Direct;
         self.show_friends = true;
+        self.show_nitro = false;
+        self.show_shop = false;
         self.selected_conversation_id = None;
         self.stop_realtime();
         self.refresh_direct_conversations();
@@ -7604,6 +7668,8 @@ impl HomeScreen {
 
         self.selected_conversation_id = Some(conversation_id);
         self.show_friends = false;
+        self.show_nitro = false;
+        self.show_shop = false;
         self.refresh_direct_conversations();
         self.load_direct_messages();
         self.load_pins();
@@ -7676,6 +7742,8 @@ impl HomeScreen {
 
     fn select_conversation(&mut self, item: DirectConversationListItem, cx: &mut Context<Self>) {
         self.show_friends = false;
+        self.show_nitro = false;
+        self.show_shop = false;
         self.stash_current_draft(cx);
         self.typing_authors.clear();
         self.replying_to_id = None;
@@ -9943,6 +10011,11 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "volume",
                 include_bytes!("../assets/icons/volume.png") as &[u8],
             ),
+            ("gem", include_bytes!("../assets/icons/gem.png") as &[u8]),
+            (
+                "shopping-bag",
+                include_bytes!("../assets/icons/shopping-bag.png") as &[u8],
+            ),
         ] {
             if let Ok(image) = decode_image(bytes) {
                 icons.insert(name, image);
@@ -11716,7 +11789,7 @@ impl Render for HomeScreen {
                     }
                     cx.notify();
                 }))
-                .child(div().text_lg().child("\u{1f516}")),
+                .child(app_icon("bookmark", 20.0)),
         );
 
         mode_column = mode_column.child(div().flex_1()).child(
@@ -11968,6 +12041,60 @@ impl Render for HomeScreen {
                         })
                         .child("Friends"),
                 ),
+        );
+        direct_left = direct_left.child(
+            div()
+                .id("nav-nitro")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(if self.show_nitro {
+                    rgba(0xffffff14)
+                } else {
+                    rgba(0x00000000)
+                })
+                .on_click(cx.listener(|screen, _, _, cx| {
+                    screen.show_friends = false;
+                    screen.show_nitro = false;
+                    screen.show_shop = false;
+                    screen.show_nitro = true;
+                    screen.selected_conversation_id = None;
+                    cx.notify();
+                }))
+                .child(app_icon("gem", 18.0))
+                .child(div().text_sm().child("Nitro")),
+        );
+        direct_left = direct_left.child(
+            div()
+                .id("nav-shop")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(if self.show_shop {
+                    rgba(0xffffff14)
+                } else {
+                    rgba(0x00000000)
+                })
+                .on_click(cx.listener(|screen, _, _, cx| {
+                    screen.show_friends = false;
+                    screen.show_nitro = false;
+                    screen.show_shop = false;
+                    screen.show_shop = true;
+                    screen.selected_conversation_id = None;
+                    cx.notify();
+                }))
+                .child(app_icon("shopping-bag", 18.0))
+                .child(div().text_sm().child("Shop")),
         );
         if self.show_new_dm {
             direct_left = direct_left
@@ -15352,6 +15479,23 @@ impl Render for HomeScreen {
             })
             .child(if self.mode == HomeMode::Direct && self.show_friends {
                 self.friends_page(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.mode == HomeMode::Direct && self.show_nitro {
+                self.dm_placeholder_page(
+                    "Nitro",
+                    "gem",
+                    "Discord Nitro is not available in this self-hosted build.",
+                )
+                .into_any_element()
+            } else if self.mode == HomeMode::Direct && self.show_shop {
+                self.dm_placeholder_page(
+                    "Shop",
+                    "shopping-bag",
+                    "The Shop is not available in this self-hosted build.",
+                )
+                .into_any_element()
             } else {
                 div().into_any_element()
             })
