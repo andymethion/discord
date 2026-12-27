@@ -2176,6 +2176,71 @@ pub fn assign_role(
     Ok(())
 }
 
+pub fn remove_role_from_member(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    user_id: &str,
+    role_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/members/{user_id}/roles/{role_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn revoke_channel_role(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    role_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}/roles/{role_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn assign_forum_tag(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    forum_id: &str,
+    topic_id: &str,
+    tag_id: &str,
+) -> Result<(), String> {
+    let request = discord_core::servers::AssignTagRequest {
+        tag_id: tag_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/servers/{server_id}/channels/{forum_id}/topics/{topic_id}/tags"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn grant_channel_role(
     base_url: &str,
     access_token: &str,
@@ -2459,17 +2524,17 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        add_channel_member, add_reaction, assign_channel_category, backfill_search_index,
-        complete_attachment, create_category, create_channel, create_group, create_role,
-        create_server, delete_message, download_url, edit_message, join_voice_channel,
+        add_channel_member, add_reaction, assign_channel_category, assign_forum_tag,
+        backfill_search_index, complete_attachment, create_category, create_channel, create_group,
+        create_role, create_server, delete_message, download_url, edit_message, join_voice_channel,
         list_categories, list_channel_members, list_direct_conversations,
         list_encrypted_channel_messages, list_group_messages, list_messages,
         list_pending_channel_welcomes, list_reactions, list_roles, list_server_members,
         list_threads, list_unread_counters, list_user_devices, list_voice_participants, login,
         mark_read, percent_encode, presign_attachment, presign_direct_attachment,
-        remove_channel_member, rename_group, search_server, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, set_slowmode,
-        store_channel_welcome,
+        remove_channel_member, remove_role_from_member, rename_group, revoke_channel_role,
+        search_server, search_users, send_encrypted_channel_message, send_group_message,
+        send_message, set_slowmode, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2600,6 +2665,27 @@ mod tests {
         assert_eq!(renamed.id, "grp1");
         assert_eq!(renamed.name, "Renamed crew");
         assert_eq!(renamed.participant_count, 3);
+    }
+
+    #[test]
+    fn remove_role_from_member_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        remove_role_from_member(&base, "token", "srv1", "user1", "role1").unwrap();
+    }
+
+    #[test]
+    fn revoke_channel_role_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        revoke_channel_role(&base, "token", "srv1", "chan1", "role1").unwrap();
+    }
+
+    #[test]
+    fn assign_forum_tag_succeeds_on_created() {
+        let base = spawn_one_shot_server("201 Created", "");
+
+        assign_forum_tag(&base, "token", "srv1", "forum1", "topic1", "tag1").unwrap();
     }
 
     #[test]

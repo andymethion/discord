@@ -45,6 +45,7 @@ pub struct HomeScreen {
     private_channel: bool,
     forum_channel: bool,
     forum_tag_input: Entity<TextInput>,
+    forum_tag_id_input: Entity<TextInput>,
     forum_topics: Vec<discord_core::servers::ForumTopicSummary>,
     server_search_input: Entity<TextInput>,
     message_search_results: Vec<discord_core::search::SearchHitSummary>,
@@ -194,6 +195,7 @@ impl HomeScreen {
             private_channel: false,
             forum_channel: false,
             forum_tag_input: cx.new(|cx| TextInput::new(cx, "Tag name")),
+            forum_tag_id_input: cx.new(|cx| TextInput::new(cx, "Tag ID")),
             forum_topics: Vec::new(),
             server_search_input: cx.new(|cx| TextInput::new(cx, "Search messages")),
             message_search_results: Vec::new(),
@@ -6582,6 +6584,97 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn remove_role_from_member_action(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let user_id = self
+            .channel_member_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let role_id = self
+            .role_id_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::remove_role_from_member(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            user_id.trim(),
+            role_id.trim(),
+        ) {
+            Ok(()) => self.status = "Role removed from member".to_string(),
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn revoke_role_from_channel_action(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let role_id = self
+            .role_id_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::revoke_channel_role(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            role_id.trim(),
+        ) {
+            Ok(()) => self.status = "Role revoked from channel".to_string(),
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn assign_tag_to_selected_topic(&mut self, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.status = "select a server first".to_string();
+            cx.notify();
+            return;
+        };
+        let Some(topic_id) = self.selected_channel_id.clone() else {
+            self.status = "open a forum thread first".to_string();
+            cx.notify();
+            return;
+        };
+        let Some(forum_id) = self
+            .threads
+            .iter()
+            .find(|thread| thread.id == topic_id)
+            .and_then(|thread| thread.parent_id.clone())
+        else {
+            self.status = "open a forum thread first".to_string();
+            cx.notify();
+            return;
+        };
+        let tag_id = self
+            .forum_tag_id_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::assign_forum_tag(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &forum_id,
+            &topic_id,
+            tag_id.trim(),
+        ) {
+            Ok(()) => {
+                self.status = "Tag added to thread".to_string();
+                self.load_threads();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn grant_role_to_channel(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -8400,6 +8493,19 @@ impl Render for HomeScreen {
                     )
                     .child(
                         div()
+                            .id("remove-role-member")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.remove_role_from_member_action(cx)
+                            }))
+                            .child("Remove role from member"),
+                    )
+                    .child(
+                        div()
                             .id("grant-role-channel")
                             .px_3()
                             .py_2()
@@ -8410,6 +8516,19 @@ impl Render for HomeScreen {
                                 cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)),
                             )
                             .child("Grant role to selected channel"),
+                    )
+                    .child(
+                        div()
+                            .id("revoke-role-channel")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.revoke_role_from_channel_action(cx)
+                            }))
+                            .child("Revoke role from selected channel"),
                     );
                 channel_column = channel_column.child(labelled_field(
                     "Rename category to",
@@ -8576,6 +8695,23 @@ impl Render for HomeScreen {
                             .bg(rgba(0xffffff22))
                             .on_click(cx.listener(|screen, _, _, cx| screen.create_forum_tag(cx)))
                             .child("New tag in selected forum"),
+                    )
+                    .child(labelled_field(
+                        "Tag ID (inside a forum thread)",
+                        self.forum_tag_id_input.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("assign-forum-tag")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.assign_tag_to_selected_topic(cx)
+                            }))
+                            .child("Add tag to this thread"),
                     );
             }
             if self.selected_channel_is_voice() {
