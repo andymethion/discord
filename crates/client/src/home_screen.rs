@@ -45,6 +45,9 @@ pub struct HomeScreen {
     role_name_input: Entity<TextInput>,
     role_id_input: Entity<TextInput>,
     show_new_category: bool,
+    show_new_thread: bool,
+    show_search: bool,
+    show_server_menu: bool,
     private_channel: bool,
     forum_channel: bool,
     forum_tag_input: Entity<TextInput>,
@@ -111,6 +114,7 @@ pub struct HomeScreen {
     show_join: bool,
     join_code_input: Entity<TextInput>,
     show_new_channel: bool,
+    new_channel_category_id: Option<String>,
     new_channel_name: Entity<TextInput>,
     create_slowmode_input: Entity<TextInput>,
     composer_input: Entity<TextInput>,
@@ -214,6 +218,10 @@ impl HomeScreen {
             role_name_input: cx.new(|cx| TextInput::new(cx, "Role name")),
             role_id_input: cx.new(|cx| TextInput::new(cx, "Role ID")),
             show_new_category: false,
+            show_new_thread: false,
+            show_search: false,
+            show_server_menu: false,
+            new_channel_category_id: None,
             private_channel: false,
             forum_channel: false,
             forum_tag_input: cx.new(|cx| TextInput::new(cx, "Tag name")),
@@ -3883,6 +3891,360 @@ impl HomeScreen {
             )
     }
 
+    fn creation_modal(
+        &self,
+        cx: &mut Context<Self>,
+        title: &str,
+        close_id: &'static str,
+        kind: u8,
+        content: gpui::Div,
+    ) -> gpui::Div {
+        div()
+            .absolute()
+            .top(gpui::px(0.0))
+            .right(gpui::px(0.0))
+            .bottom(gpui::px(0.0))
+            .left(gpui::px(0.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000066))
+            .child(
+                div()
+                    .w(gpui::px(440.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(rgba(crate::theme::BG_PANEL))
+                    .border_1()
+                    .border_color(rgba(crate::theme::BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xl()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child(title.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .id(close_id)
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        match kind {
+                                            0 => {
+                                                screen.show_new_server = false;
+                                                screen.show_join = false;
+                                            }
+                                            1 => {
+                                                screen.show_new_channel = false;
+                                                screen.new_channel_category_id = None;
+                                            }
+                                            2 => screen.show_new_category = false,
+                                            _ => screen.show_new_thread = false,
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("\u{00d7}"),
+                            ),
+                    )
+                    .child(content),
+            )
+    }
+
+    fn modal_button_row(
+        &self,
+        cx: &mut Context<Self>,
+        cancel_id: &'static str,
+        create_id: &'static str,
+        create_label: &str,
+        kind: u8,
+    ) -> gpui::Div {
+        let create_label = create_label.to_string();
+        div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap_2()
+            .pt_2()
+            .child(
+                div()
+                    .id(cancel_id)
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_RAISED))
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        match kind {
+                            0 => {
+                                screen.show_new_server = false;
+                                screen.show_join = false;
+                            }
+                            1 => {
+                                screen.show_new_channel = false;
+                                screen.new_channel_category_id = None;
+                            }
+                            2 => screen.show_new_category = false,
+                            _ => screen.show_new_thread = false,
+                        }
+                        cx.notify();
+                    }))
+                    .child("Cancel"),
+            )
+            .child(
+                div()
+                    .id(create_id)
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::ACCENT))
+                    .on_click(cx.listener(move |screen, _, _, cx| match kind {
+                        0 if screen.show_new_server => screen.create_server(cx),
+                        0 => screen.join_server(cx),
+                        1 => screen.create_channel(cx),
+                        2 => screen.create_category(cx),
+                        _ => screen.create_thread(cx),
+                    }))
+                    .child(create_label),
+            )
+    }
+
+    fn server_creation_modal(&self, cx: &mut Context<Self>) -> gpui::Div {
+        if self.show_new_server {
+            let content = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(labelled_field("Name", self.name_input.clone()))
+                .child(
+                    div()
+                        .id("toggle-encryption-mode")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.encrypted = !screen.encrypted;
+                            cx.notify();
+                        }))
+                        .child(if self.encrypted {
+                            "End-to-end encrypted: On"
+                        } else {
+                            "End-to-end encrypted: Off"
+                        }),
+                )
+                .child(
+                    div()
+                        .id("show-join-server")
+                        .text_sm()
+                        .text_color(rgba(crate::theme::ACCENT))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_new_server = false;
+                            screen.show_join = true;
+                            cx.notify();
+                        }))
+                        .child("Join with an invite code instead"),
+                )
+                .child(self.modal_button_row(
+                    cx,
+                    "cancel-server-creation",
+                    "create-server",
+                    "Create server",
+                    0,
+                ));
+            self.creation_modal(
+                cx,
+                "Create your server",
+                "close-server-creation",
+                0,
+                content,
+            )
+        } else if self.show_join {
+            let content = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(labelled_field("Invite code", self.join_code_input.clone()))
+                .child(
+                    div()
+                        .id("show-create-server")
+                        .text_sm()
+                        .text_color(rgba(crate::theme::ACCENT))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_join = false;
+                            screen.show_new_server = true;
+                            cx.notify();
+                        }))
+                        .child("Create your own server instead"),
+                )
+                .child(self.modal_button_row(
+                    cx,
+                    "cancel-join-server",
+                    "join-server",
+                    "Join server",
+                    0,
+                ));
+            self.creation_modal(cx, "Join a server", "close-join-server", 0, content)
+        } else {
+            div()
+        }
+    }
+
+    fn new_channel_modal(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(labelled_field("Name", self.new_channel_name.clone()))
+            .child(labelled_field(
+                "Slowmode seconds (optional)",
+                self.create_slowmode_input.clone(),
+            ))
+            .child(
+                div()
+                    .id("toggle-private-channel")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.private_channel = !screen.private_channel;
+                        cx.notify();
+                    }))
+                    .child(if self.private_channel {
+                        "Private: On"
+                    } else {
+                        "Private: Off"
+                    }),
+            )
+            .child(
+                div()
+                    .id("toggle-forum-channel")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.forum_channel = !screen.forum_channel;
+                        cx.notify();
+                    }))
+                    .child(if self.forum_channel {
+                        "Forum: On"
+                    } else {
+                        "Forum: Off"
+                    }),
+            )
+            .child(self.modal_button_row(
+                cx,
+                "cancel-channel-creation",
+                "create-channel",
+                "Create channel",
+                1,
+            ));
+        self.creation_modal(cx, "Create channel", "close-channel-creation", 1, content)
+    }
+
+    fn new_category_modal(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(labelled_field("Name", self.new_category_name.clone()))
+            .child(self.modal_button_row(
+                cx,
+                "cancel-category-creation",
+                "create-category",
+                "Create category",
+                2,
+            ));
+        self.creation_modal(cx, "Create category", "close-category-creation", 2, content)
+    }
+
+    fn new_thread_modal(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(labelled_field(
+                "Thread title",
+                self.thread_title_input.clone(),
+            ))
+            .child(self.modal_button_row(
+                cx,
+                "cancel-thread-creation",
+                "create-thread",
+                "Create thread",
+                3,
+            ));
+        self.creation_modal(cx, "Create thread", "close-thread-creation", 3, content)
+    }
+
+    fn server_menu_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut panel = div()
+            .absolute()
+            .top(gpui::px(56.0))
+            .left(gpui::px(84.0))
+            .w(gpui::px(240.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_lg()
+            .bg(rgba(crate::theme::BG_PANEL))
+            .border_1()
+            .border_color(rgba(crate::theme::BORDER));
+        let items: [(&'static str, &'static str, u8); 5] = [
+            ("server-menu-create-channel", "Create channel", 1),
+            ("server-menu-create-category", "Create category", 2),
+            ("server-menu-new-thread", "Create thread", 3),
+            ("server-menu-search", "Search messages", 4),
+            ("server-menu-settings", "Server settings", 5),
+        ];
+        for (id, label, action) in items {
+            panel = panel.child(
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.show_server_menu = false;
+                        match action {
+                            1 => {
+                                screen.show_new_channel = true;
+                                screen.new_channel_category_id = None;
+                            }
+                            2 => screen.show_new_category = true,
+                            3 => screen.show_new_thread = true,
+                            4 => screen.show_search = !screen.show_search,
+                            _ => screen.show_server_tools = true,
+                        }
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        panel
+    }
+
     fn user_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let display_name = self
             .current_user_summary
@@ -4515,6 +4877,7 @@ impl HomeScreen {
             .flex()
             .flex_col()
             .gap_1()
+            .max_w(gpui::px(432.0))
             .p_2()
             .rounded_md()
             .bg(rgba(crate::theme::BG_RAISED))
@@ -5953,6 +6316,7 @@ impl HomeScreen {
                     return;
                 }
                 self.thread_title_input.update(cx, |input, _| input.clear());
+                self.show_new_thread = false;
                 self.load_threads();
                 self.status = format!("Created thread {}", created.name);
             }
@@ -8089,6 +8453,15 @@ impl HomeScreen {
             Ok(created) => {
                 self.new_channel_name.update(cx, |input, _| input.clear());
                 self.show_new_channel = false;
+                if let Some(category_id) = self.new_channel_category_id.take() {
+                    let _ = auth_api::assign_channel_category(
+                        &self.server_url,
+                        &self.access_token,
+                        &server_id,
+                        &created.id,
+                        Some(&category_id),
+                    );
+                }
                 if self.selected_server_encrypted()
                     && !self.establish_encrypted_channel(&server_id, &created.id)
                 {
@@ -9930,90 +10303,6 @@ impl Render for HomeScreen {
             self.start_realtime_listener(cx);
         }
         self.maybe_auto_load_older();
-        let mut sidebar = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w_full()
-            .child(
-                div()
-                    .id("new-server-toggle")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0x5865f2ff))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_new_server = !screen.show_new_server;
-                        cx.notify();
-                    }))
-                    .child("New server"),
-            )
-            .child(
-                div()
-                    .id("join-server-toggle")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_join = !screen.show_join;
-                        cx.notify();
-                    }))
-                    .child("Join with code"),
-            );
-
-        if self.show_new_server {
-            sidebar = sidebar
-                .child(labelled_field("Name", self.name_input.clone()))
-                .child(
-                    div()
-                        .id("toggle-encryption-mode")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            screen.encrypted = !screen.encrypted;
-                            cx.notify();
-                        }))
-                        .child(if self.encrypted {
-                            "End-to-end encrypted: On"
-                        } else {
-                            "End-to-end encrypted: Off"
-                        }),
-                )
-                .child(
-                    div()
-                        .id("create-server")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0x5865f2ff))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.create_server(cx)))
-                        .child("Create server"),
-                );
-        }
-
-        if self.show_join {
-            sidebar = sidebar
-                .child(labelled_field("Invite code", self.join_code_input.clone()))
-                .child(
-                    div()
-                        .id("join-server")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0x5865f2ff))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.join_server(cx)))
-                        .child("Join server"),
-                );
-        }
-
         let selected_server_name = self
             .selected_server_id
             .as_ref()
@@ -10025,6 +10314,7 @@ impl Render for HomeScreen {
         let mut grouped_channels: Vec<(&ChannelSummary, Option<String>)> = Vec::new();
         for category in &self.categories {
             let category_id = category.id.clone();
+            let new_channel_category_id = category.id.clone();
             let is_collapsed = self.collapsed_categories.contains(&category.id);
             channel_list = channel_list.child(
                 div()
@@ -10043,11 +10333,35 @@ impl Render for HomeScreen {
                         }
                         cx.notify();
                     }))
-                    .child(format!(
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(format!(
                         "{} {}",
                         if is_collapsed { "\u{25b8}" } else { "\u{25be}" },
                         category.name.to_uppercase()
-                    )),
+                    )))
+                    .child(
+                        div()
+                            .id(format!("new-channel-in-category-{}", category.id))
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                cx.stop_propagation();
+                                screen.show_new_channel = true;
+                                screen.show_new_category = false;
+                                screen.show_new_thread = false;
+                                screen.show_new_server = false;
+                                screen.show_join = false;
+                                screen.new_channel_category_id =
+                                    Some(new_channel_category_id.clone());
+                                cx.notify();
+                            }))
+                            .child("+"),
+                    ),
             );
             if is_collapsed {
                 continue;
@@ -10245,130 +10559,22 @@ impl Render for HomeScreen {
                     )
                     .child(
                         div()
+                            .id("server-menu-toggle")
+                            .px_1()
+                            .py_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
                             .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.show_server_menu = !screen.show_server_menu;
+                                cx.notify();
+                            }))
                             .child("\u{2304}"),
                     ),
             )
-            .child(sidebar)
             .child(channel_list);
 
         if self.selected_server_id.is_some() {
-            channel_column = channel_column.child(
-                div()
-                    .id("new-channel-toggle")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0x5865f2ff))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_new_channel = !screen.show_new_channel;
-                        cx.notify();
-                    }))
-                    .child("New channel"),
-            );
-            if self.show_new_channel {
-                channel_column = channel_column
-                    .child(labelled_field("Name", self.new_channel_name.clone()))
-                    .child(labelled_field(
-                        "Slowmode seconds (optional)",
-                        self.create_slowmode_input.clone(),
-                    ))
-                    .child(
-                        div()
-                            .id("toggle-private-channel")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(0xffffff22))
-                            .on_click(cx.listener(|screen, _, _, cx| {
-                                screen.private_channel = !screen.private_channel;
-                                cx.notify();
-                            }))
-                            .child(if self.private_channel {
-                                "Private: On"
-                            } else {
-                                "Private: Off"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-forum-channel")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(0xffffff22))
-                            .on_click(cx.listener(|screen, _, _, cx| {
-                                screen.forum_channel = !screen.forum_channel;
-                                cx.notify();
-                            }))
-                            .child(if self.forum_channel {
-                                "Forum: On"
-                            } else {
-                                "Forum: Off"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("create-channel")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(0x5865f2ff))
-                            .on_click(cx.listener(|screen, _, _, cx| screen.create_channel(cx)))
-                            .child("Create channel"),
-                    );
-            }
-            channel_column = channel_column.child(
-                div()
-                    .id("new-category-toggle")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_new_category = !screen.show_new_category;
-                        cx.notify();
-                    }))
-                    .child("New category"),
-            );
-            if self.show_new_category {
-                channel_column = channel_column
-                    .child(labelled_field("Name", self.new_category_name.clone()))
-                    .child(
-                        div()
-                            .id("create-category")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(0x5865f2ff))
-                            .on_click(cx.listener(|screen, _, _, cx| screen.create_category(cx)))
-                            .child("Create category"),
-                    );
-            }
-            channel_column = channel_column.child(
-                div()
-                    .id("server-tools-toggle")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_server_tools = !screen.show_server_tools;
-                        cx.notify();
-                    }))
-                    .child(if self.show_server_tools {
-                        "Hide server tools"
-                    } else {
-                        "Server tools"
-                    }),
-            );
             for thread in &self.threads {
                 let thread_id = thread.id.clone();
                 channel_column = channel_column.child(
@@ -10400,39 +10606,6 @@ impl Render for HomeScreen {
                         }),
                 );
             }
-            channel_column = channel_column
-                .child(labelled_field(
-                    "Thread title",
-                    self.thread_title_input.clone(),
-                ))
-                .child(
-                    div()
-                        .id("create-thread")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.create_thread(cx)))
-                        .child("New thread in selected channel"),
-                );
-            channel_column = channel_column
-                .child(labelled_field(
-                    "Search messages",
-                    self.server_search_input.clone(),
-                ))
-                .child(
-                    div()
-                        .id("run-server-search")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0x5865f2ff))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
-                        .child("Search"),
-                )
-                .child(self.search_results_list(cx));
             if self.show_server_tools {
                 channel_column = channel_column
                     .child(labelled_field("Tag name", self.forum_tag_input.clone()))
@@ -10864,6 +11037,11 @@ impl Render for HomeScreen {
                     screen.enter_servers_mode(cx);
                     screen.show_new_server = !screen.show_new_server;
                     screen.show_join = false;
+                    screen.show_new_channel = false;
+                    screen.show_new_category = false;
+                    screen.show_new_thread = false;
+                    screen.show_server_menu = false;
+                    screen.new_channel_category_id = None;
                     cx.notify();
                 }))
                 .child(div().text_xl().child("+")),
@@ -11438,6 +11616,25 @@ impl Render for HomeScreen {
                 }))
                 .child(
                     div()
+                        .id("toggle-search")
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if self.show_search {
+                            rgba(crate::theme::ACCENT)
+                        } else {
+                            rgba(crate::theme::BG_RAISED)
+                        })
+                        .text_sm()
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_search = !screen.show_search;
+                            cx.notify();
+                        }))
+                        .child("Search"),
+                )
+                .child(
+                    div()
                         .id("start-group-call")
                         .px_3()
                         .py_1()
@@ -11465,164 +11662,204 @@ impl Render for HomeScreen {
         } else {
             div().into_any_element()
         });
+        group_main = group_main.child(if self.show_search {
+            div()
+                .flex()
+                .flex_col()
+                .child(self.search_row(cx))
+                .child(self.search_results_list(cx))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        });
 
-        let group_layout = div()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .h_full()
-            .child(group_left)
-            .child(
-                group_main
-                    .child(
-                        if !self.history_exhausted && !self.group_messages.is_empty() {
-                            self.older_messages_button(cx).into_any_element()
-                        } else {
-                            div().into_any_element()
-                        },
-                    )
-                    .child(div().flex_1().child(if self.group_messages.is_empty() {
-                        div()
-                            .px_4()
-                            .py_3()
-                            .text_color(rgba(0xa6adc8ff))
-                            .child("No encrypted messages yet")
-                            .into_any_element()
-                    } else {
-                        uniform_list(
-                            "group-messages",
-                            self.group_messages.len(),
-                            cx.processor(|screen, range, _window, cx| {
-                                let mut items = Vec::new();
-                                let boundary_ix = screen.unread_boundary_ms.and_then(|boundary| {
-                                    let created: Vec<i64> = screen
-                                        .group_messages
-                                        .iter()
-                                        .map(|message| message.created_at_ms)
-                                        .collect();
-                                    first_unread_render_index(&created, boundary)
-                                });
-                                for ix in range {
-                                    let Some(message): Option<&GroupMessageSummary> = screen
-                                        .group_messages
-                                        .get(screen.group_messages.len() - 1 - ix)
-                                    else {
-                                        continue;
-                                    };
-                                    let author = screen
-                                        .group_members
-                                        .iter()
-                                        .find(|member| member.user_id == message.sender_user_id)
-                                        .map(|member| member.display_name.clone())
-                                        .unwrap_or_else(|| {
-                                            message.sender_user_id.chars().take(8).collect()
-                                        });
-                                    let body = screen
-                                        .group_plaintext
-                                        .get(&message.id)
-                                        .cloned()
-                                        .unwrap_or_else(|| "[encrypted message]".to_string());
-                                    let quote = screen.quote_element(
-                                        "group",
-                                        message.reply_to_id.as_deref(),
-                                        cx,
-                                    );
-                                    let chips = screen.reaction_row(
-                                        "group",
-                                        &message.conversation_id.clone(),
-                                        &message.id.clone(),
-                                        &body.clone(),
-                                        cx,
-                                    );
-                                    let previous: Option<
-                                        &discord_core::groups::GroupMessageSummary,
-                                    > = if ix > 0 {
-                                        Some(
-                                            &screen.group_messages
-                                                [screen.group_messages.len() - ix],
-                                        )
-                                    } else {
-                                        None
-                                    };
-                                    let grouped = previous.is_some_and(|prev| {
-                                        should_group(
-                                            &prev.sender_user_id,
-                                            prev.created_at_ms,
-                                            &message.sender_user_id,
-                                            message.created_at_ms,
-                                            message.reply_to_id.is_some(),
-                                        )
-                                    });
-                                    let mut content = div().flex().flex_col().gap_1().flex_1();
+        let group_layout =
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .h_full()
+                .child(group_left)
+                .child(
+                    group_main
+                        .child(
+                            if !self.history_exhausted && !self.group_messages.is_empty() {
+                                self.older_messages_button(cx).into_any_element()
+                            } else {
+                                div().into_any_element()
+                            },
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .pt_4()
+                                .child(if self.group_messages.is_empty() {
+                                    div()
+                                        .px_4()
+                                        .py_3()
+                                        .text_color(rgba(0xa6adc8ff))
+                                        .child("No encrypted messages yet")
+                                        .into_any_element()
+                                } else {
+                                    uniform_list(
+                                        "group-messages",
+                                        self.group_messages.len(),
+                                        cx.processor(|screen, range, _window, cx| {
+                                            let mut items = Vec::new();
+                                            let boundary_ix =
+                                                screen.unread_boundary_ms.and_then(|boundary| {
+                                                    let created: Vec<i64> = screen
+                                                        .group_messages
+                                                        .iter()
+                                                        .map(|message| message.created_at_ms)
+                                                        .collect();
+                                                    first_unread_render_index(&created, boundary)
+                                                });
+                                            for ix in range {
+                                                let Some(message): Option<&GroupMessageSummary> =
+                                                    screen
+                                                        .group_messages
+                                                        .get(screen.group_messages.len() - 1 - ix)
+                                                else {
+                                                    continue;
+                                                };
+                                                let author = screen
+                                                    .group_members
+                                                    .iter()
+                                                    .find(|member| {
+                                                        member.user_id == message.sender_user_id
+                                                    })
+                                                    .map(|member| member.display_name.clone())
+                                                    .unwrap_or_else(|| {
+                                                        message
+                                                            .sender_user_id
+                                                            .chars()
+                                                            .take(8)
+                                                            .collect()
+                                                    });
+                                                let body = screen
+                                                    .group_plaintext
+                                                    .get(&message.id)
+                                                    .cloned()
+                                                    .unwrap_or_else(|| {
+                                                        "[encrypted message]".to_string()
+                                                    });
+                                                let quote = screen.quote_element(
+                                                    "group",
+                                                    message.reply_to_id.as_deref(),
+                                                    cx,
+                                                );
+                                                let chips = screen.reaction_row(
+                                                    "group",
+                                                    &message.conversation_id.clone(),
+                                                    &message.id.clone(),
+                                                    &body.clone(),
+                                                    cx,
+                                                );
+                                                let previous: Option<
+                                                    &discord_core::groups::GroupMessageSummary,
+                                                > = if ix > 0 {
+                                                    Some(
+                                                        &screen.group_messages
+                                                            [screen.group_messages.len() - ix],
+                                                    )
+                                                } else {
+                                                    None
+                                                };
+                                                let grouped = previous.is_some_and(|prev| {
+                                                    should_group(
+                                                        &prev.sender_user_id,
+                                                        prev.created_at_ms,
+                                                        &message.sender_user_id,
+                                                        message.created_at_ms,
+                                                        message.reply_to_id.is_some(),
+                                                    )
+                                                });
+                                                let mut content =
+                                                    div().flex().flex_col().gap_1().flex_1();
 
-                                    if previous.is_none()
-                                        || previous.is_some_and(|prev| {
-                                            day_number(prev.created_at_ms)
-                                                != day_number(message.created_at_ms)
-                                        })
-                                    {
-                                        content = content
-                                            .child(day_header(message.created_at_ms, now_ms()));
-                                    }
-                                    if boundary_ix == Some(ix) {
-                                        content = content.child(unread_divider());
-                                    }
-                                    if !grouped {
-                                        content = content.child(author_line(
-                                            &message.sender_user_id,
-                                            author.clone(),
-                                            message.created_at_ms,
-                                            message.edited_at_ms,
-                                        ));
-                                    }
-                                    let dbl_body = body.clone();
-                                    let render_body = dbl_body.clone();
-                                    let dbl_id = message.id.clone();
-                                    let body_element: gpui::AnyElement = if message.sender_user_id
-                                        == screen.current_user_id
-                                    {
-                                        div()
-                                            .id(format!("body-{}", message.id))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |screen, event, _, cx| {
-                                                if let gpui::ClickEvent::Mouse(mouse) = event {
-                                                    if is_double_click_count(mouse.down.click_count)
-                                                    {
-                                                        screen.start_edit(
-                                                            dbl_id.clone(),
-                                                            dbl_body.clone(),
-                                                            cx,
-                                                        );
-                                                    }
+                                                if previous.is_none()
+                                                    || previous.is_some_and(|prev| {
+                                                        day_number(prev.created_at_ms)
+                                                            != day_number(message.created_at_ms)
+                                                    })
+                                                {
+                                                    content = content.child(day_header(
+                                                        message.created_at_ms,
+                                                        now_ms(),
+                                                    ));
                                                 }
-                                            }))
-                                            .child(screen.message_body_element(
-                                                &render_body,
-                                                &message.id,
-                                                cx,
-                                            ))
-                                            .into_any_element()
-                                    } else {
-                                        screen
-                                            .message_body_element(&body, &message.id, cx)
-                                            .into_any_element()
-                                    };
-                                    content = content.child(quote).child(body_element);
-                                    for file_id in &message.attachment_ids {
-                                        content = content.child(screen.attachment_element(
-                                            file_id,
-                                            screen.group_mls_id.clone(),
-                                            cx,
-                                        ));
-                                    }
-                                    content = content.child(chips);
-                                    if message.sender_user_id == screen.current_user_id
-                                        && screen.is_hovered(&message.id)
-                                    {
-                                        if screen.editing_message_id.as_deref()
-                                            == Some(message.id.as_str())
-                                        {
-                                            content = content.child(
+                                                if boundary_ix == Some(ix) {
+                                                    content = content.child(unread_divider());
+                                                }
+                                                if !grouped {
+                                                    content = content.child(author_line(
+                                                        &message.sender_user_id,
+                                                        author.clone(),
+                                                        message.created_at_ms,
+                                                        message.edited_at_ms,
+                                                    ));
+                                                }
+                                                let dbl_body = body.clone();
+                                                let render_body = dbl_body.clone();
+                                                let dbl_id = message.id.clone();
+                                                let body_element: gpui::AnyElement = if message
+                                                    .sender_user_id
+                                                    == screen.current_user_id
+                                                {
+                                                    div()
+                                                        .id(format!("body-{}", message.id))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |screen, event, _, cx| {
+                                                                if let gpui::ClickEvent::Mouse(
+                                                                    mouse,
+                                                                ) = event
+                                                                {
+                                                                    if is_double_click_count(
+                                                                        mouse.down.click_count,
+                                                                    ) {
+                                                                        screen.start_edit(
+                                                                            dbl_id.clone(),
+                                                                            dbl_body.clone(),
+                                                                            cx,
+                                                                        );
+                                                                    }
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(screen.message_body_element(
+                                                            &render_body,
+                                                            &message.id,
+                                                            cx,
+                                                        ))
+                                                        .into_any_element()
+                                                } else {
+                                                    screen
+                                                        .message_body_element(
+                                                            &body,
+                                                            &message.id,
+                                                            cx,
+                                                        )
+                                                        .into_any_element()
+                                                };
+                                                content = content.child(quote).child(body_element);
+                                                for file_id in &message.attachment_ids {
+                                                    content =
+                                                        content.child(screen.attachment_element(
+                                                            file_id,
+                                                            screen.group_mls_id.clone(),
+                                                            cx,
+                                                        ));
+                                                }
+                                                content = content.child(chips);
+                                                if message.sender_user_id == screen.current_user_id
+                                                    && screen.is_hovered(&message.id)
+                                                {
+                                                    if screen.editing_message_id.as_deref()
+                                                        == Some(message.id.as_str())
+                                                    {
+                                                        content = content.child(
                                                 div()
                                                     .flex()
                                                     .flex_row()
@@ -11649,15 +11886,15 @@ impl Render for HomeScreen {
                                                             .child("Save"),
                                                     ),
                                             );
-                                        } else {
-                                            let edit_id = message.id.clone();
-                                            let edit_body = screen
-                                                .group_plaintext
-                                                .get(&message.id)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            let delete_id = message.id.clone();
-                                            content = content.child(
+                                                    } else {
+                                                        let edit_id = message.id.clone();
+                                                        let edit_body = screen
+                                                            .group_plaintext
+                                                            .get(&message.id)
+                                                            .cloned()
+                                                            .unwrap_or_default();
+                                                        let delete_id = message.id.clone();
+                                                        content = content.child(
                                             div()
                                                 .flex()
                                                 .flex_row()
@@ -11702,39 +11939,43 @@ impl Render for HomeScreen {
                                                         .child("Delete"),
                                                 ),
                                         );
-                                        }
-                                    }
-                                    let toolbar = if screen.is_hovered(&message.id) {
-                                        let t_id = message.id.clone();
-                                        let t_preview: String = body.clone();
-                                        let t_copy: String = body.clone();
-                                        let t_atts = message.attachment_ids.clone();
-                                        let t_source: Option<String> = screen.group_mls_id.clone();
-                                        let t_context: String = message.conversation_id.clone();
-                                        let t_is_saved =
-                                            screen.is_saved_message("group", &t_context, &t_id);
-                                        let t_is_pinned = screen
-                                            .pinned_messages
-                                            .iter()
-                                            .any(|pin| pin.message_id == t_id);
-                                        let t_own =
-                                            message.sender_user_id == screen.current_user_id;
-                                        let reply_id = t_id.clone();
-                                        let reply_preview = t_preview.clone();
-                                        let save_id = t_id.clone();
-                                        let save_context = t_context.clone();
-                                        let copy_text = t_copy.clone();
-                                        let fwd_body = t_copy.clone();
-                                        let fwd_atts = t_atts.clone();
-                                        let fwd_source = t_source.clone();
-                                        let pin_id = t_id.clone();
-                                        let pin_context = t_context.clone();
-                                        let thread_id = t_id.clone();
-                                        let thread_body = t_preview.clone();
-                                        let edit_id = t_id.clone();
-                                        let edit_body = t_preview.clone();
-                                        let delete_id = t_id.clone();
-                                        let mut toolbar = div()
+                                                    }
+                                                }
+                                                let toolbar =
+                                                    if screen.is_hovered(&message.id) {
+                                                        let t_id = message.id.clone();
+                                                        let t_preview: String = body.clone();
+                                                        let t_copy: String = body.clone();
+                                                        let t_atts = message.attachment_ids.clone();
+                                                        let t_source: Option<String> =
+                                                            screen.group_mls_id.clone();
+                                                        let t_context: String =
+                                                            message.conversation_id.clone();
+                                                        let t_is_saved = screen.is_saved_message(
+                                                            "group", &t_context, &t_id,
+                                                        );
+                                                        let t_is_pinned = screen
+                                                            .pinned_messages
+                                                            .iter()
+                                                            .any(|pin| pin.message_id == t_id);
+                                                        let t_own = message.sender_user_id
+                                                            == screen.current_user_id;
+                                                        let reply_id = t_id.clone();
+                                                        let reply_preview = t_preview.clone();
+                                                        let save_id = t_id.clone();
+                                                        let save_context = t_context.clone();
+                                                        let copy_text = t_copy.clone();
+                                                        let fwd_body = t_copy.clone();
+                                                        let fwd_atts = t_atts.clone();
+                                                        let fwd_source = t_source.clone();
+                                                        let pin_id = t_id.clone();
+                                                        let pin_context = t_context.clone();
+                                                        let thread_id = t_id.clone();
+                                                        let thread_body = t_preview.clone();
+                                                        let edit_id = t_id.clone();
+                                                        let edit_body = t_preview.clone();
+                                                        let delete_id = t_id.clone();
+                                                        let mut toolbar = div()
                                             .absolute()
                                             .top(gpui::px(-14.0))
                                             .right(gpui::px(16.0))
@@ -11866,29 +12107,32 @@ impl Render for HomeScreen {
                                                     }),
                                             );
 
-                                        if t_own {
-                                            toolbar = toolbar.child(
-                                                div()
-                                                    .id(format!("toolbar-edit-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff14))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.start_edit(
-                                                                edit_id.clone(),
-                                                                edit_body.clone(),
-                                                                cx,
+                                                        if t_own {
+                                                            toolbar = toolbar.child(
+                                                                div()
+                                                                    .id(format!(
+                                                                        "toolbar-edit-{}",
+                                                                        message.id
+                                                                    ))
+                                                                    .px_2()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0xffffff14))
+                                                                    .text_xs()
+                                                                    .on_click(cx.listener(
+                                                                        move |screen, _, _, cx| {
+                                                                            screen.start_edit(
+                                                                                edit_id.clone(),
+                                                                                edit_body.clone(),
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child("Edit"),
                                                             );
-                                                        },
-                                                    ))
-                                                    .child("Edit"),
-                                            );
 
-                                            toolbar = toolbar.child(
+                                                            toolbar = toolbar.child(
                                                 div()
                                                     .id(format!("toolbar-delete-{}", message.id))
                                                     .px_2()
@@ -11907,124 +12151,119 @@ impl Render for HomeScreen {
                                                     ))
                                                     .child("Delete"),
                                             );
-                                        }
-                                        toolbar
-                                    } else {
-                                        div()
-                                    };
-                                    let hover_id = message.id.clone();
-                                    items.push(
-                                        div()
-                                            .px_4()
-                                            .py_1()
-                                            .when(grouped, |div| div.py_0p5())
-                                            .relative()
-                                            .id(format!("row-{}", hover_id))
-                                            .on_hover(cx.listener(move |screen, hovered, _, cx| {
-                                                if *hovered {
-                                                    screen.hovered_message = Some(hover_id.clone());
-                                                } else if screen.hovered_message.as_deref()
-                                                    == Some(hover_id.as_str())
-                                                {
-                                                    screen.hovered_message = None;
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .flex()
-                                            .flex_row()
-                                            .gap_3()
-                                            .child(if grouped {
-                                                div().w(gpui::px(40.0)).into_any_element()
-                                            } else {
-                                                screen.avatar_element(
-                                                    &message.sender_user_id,
-                                                    &author,
-                                                )
-                                            })
-                                            .child(content)
-                                            .child(toolbar),
-                                    );
-                                }
-                                items
-                            }),
-                        )
-                        .track_scroll(&self.group_messages_scroll)
-                        .h_full()
-                        .into_any_element()
-                    }))
-                    .child(self.search_row(cx))
-                    .child(self.search_results_list(cx))
-                    .child(self.forward_picker(cx))
-                    .child(self.typing_line_element())
-                    .child(
-                        div()
-                            .w_full()
-                            .px_4()
-                            .py_3()
-                            .border_t_1()
-                            .bg(rgba(crate::theme::BG_PANEL))
-                            .border_color(rgba(0xffffff22))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(if self.show_attach_field {
-                                div()
-                                    .pb_2()
-                                    .child(labelled_field(
-                                        "Attach file path (optional)",
-                                        self.attach_path_input.clone(),
-                                    ))
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .rounded_lg()
-                                    .w_full()
-                                    .bg(rgba(crate::theme::BG_INPUT))
-                                    .px_2()
-                                    .py_1()
-                                    .child(
-                                        div()
-                                            .id("composer-attach")
-                                            .w(gpui::px(28.0))
-                                            .h(gpui::px(28.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded_full()
-                                            .cursor_pointer()
-                                            .text_color(rgba(crate::theme::TEXT_MUTED))
-                                            .on_click(cx.listener(|screen, _, _, cx| {
-                                                screen.show_attach_field =
-                                                    !screen.show_attach_field;
-                                                cx.notify();
-                                            }))
-                                            .child("+"),
+                                                        }
+                                                        toolbar
+                                                    } else {
+                                                        div()
+                                                    };
+                                                let hover_id = message.id.clone();
+                                                items.push(
+                                                    div()
+                                                        .px_4()
+                                                        .py_1()
+                                                        .when(grouped, |div| div.py_0p5())
+                                                        .relative()
+                                                        .w_full()
+                                                        .when(ix == 0, |div| div.mt_5())
+                                                        .id(format!("row-{}", hover_id))
+                                                        .on_hover(cx.listener(
+                                                            move |screen, hovered, _, cx| {
+                                                                if *hovered {
+                                                                    screen.hovered_message =
+                                                                        Some(hover_id.clone());
+                                                                } else if screen
+                                                                    .hovered_message
+                                                                    .as_deref()
+                                                                    == Some(hover_id.as_str())
+                                                                {
+                                                                    screen.hovered_message = None;
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap_3()
+                                                        .child(if grouped {
+                                                            div()
+                                                                .w(gpui::px(40.0))
+                                                                .into_any_element()
+                                                        } else {
+                                                            screen.avatar_element(
+                                                                &message.sender_user_id,
+                                                                &author,
+                                                            )
+                                                        })
+                                                        .child(content)
+                                                        .child(toolbar),
+                                                );
+                                            }
+                                            items
+                                        }),
                                     )
-                                    .child(div().flex_1().child(self.group_composer.clone()))
-                                    .child(
-                                        div()
-                                            .id("send-group-message")
-                                            .px_4()
-                                            .py_2()
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .bg(rgba(0x5865f2ff))
-                                            .on_click(cx.listener(|screen, _, _, cx| {
-                                                screen.send_current_group_message(cx)
-                                            }))
-                                            .child("Send"),
-                                    ),
-                            ),
-                    ),
-            );
+                                    .track_scroll(&self.group_messages_scroll)
+                                    .h_full()
+                                    .into_any_element()
+                                }),
+                        )
+                        .child(self.forward_picker(cx))
+                        .child(self.typing_line_element())
+                        .child(
+                            div()
+                                .w_full()
+                                .px_4()
+                                .py_3()
+                                .border_t_1()
+                                .bg(rgba(crate::theme::BG_PANEL))
+                                .border_color(rgba(0xffffff22))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(if self.show_attach_field {
+                                    div()
+                                        .pb_2()
+                                        .child(labelled_field(
+                                            "Attach file path (optional)",
+                                            self.attach_path_input.clone(),
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .rounded_lg()
+                                        .w_full()
+                                        .bg(rgba(crate::theme::BG_INPUT))
+                                        .px_2()
+                                        .py_1()
+                                        .child(
+                                            div()
+                                                .id("composer-attach")
+                                                .w(gpui::px(28.0))
+                                                .h(gpui::px(28.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.show_attach_field =
+                                                        !screen.show_attach_field;
+                                                    cx.notify();
+                                                }))
+                                                .child("+"),
+                                        )
+                                        .child(div().flex_1().child(self.group_composer.clone())),
+                                ),
+                        ),
+                );
 
         let direct_layout = div()
             .flex()
@@ -12088,6 +12327,25 @@ impl Render for HomeScreen {
                             )
                             .child(
                                 div()
+                                    .id("toggle-search")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if self.show_search {
+                                        rgba(crate::theme::ACCENT)
+                                    } else {
+                                        rgba(crate::theme::BG_RAISED)
+                                    })
+                                    .text_sm()
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.show_search = !screen.show_search;
+                                        cx.notify();
+                                    }))
+                                    .child("Search"),
+                            )
+                            .child(
+                                div()
                                     .id("start-dm-call")
                                     .px_3()
                                     .py_1()
@@ -12116,6 +12374,16 @@ impl Render for HomeScreen {
                     } else {
                         div().into_any_element()
                     })
+                    .child(if self.show_search {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(self.search_row(cx))
+                            .child(self.search_results_list(cx))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
                     .child(
                         if !self.history_exhausted && !self.direct_messages.is_empty() {
                             self.older_messages_button(cx).into_any_element()
@@ -12123,7 +12391,7 @@ impl Render for HomeScreen {
                             div().into_any_element()
                         },
                     )
-                    .child(div().flex_1().child(if self.direct_messages.is_empty() {
+                    .child(div().flex_1().pt_4().child(if self.direct_messages.is_empty() {
                         div()
                             .px_4()
                             .py_3()
@@ -12498,6 +12766,8 @@ impl Render for HomeScreen {
                                             .py_1()
                                             .when(grouped, |div| div.py_0p5())
                                         .relative()
+                                            .w_full()
+                                            .when(ix == 0, |div| div.mt_5())
                                             .id(format!("row-{}", hover_id))
                                             .on_hover(cx.listener(move |screen, hovered, _, cx| {
                                                 if *hovered {
@@ -12526,8 +12796,6 @@ impl Render for HomeScreen {
                         .h_full()
                         .into_any_element()
                     }))
-                    .child(self.search_row(cx))
-                    .child(self.search_results_list(cx))
                     .child(self.forward_picker(cx))
                     .child(self.typing_line_element())
                     .child(
@@ -12582,19 +12850,6 @@ impl Render for HomeScreen {
                                         .child("+"),
                                 )
                             .child(div().flex_1().child(self.dm_composer.clone()))
-                            .child(
-                                div()
-                                    .id("send-direct-message")
-                                    .px_4()
-                                    .py_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(rgba(0x5865f2ff))
-                                    .on_click(cx.listener(|screen, _, _, cx| {
-                                        screen.send_direct_message(cx)
-                                    }))
-                                    .child("Send"),
-                            )
                             )
                             ,
                     ),
@@ -12667,6 +12922,13 @@ impl Render for HomeScreen {
                         || screen.show_saved
                         || screen.profile_user.is_some()
                         || screen.show_emoji_picker
+                        || screen.show_new_server
+                        || screen.show_join
+                        || screen.show_new_channel
+                        || screen.show_new_category
+                        || screen.show_new_thread
+                        || screen.show_search
+                        || screen.show_server_menu
                         || screen.forwarding_message.is_some())
                 {
                     screen.show_quick_switch = false;
@@ -12677,6 +12939,14 @@ impl Render for HomeScreen {
                     screen.show_saved = false;
                     screen.profile_user = None;
                     screen.show_emoji_picker = false;
+                    screen.show_new_server = false;
+                    screen.show_join = false;
+                    screen.show_new_channel = false;
+                    screen.show_new_category = false;
+                    screen.show_new_thread = false;
+                    screen.show_search = false;
+                    screen.show_server_menu = false;
+                    screen.new_channel_category_id = None;
                     screen.forwarding_message = None;
                     cx.notify();
                 } else if screen.show_quick_switch
@@ -12875,6 +13145,50 @@ impl Render for HomeScreen {
                                                 }))
                                                 .child("Members"),
                                         )
+                                                    .child(
+                                                        div()
+                                                            .id("new-thread-toggle")
+                                                            .px_3()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(if self.show_new_thread {
+                                                                rgba(crate::theme::ACCENT)
+                                                            } else {
+                                                                rgba(crate::theme::BG_RAISED)
+                                                            })
+                                                            .text_sm()
+                                                            .on_click(cx.listener(|screen, _, _, cx| {
+                                                                screen.show_new_thread = !screen.show_new_thread;
+                                                                if screen.show_new_thread {
+                                                                    screen.show_new_channel = false;
+                                                                    screen.show_new_category = false;
+                                                                    screen.show_new_server = false;
+                                                                    screen.show_join = false;
+                                                                }
+                                                                cx.notify();
+                                                            }))
+                                                            .child("Thread"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("toggle-search")
+                                                            .px_3()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(if self.show_search {
+                                                                rgba(crate::theme::ACCENT)
+                                                            } else {
+                                                                rgba(crate::theme::BG_RAISED)
+                                                            })
+                                                            .text_sm()
+                                                            .on_click(cx.listener(|screen, _, _, cx| {
+                                                                screen.show_search = !screen.show_search;
+                                                                cx.notify();
+                                                            }))
+                                                            .child("Search"),
+                                                    )
                                         .child({
                                             let mut row =
                                                 div().flex().flex_row().flex_wrap().gap_2().px_4();
@@ -12927,6 +13241,16 @@ impl Render for HomeScreen {
                                             ),
                                         ),
                                 )
+                                .child(if self.show_search {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(self.search_row(cx))
+                                        .child(self.search_results_list(cx))
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
                                 .child(if !self.history_exhausted
                                     && if self.selected_server_encrypted() {
                                         !self.encrypted_messages.is_empty()
@@ -12943,7 +13267,7 @@ impl Render for HomeScreen {
                                 } else {
                                     div().into_any_element()
                                 })
-                                .child(div().flex_1().child(if self.selected_server_encrypted() {
+                                .child(div().flex_1().pt_4().child(if self.selected_server_encrypted() {
                                     if self.encrypted_messages.is_empty() {
                                         div()
                                             .px_4()
@@ -13377,6 +13701,8 @@ impl Render for HomeScreen {
                                                             .py_1()
                                                             .when(grouped, |div| div.py_0p5())
                                                         .relative()
+                                                            .w_full()
+                                                            .when(ix == 0, |div| div.mt_5())
                                                             .id(format!("row-{}", hover_id))
                                                             .on_hover(cx.listener(move |screen, hovered, _, cx| {
                                                                 if *hovered {
@@ -13864,6 +14190,8 @@ impl Render for HomeScreen {
                                                         .py_1()
                                                         .when(grouped, |div| div.py_0p5())
                                                     .relative()
+                                                        .w_full()
+                                                        .when(ix == 0, |div| div.mt_5())
                                                         .id(format!("row-{}", hover_id))
                                                         .on_hover(cx.listener(move |screen, hovered, _, cx| {
                                                             if *hovered {
@@ -14031,19 +14359,6 @@ impl Render for HomeScreen {
                                                 }))
                                                 .child("Poll"),
                                         )
-                                        .child(
-                                            div()
-                                                .id("send-message")
-                                                .px_4()
-                                                .py_2()
-                                                .rounded_md()
-                                                .cursor_pointer()
-                                                .bg(rgba(0x5865f2ff))
-                                                .on_click(cx.listener(|screen, _, _, cx| {
-                                                    screen.send_current_message(cx)
-                                                }))
-                                                .child("Send"),
-                                        )
                                         )
                                         ,
                                 )
@@ -14107,6 +14422,31 @@ impl Render for HomeScreen {
             })
             .child(if self.profile_user.is_some() {
                 self.profile_panel(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.show_server_menu {
+                self.server_menu_panel(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.show_new_server || self.show_join {
+                self.server_creation_modal(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.show_new_channel {
+                self.new_channel_modal(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.show_new_category {
+                self.new_category_modal(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.show_new_thread {
+                self.new_thread_modal(cx).into_any_element()
             } else {
                 div().into_any_element()
             })
@@ -15207,10 +15547,9 @@ mod tests {
                         name: "Textuels".to_string(),
                         position: 0,
                     }];
-                    screen.collapsed_categories.insert("cat1".to_string());
                     screen.selected_channel_id = Some("chan1".to_string());
                     screen.show_server_tools = false;
-                    screen.show_new_server = true;
+                    screen.show_new_server = false;
 
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
@@ -15336,6 +15675,18 @@ mod tests {
             })
             .expect("open home window");
         cx.run_until_parked();
+        home_window
+            .update(&mut cx, |screen, _, cx| {
+                screen.show_pinned = false;
+                screen.show_saved = false;
+                screen.profile_user = None;
+                screen.show_quick_switch = false;
+                screen.show_shortcuts = false;
+                screen.hovered_message = Some("msg2".to_string());
+                cx.notify();
+            })
+            .expect("update home window for hover screenshot");
+        cx.run_until_parked();
         let home_image = cx
             .capture_screenshot(home_window.into())
             .expect("capture home screenshot");
@@ -15360,7 +15711,7 @@ mod tests {
                             peer_display_name: "Marie Dupont".to_string(),
                         }];
                     screen.selected_conversation_id = Some("conv1".to_string());
-                    screen.show_pinned = true;
+                    screen.show_pinned = false;
                     screen.pinned_messages = vec![discord_core::servers::PinnedMessageSummary {
                         message_id: "dmsg1".to_string(),
                         kind: "direct".to_string(),
