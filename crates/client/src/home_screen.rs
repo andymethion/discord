@@ -158,6 +158,7 @@ pub struct HomeScreen {
     avatar_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
+    show_members: bool,
     saved_messages: Vec<SavedMessageSummary>,
     profile_user: Option<MemberSummary>,
     show_saved: bool,
@@ -321,6 +322,7 @@ impl HomeScreen {
             avatar_images: std::collections::HashMap::new(),
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
+            show_members: true,
             saved_messages: Vec::new(),
             profile_user: None,
             show_saved: false,
@@ -702,209 +704,249 @@ impl HomeScreen {
             .flex_col()
             .gap_1()
             .overflow_y_scroll();
-        for member in &self.server_members {
-            let is_me = member.user_id == self.current_user_id;
-            let label = if is_me {
-                "You".to_string()
-            } else {
-                member.display_name.clone()
-            };
-            let online = self.online_users.contains(&member.user_id);
-            let profile_member = member.clone();
-            let mut row = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(
-                            if let Some(image) = member
-                                .avatar_file_id
-                                .as_ref()
-                                .and_then(|fid| self.avatar_images.get(fid))
-                            {
-                                div()
-                                    .w(gpui::px(32.0))
-                                    .h(gpui::px(32.0))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .child(
-                                        gpui::img(gpui::ImageSource::Render(image.clone()))
-                                            .w(gpui::px(32.0))
-                                            .h(gpui::px(32.0)),
-                                    )
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .w(gpui::px(32.0))
-                                    .h(gpui::px(32.0))
-                                    .rounded_full()
-                                    .bg(rgba(author_color(&member.user_id)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(rgba(0xffffffff))
-                                    .child(avatar_initials(&label))
-                                    .into_any_element()
-                            },
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom(gpui::px(0.0))
-                                .right(gpui::px(0.0))
-                                .w(gpui::px(10.0))
-                                .h(gpui::px(10.0))
-                                .rounded_full()
-                                .bg(rgba(if online {
-                                    crate::theme::SUCCESS
+        let mut member_sections: Vec<(String, Vec<&MemberSummary>)> = Vec::new();
+        for (heading, role_name) in [("Owner", "owner"), ("Admin", "admin"), ("Member", "member")] {
+            let online_members: Vec<&MemberSummary> = self
+                .server_members
+                .iter()
+                .filter(|member| {
+                    member.role == role_name && self.online_users.contains(&member.user_id)
+                })
+                .collect();
+            if !online_members.is_empty() {
+                member_sections.push((heading.to_string(), online_members));
+            }
+        }
+        let offline_members: Vec<&MemberSummary> = self
+            .server_members
+            .iter()
+            .filter(|member| !self.online_users.contains(&member.user_id))
+            .collect();
+        if !offline_members.is_empty() {
+            member_sections.push(("Offline".to_string(), offline_members));
+        }
+        if member_sections.is_empty() && !self.server_members.is_empty() {
+            member_sections.push(("Member".to_string(), self.server_members.iter().collect()));
+        }
+        for (heading, section_members) in &member_sections {
+            list = list.child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                    .pt_2()
+                    .child(format!(
+                        "{} \u{2014} {}",
+                        heading.to_uppercase(),
+                        section_members.len()
+                    )),
+            );
+            for member in section_members {
+                let is_me = member.user_id == self.current_user_id;
+                let label = if is_me {
+                    "You".to_string()
+                } else {
+                    member.display_name.clone()
+                };
+                let online = self.online_users.contains(&member.user_id);
+                let profile_member = (*member).clone();
+                let mut row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                if let Some(image) = member
+                                    .avatar_file_id
+                                    .as_ref()
+                                    .and_then(|fid| self.avatar_images.get(fid))
+                                {
+                                    div()
+                                        .w(gpui::px(32.0))
+                                        .h(gpui::px(32.0))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .child(
+                                            gpui::img(gpui::ImageSource::Render(image.clone()))
+                                                .w(gpui::px(32.0))
+                                                .h(gpui::px(32.0)),
+                                        )
+                                        .into_any_element()
                                 } else {
-                                    crate::theme::TEXT_MUTED
-                                }))
-                                .border_2()
-                                .border_color(rgba(crate::theme::BG_PANEL)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(format!("profile-open-{}", member.user_id))
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.open_profile(profile_member.clone(), cx)
-                        }))
-                        .child(div().text_sm().child(label.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgba(crate::theme::TEXT_MUTED))
-                                .child(member.role.clone()),
-                        )
-                        .child(
-                            if let Some(status) = self
-                                .user_statuses
-                                .get(&member.user_id)
-                                .filter(|status| !status.is_empty())
-                                .or_else(|| {
-                                    (!member.status_text.is_empty()).then_some(&member.status_text)
-                                })
-                            {
+                                    div()
+                                        .w(gpui::px(32.0))
+                                        .h(gpui::px(32.0))
+                                        .rounded_full()
+                                        .bg(rgba(author_color(&member.user_id)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(rgba(0xffffffff))
+                                        .child(avatar_initials(&label))
+                                        .into_any_element()
+                                },
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(gpui::px(0.0))
+                                    .right(gpui::px(0.0))
+                                    .w(gpui::px(10.0))
+                                    .h(gpui::px(10.0))
+                                    .rounded_full()
+                                    .bg(rgba(if online {
+                                        crate::theme::SUCCESS
+                                    } else {
+                                        crate::theme::TEXT_MUTED
+                                    }))
+                                    .border_2()
+                                    .border_color(rgba(crate::theme::BG_PANEL)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(format!("profile-open-{}", member.user_id))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.open_profile(profile_member.clone(), cx)
+                            }))
+                            .child(div().text_sm().child(label.clone()))
+                            .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgba(crate::theme::TEXT_SECONDARY))
-                                    .child(status.clone())
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            },
-                        ),
-                );
-            if is_me && my_role != "owner" {
-                let user_id = member.user_id.clone();
-                row = row.child(
-                    div()
-                        .id("leave-server")
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::DANGER))
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.remove_member(user_id.clone(), cx)
-                        }))
-                        .child("Leave"),
-                );
-            } else if can_kick && !is_me {
-                let timeout_user_id = member.user_id.clone();
-                let timed_out = member
-                    .timeout_until_ms
-                    .is_some_and(|until| until > now_ms());
-                row = row.child(
-                    div()
-                        .id(format!("timeout-{}", member.user_id))
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::BG_RAISED))
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.set_member_timeout_action(
-                                timeout_user_id.clone(),
-                                if timed_out { 0 } else { 300 },
-                                cx,
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .child(member.role.clone()),
                             )
-                        }))
-                        .child(if timed_out {
-                            "Lift timeout"
-                        } else {
-                            "Timeout 5m"
-                        }),
-                );
-                let ban_user_id = member.user_id.clone();
-                row = row.child(
-                    div()
-                        .id(format!("ban-{}", member.user_id))
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::DANGER))
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.ban_member_action(ban_user_id.clone(), cx)
-                        }))
-                        .child("Ban"),
-                );
-                let user_id = member.user_id.clone();
-                row = row.child(
-                    div()
-                        .id(format!("kick-{}", member.user_id))
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(crate::theme::BG_RAISED))
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.remove_member(user_id.clone(), cx)
-                        }))
-                        .child("Kick"),
-                );
+                            .child(
+                                if let Some(status) = self
+                                    .user_statuses
+                                    .get(&member.user_id)
+                                    .filter(|status| !status.is_empty())
+                                    .or_else(|| {
+                                        (!member.status_text.is_empty())
+                                            .then_some(&member.status_text)
+                                    })
+                                {
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                                        .child(status.clone())
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                },
+                            ),
+                    );
+                if is_me && my_role != "owner" {
+                    let user_id = member.user_id.clone();
+                    row = row.child(
+                        div()
+                            .id("leave-server")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.remove_member(user_id.clone(), cx)
+                            }))
+                            .child("Leave"),
+                    );
+                } else if can_kick && !is_me {
+                    let timeout_user_id = member.user_id.clone();
+                    let timed_out = member
+                        .timeout_until_ms
+                        .is_some_and(|until| until > now_ms());
+                    row = row.child(
+                        div()
+                            .id(format!("timeout-{}", member.user_id))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::BG_RAISED))
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.set_member_timeout_action(
+                                    timeout_user_id.clone(),
+                                    if timed_out { 0 } else { 300 },
+                                    cx,
+                                )
+                            }))
+                            .child(if timed_out {
+                                "Lift timeout"
+                            } else {
+                                "Timeout 5m"
+                            }),
+                    );
+                    let ban_user_id = member.user_id.clone();
+                    row = row.child(
+                        div()
+                            .id(format!("ban-{}", member.user_id))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.ban_member_action(ban_user_id.clone(), cx)
+                            }))
+                            .child("Ban"),
+                    );
+                    let user_id = member.user_id.clone();
+                    row = row.child(
+                        div()
+                            .id(format!("kick-{}", member.user_id))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::BG_RAISED))
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.remove_member(user_id.clone(), cx)
+                            }))
+                            .child("Kick"),
+                    );
+                }
+                if !is_me {
+                    let blocked_id = member.user_id.clone();
+                    let is_blocked = self.blocked_users.contains(&member.user_id);
+                    row = row.child(
+                        div()
+                            .id(format!(
+                                "{}-{}",
+                                if is_blocked { "unblock" } else { "block" },
+                                member.user_id
+                            ))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if is_blocked {
+                                rgba(crate::theme::BG_RAISED)
+                            } else {
+                                rgba(crate::theme::DANGER)
+                            })
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.toggle_block_user(blocked_id.clone(), cx)
+                            }))
+                            .child(if is_blocked { "Unblock" } else { "Block" }),
+                    );
+                }
+                let row = if online { row } else { row.opacity(0.45) };
+                list = list.child(row);
             }
-            if !is_me {
-                let blocked_id = member.user_id.clone();
-                let is_blocked = self.blocked_users.contains(&member.user_id);
-                row = row.child(
-                    div()
-                        .id(format!(
-                            "{}-{}",
-                            if is_blocked { "unblock" } else { "block" },
-                            member.user_id
-                        ))
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(if is_blocked {
-                            rgba(crate::theme::BG_RAISED)
-                        } else {
-                            rgba(crate::theme::DANGER)
-                        })
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.toggle_block_user(blocked_id.clone(), cx)
-                        }))
-                        .child(if is_blocked { "Unblock" } else { "Block" }),
-                );
-            }
-            list = list.child(row);
         }
         div()
             .w_56()
@@ -12512,9 +12554,16 @@ impl Render for HomeScreen {
                                         .border_b_1()
                                         .border_color(rgba(0xffffff22))
                                         .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(div().text_xl().child(format!("#{name}")))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(div().text_xl().child(format!("#{name}")))
                                         .child(if let Some(topic) = &selected_channel_topic {
                                             div()
                                                 .text_sm()
@@ -12532,7 +12581,47 @@ impl Render for HomeScreen {
                                                 .into_any_element()
                                         } else {
                                             div().into_any_element()
-                                        })
+                                        }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("toggle-pinned")
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgba(crate::theme::BG_RAISED))
+                                                .text_sm()
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.show_pinned =
+                                                        !screen.show_pinned;
+                                                    cx.notify();
+                                                }))
+                                                .child(format!(
+                                                    "Pins ({})",
+                                                    self.pinned_messages.len()
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("toggle-members")
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(if self.show_members {
+                                                    rgba(crate::theme::ACCENT)
+                                                } else {
+                                                    rgba(crate::theme::BG_RAISED)
+                                                })
+                                                .text_sm()
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.show_members =
+                                                        !screen.show_members;
+                                                    cx.notify();
+                                                }))
+                                                .child("Members"),
+                                        )
                                         .child({
                                             let mut row =
                                                 div().flex().flex_row().flex_wrap().gap_2().px_4();
@@ -12596,35 +12685,6 @@ impl Render for HomeScreen {
                                 } else {
                                     div().into_any_element()
                                 })
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .px_4()
-                                        .py_2()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .id("toggle-pinned")
-                                                .px_3()
-                                                .py_1()
-                                                .rounded_md()
-                                                .cursor_pointer()
-                                                .bg(rgba(crate::theme::BG_RAISED))
-                                                .text_sm()
-                                                .on_click(cx.listener(|screen, _, _, cx| {
-                                                    screen.show_pinned =
-                                                        !screen.show_pinned;
-                                                    cx.notify();
-                                                }))
-                                                .child(format!(
-                                                    "Pinned ({})",
-                                                    self.pinned_messages.len()
-                                                )),
-                                        ),
-                                )
                                 .child(if self.show_pinned {
                                     self.pinned_panel(cx).into_any_element()
                                 } else {
@@ -13756,7 +13816,11 @@ impl Render for HomeScreen {
                                     .child(self.status.clone()),
                             ),
                     })
-                    .child(self.members_panel(cx)),
+                    .child(if self.show_members {
+                        self.members_panel(cx).into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
             })
             .child(
                 if self.show_quick_switch {
