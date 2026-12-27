@@ -22,7 +22,9 @@ Rust server and the GPUI desktop client.
 - A running Secret Service for OS keyring storage on Linux
   (`gnome-keyring` or `kwallet`) if you want the client to persist sessions.
 - Optional, for screen sharing: `libpipewire` development files and building
-  the client with `--features capture`.
+  the client with `--features capture`. The prebuilt packages are built
+  without screen sharing; build from source with `--features capture` to
+  enable it.
 
 ## 2. Get the code and configure
 

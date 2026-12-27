@@ -7767,6 +7767,14 @@ fn should_auto_rejoin_voice(
     !connected && joined_channel_id.is_some() && joined_channel_id == selected_channel_id
 }
 
+fn screen_share_next_join_status(capture_included: bool) -> &'static str {
+    if capture_included {
+        "Screen share applies on next join"
+    } else {
+        "Screen sharing is not included in this build"
+    }
+}
+
 fn media_toggle_action(published: bool, turning_on: bool) -> MediaToggleAction {
     match (published, turning_on) {
         (false, true) => MediaToggleAction::NextJoin,
@@ -9277,7 +9285,9 @@ impl Render for HomeScreen {
                             .on_click(cx.listener(|screen, _, _, cx| {
                                 screen.voice_screen_on = !screen.voice_screen_on;
                                 if screen.voice_client.is_none() {
-                                    screen.status = "Screen share applies on next join".to_string();
+                                    screen.status =
+                                        screen_share_next_join_status(cfg!(feature = "capture"))
+                                            .to_string();
                                 } else {
                                     match media_toggle_action(
                                         screen.voice_screen_published,
@@ -9298,8 +9308,10 @@ impl Render for HomeScreen {
                                             screen.status = "Screen share on".to_string();
                                         }
                                         MediaToggleAction::NextJoin => {
-                                            screen.status =
-                                                "Screen share applies on next join".to_string();
+                                            screen.status = screen_share_next_join_status(cfg!(
+                                                feature = "capture"
+                                            ))
+                                            .to_string();
                                         }
                                     }
                                 }
@@ -12262,12 +12274,12 @@ mod tests {
         is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
         media_toggle_action, newest_scroll_target, oldest_created_ms, parse_encrypted_poll_create,
         parse_encrypted_poll_vote, parse_inline_markup, poll_has_ended, quick_move_selection,
-        quick_targets, reply_jump_index, server_unread_totals, should_auto_rejoin_voice,
-        sort_members_by_role, switch_draft, thread_title_from_body, tile_is_speaking,
-        token_expiry_ms, token_refresh_due, typing_due, unique_download_path, unread_badge_suffix,
-        unread_total_for_kind, video_frames_changed, voice_count_suffix, window_title_text,
-        EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, InlineKind,
-        MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        quick_targets, reply_jump_index, screen_share_next_join_status, server_unread_totals,
+        should_auto_rejoin_voice, sort_members_by_role, switch_draft, thread_title_from_body,
+        tile_is_speaking, token_expiry_ms, token_refresh_due, typing_due, unique_download_path,
+        unread_badge_suffix, unread_total_for_kind, video_frames_changed, voice_count_suffix,
+        window_title_text, EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen,
+        InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -12755,6 +12767,18 @@ mod tests {
         assert!(video_frames_changed(&previous, &current));
         current.remove("local");
         assert!(video_frames_changed(&previous, &current));
+    }
+
+    #[test]
+    fn screen_share_status_rules() {
+        assert_eq!(
+            screen_share_next_join_status(true),
+            "Screen share applies on next join"
+        );
+        assert_eq!(
+            screen_share_next_join_status(false),
+            "Screen sharing is not included in this build"
+        );
     }
 
     #[test]
