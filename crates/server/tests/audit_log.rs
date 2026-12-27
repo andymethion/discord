@@ -173,6 +173,26 @@ async fn audit_log_records_moderation_actions() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/categories"),
+        Some(&owner_token),
+        json!({"name":"Text channels"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = call(
+        state.clone(),
+        "PATCH",
+        &format!("/servers/{server_id}"),
+        Some(&owner_token),
+        json!({"name":"Audit club 2"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
     let messages_uri = format!("/servers/{server_id}/channels/{channel_id}/messages");
     let (status, body) = call(
         state.clone(),
@@ -214,6 +234,8 @@ async fn audit_log_records_moderation_actions() {
         "channel.slowmode",
         "channel.locked",
         "channel.unlocked",
+        "category.created",
+        "server.renamed",
         "message.moderated",
     ] {
         assert!(

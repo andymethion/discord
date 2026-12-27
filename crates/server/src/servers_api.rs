@@ -222,6 +222,14 @@ pub async fn rename_server_handler(
     let server = rename_server(&state.pool, server_id, user.user_id, &request.name)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "server.renamed",
+        &server.name,
+    )
+    .await;
     Ok(Json(created_summary(&server, "owner")))
 }
 
@@ -251,6 +259,14 @@ pub async fn set_channel_topic_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "channel.topic",
+        &channel_id.to_string(),
+    )
+    .await;
     Ok(Json(channel_summary_full(&state, &channel).await?))
 }
 
@@ -338,6 +354,14 @@ pub async fn create_category_handler(
     )
     .await
     .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "category.created",
+        &record.name,
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(category_summary(&record))))
 }
 
@@ -379,6 +403,14 @@ pub async fn delete_category_handler(
     crate::servers::delete_category(&state.pool, server_id, category_id, user.user_id)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "category.deleted",
+        &category_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -610,6 +642,14 @@ pub async fn grant_channel_role_handler(
     crate::servers::grant_channel_role(&state.pool, server_id, channel_id, user.user_id, role_id)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "channel.role_granted",
+        &role_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::CREATED)
 }
 
@@ -621,6 +661,14 @@ pub async fn revoke_channel_role_handler(
     crate::servers::revoke_channel_role(&state.pool, server_id, channel_id, user.user_id, role_id)
         .await
         .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        "channel.role_revoked",
+        &role_id.to_string(),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
