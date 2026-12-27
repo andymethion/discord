@@ -2758,6 +2758,34 @@ pub fn search_server(
     )
 }
 
+pub fn join_dm_call(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+) -> Result<discord_core::voice::JoinVoiceResponse, String> {
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/voice/token"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn join_group_call(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+) -> Result<discord_core::voice::JoinVoiceResponse, String> {
+    request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/voice/token"),
+        None,
+        Some(access_token),
+    )
+}
+
 pub fn join_voice_channel(
     base_url: &str,
     access_token: &str,
@@ -2901,17 +2929,17 @@ mod tests {
         backfill_search_index, ban_member, close_direct_conversation, close_group,
         complete_attachment, create_category, create_channel, create_group, create_role,
         create_server, create_webhook, delete_message, delete_webhook, download_url, edit_message,
-        join_voice_channel, list_accessible_channel_members, list_audit_entries, list_bans,
-        list_categories, list_channel_members, list_direct_conversations,
-        list_encrypted_channel_messages, list_group_messages, list_group_pins, list_messages,
-        list_pending_channel_welcomes, list_reactions, list_roles, list_saved_messages,
-        list_server_members, list_threads, list_unread_counters, list_user_devices,
-        list_voice_participants, list_webhooks, login, mark_read, percent_encode,
-        pin_direct_message, presign_attachment, presign_direct_attachment, remove_channel_member,
-        remove_role_from_member, remove_saved_message, rename_group, revoke_channel_role,
-        save_message, search_server, search_users, send_encrypted_channel_message,
-        send_group_message, send_message, set_channel_lock, set_member_timeout, set_slowmode,
-        store_channel_welcome, unban_member,
+        join_dm_call, join_group_call, join_voice_channel, list_accessible_channel_members,
+        list_audit_entries, list_bans, list_categories, list_channel_members,
+        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
+        list_group_pins, list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
+        list_saved_messages, list_server_members, list_threads, list_unread_counters,
+        list_user_devices, list_voice_participants, list_webhooks, login, mark_read,
+        percent_encode, pin_direct_message, presign_attachment, presign_direct_attachment,
+        remove_channel_member, remove_role_from_member, remove_saved_message, rename_group,
+        revoke_channel_role, save_message, search_server, search_users,
+        send_encrypted_channel_message, send_group_message, send_message, set_channel_lock,
+        set_member_timeout, set_slowmode, store_channel_welcome, unban_member,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -3164,6 +3192,19 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].action, "channel.locked");
         assert_eq!(entries[0].actor_username, "alice");
+    }
+
+    #[test]
+    fn join_dm_call_parses_the_response() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"{"livekit_url":"ws://127.0.0.1:7880","token":"aaa.bbb.ccc","room_name":"dm-conv1"}"#,
+        );
+
+        let joined = join_dm_call(&base, "token", "conv1").unwrap();
+
+        assert_eq!(joined.room_name, "dm-conv1");
+        assert_eq!(joined.token, "aaa.bbb.ccc");
     }
 
     #[test]

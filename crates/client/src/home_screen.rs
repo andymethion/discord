@@ -54,6 +54,7 @@ pub struct HomeScreen {
     voice_participants: Vec<discord_core::voice::VoiceParticipantSummary>,
     voice_counts: std::collections::HashMap<String, i64>,
     joined_voice_channel_id: Option<String>,
+    active_call_kind: Option<String>,
     voice_client: Option<crate::voice_client::VoiceClient>,
     voice_camera_on: bool,
     voice_mic_on: bool,
@@ -215,6 +216,7 @@ impl HomeScreen {
             voice_participants: Vec::new(),
             voice_counts: std::collections::HashMap::new(),
             joined_voice_channel_id: None,
+            active_call_kind: None,
             voice_client: None,
             voice_camera_on: false,
             voice_mic_on: true,
@@ -1326,6 +1328,7 @@ impl HomeScreen {
                             );
                         }
                         screen.joined_voice_channel_id = None;
+                        screen.active_call_kind = None;
                         screen.voice_camera_published = false;
                         screen.voice_camera_capture_stopped = false;
                         screen.voice_screen_published = false;
@@ -4967,9 +4970,152 @@ impl HomeScreen {
             .channel_mls_id
             .clone()
             .ok_or_else(|| "open the encrypted channel once to enable E2EE voice".to_string())?;
+        self.derive_e2ee_key_for_group(&group_id)
+    }
+
+    fn derive_e2ee_key_for_group(&self, group_id: &str) -> Result<Vec<u8>, String> {
         let provider =
             crate::mls_keys::MlsProvider::open(&crate::mls_keys::default_provider_path())?;
-        crate::mls_session::export_group_secret(&provider, &group_id)
+        crate::mls_session::export_group_secret(&provider, group_id)
+    }
+
+    fn start_context_call(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let (joined, mls_id) = match kind {
+            "direct" => {
+                let Some(conversation_id) = self.selected_conversation_id.clone() else {
+                    self.status = "select a conversation first".to_string();
+                    cx.notify();
+                    return;
+                };
+                (
+                    auth_api::join_dm_call(&self.server_url, &self.access_token, &conversation_id),
+                    self.direct_group_id.clone(),
+                )
+            }
+            _ => {
+                let Some(group_id) = self.selected_group_id.clone() else {
+                    self.status = "select a group first".to_string();
+                    cx.notify();
+                    return;
+                };
+                (
+                    auth_api::join_group_call(&self.server_url, &self.access_token, &group_id),
+                    self.group_mls_id.clone(),
+                )
+            }
+        };
+        let joined = match joined {
+            Ok(joined) => joined,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let Some(mls_id) = mls_id else {
+            self.status = "encrypted group is not available yet".to_string();
+            cx.notify();
+            return;
+        };
+        let e2ee_key = match self.derive_e2ee_key_for_group(&mls_id) {
+            Ok(key) => Some(key),
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        match crate::voice_client::VoiceClient::join(
+            &joined.livekit_url,
+            &joined.token,
+            true,
+            self.voice_camera_on,
+            self.voice_screen_on,
+            e2ee_key,
+        ) {
+            Ok(client) => {
+                client.set_mic_muted(!self.voice_mic_on);
+                client.set_camera_muted(!self.voice_camera_on);
+                client.set_screen_muted(!self.voice_screen_on);
+                self.voice_camera_published = self.voice_camera_on;
+                self.voice_screen_published = self.voice_screen_on;
+                self.voice_camera_capture_stopped = false;
+                self.voice_screen_capture_stopped = false;
+                self.voice_client = Some(client);
+                self.active_call_kind = Some(kind.to_string());
+                self.status = format!("In call in {}", joined.room_name);
+            }
+            Err(error) => self.status = format!("Voice media failed: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn hangup_call(&mut self, cx: &mut Context<Self>) {
+        if let Some(client) = self.voice_client.take() {
+            client.stop();
+        }
+        self.active_call_kind = None;
+        self.voice_camera_published = false;
+        self.voice_screen_published = false;
+        self.voice_camera_capture_stopped = false;
+        self.voice_screen_capture_stopped = false;
+        self.status = "Call ended".to_string();
+        cx.notify();
+    }
+
+    fn call_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .bg(rgba(crate::theme::BG_RAISED))
+            .border_b_1()
+            .border_color(rgba(0xffffff22))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().child("Call in progress"))
+                    .child(
+                        div()
+                            .id("end-call")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .text_sm()
+                            .on_click(cx.listener(|screen, _, _, cx| screen.hangup_call(cx)))
+                            .child("End call"),
+                    ),
+            );
+        if let Some(client) = &self.voice_client {
+            let frames = client.video_frames();
+            if !frames.is_empty() {
+                let mut row = div().flex().flex_row().flex_wrap().gap_2();
+                for (_identity, image) in &frames {
+                    row = row.child(
+                        div()
+                            .w(gpui::px(160.0))
+                            .h(gpui::px(90.0))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .child(
+                                gpui::img(gpui::ImageSource::Render(image.clone()))
+                                    .w(gpui::px(160.0))
+                                    .h(gpui::px(90.0)),
+                            ),
+                    );
+                }
+                bar = bar.child(row);
+            }
+        }
+        bar
     }
 
     fn join_voice(&mut self, cx: &mut Context<Self>) {
@@ -5023,6 +5169,7 @@ impl HomeScreen {
                         self.voice_screen_published = self.voice_screen_on;
                         self.voice_screen_capture_stopped = false;
                         self.voice_client = Some(client);
+                        self.active_call_kind = Some("server".to_string());
                         self.joined_voice_channel_id = Some(channel_id.clone());
                         self.refresh_voice_participants();
                         self.status = format!(
@@ -10971,8 +11118,36 @@ impl Render for HomeScreen {
                 .child(div().text_xl().child(match &selected_group_name {
                     Some(name) => name.clone(),
                     None => "Select a group".to_string(),
-                })),
+                }))
+                .child(
+                    div()
+                        .id("start-group-call")
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .text_sm()
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            if screen.active_call_kind.as_deref() == Some("group") {
+                                screen.hangup_call(cx)
+                            } else {
+                                screen.start_context_call("group", cx)
+                            }
+                        }))
+                        .child(if self.active_call_kind.as_deref() == Some("group") {
+                            "End call"
+                        } else {
+                            "Call"
+                        }),
+                ),
         );
+
+        group_main = group_main.child(if self.active_call_kind.as_deref() == Some("group") {
+            self.call_bar(cx).into_any_element()
+        } else {
+            div().into_any_element()
+        });
 
         let group_layout = div()
             .flex()
@@ -11552,8 +11727,37 @@ impl Render for HomeScreen {
                             .child(div().text_xl().child(match &selected_direct_peer_name {
                                 Some(name) => name.clone(),
                                 None => "Select a conversation".to_string(),
-                            })),
+                            }))
+                            .child(
+                                div()
+                                    .id("start-dm-call")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgba(0xffffff22))
+                                    .text_sm()
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        if screen.active_call_kind.as_deref() == Some("direct") {
+                                            screen.hangup_call(cx)
+                                        } else {
+                                            screen.start_context_call("direct", cx)
+                                        }
+                                    }))
+                                    .child(
+                                        if self.active_call_kind.as_deref() == Some("direct") {
+                                            "End call"
+                                        } else {
+                                            "Call"
+                                        },
+                                    ),
+                            ),
                     )
+                    .child(if self.active_call_kind.as_deref() == Some("direct") {
+                        self.call_bar(cx).into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
                     .child(
                         if !self.history_exhausted && !self.direct_messages.is_empty() {
                             self.older_messages_button(cx).into_any_element()
