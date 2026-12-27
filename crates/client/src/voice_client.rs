@@ -624,6 +624,26 @@ pub fn e2ee_options(key: Vec<u8>) -> livekit::e2ee::E2eeOptions {
     }
 }
 
+/// LiveKit's bundled libwebrtc resolves its PipeWire symbols lazily via
+/// `webrtc::InitializePipeWire()` (dlopen of libpipewire-0.3.so.0). The
+/// static stubs in libwebrtc.a interpose on every `pw_*` symbol in this
+/// binary, including the ones the `pipewire` crate (via xcap) calls, so
+/// we must run that loader once before touching xcap or the first
+/// `pw_init` call jumps through a null pointer.
+#[cfg(all(feature = "capture", target_os = "linux"))]
+fn initialize_webrtc_pipewire() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        extern "C" {
+            #[link_name = "_ZN6webrtc18InitializePipeWireEv"]
+            fn initialize_pipe_wire() -> bool;
+        }
+        unsafe {
+            let _ = initialize_pipe_wire();
+        }
+    });
+}
+
 async fn connect_room(
     url: &str,
     token: &str,
@@ -729,6 +749,8 @@ async fn connect_room(
     if screen {
         #[cfg(feature = "capture")]
         {
+            #[cfg(target_os = "linux")]
+            initialize_webrtc_pipewire();
             let source = NativeVideoSource::new(
                 VideoResolution {
                     width: SCREEN_WIDTH,
