@@ -2593,24 +2593,58 @@ impl HomeScreen {
         cx.notify();
     }
 
-    fn pinned_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn pinned_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut panel = div()
-            .w_full()
-            .px_4()
-            .py_2()
+            .absolute()
+            .top(gpui::px(64.0))
+            .right(gpui::px(16.0))
+            .w(gpui::px(420.0))
+            .max_h(gpui::px(520.0))
+            .id("pinned-messages-panel")
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_2()
-            .bg(rgba(crate::theme::BG_RAISED))
-            .border_b_1()
-            .border_color(rgba(0xffffff22));
-        if self.pinned_messages.is_empty() {
-            return panel.child(
+            .p_3()
+            .rounded_lg()
+            .bg(rgba(crate::theme::BG_FLOATING))
+            .border_1()
+            .border_color(rgba(crate::theme::BORDER))
+            .child(
                 div()
-                    .text_sm()
-                    .text_color(rgba(crate::theme::TEXT_MUTED))
-                    .child("No pinned messages yet"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("Pinned Messages"),
+                    )
+                    .child(
+                        div()
+                            .id("close-pinned")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.show_pinned = false;
+                                cx.notify();
+                            }))
+                            .child("\u{00d7}"),
+                    ),
             );
+        if self.pinned_messages.is_empty() {
+            return panel
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                        .child("No pinned messages yet"),
+                )
+                .into_any_element();
         }
         let can_manage = self.mode != HomeMode::Servers || self.can_manage_pins();
         for pin in &self.pinned_messages {
@@ -2669,6 +2703,7 @@ impl HomeScreen {
                 row = row.child(
                     div()
                         .id(format!("unpin-{}", pin.message_id))
+                        .self_start()
                         .px_2()
                         .py_0p5()
                         .rounded_md()
@@ -2692,7 +2727,7 @@ impl HomeScreen {
             }
             panel = panel.child(row);
         }
-        panel
+        panel.into_any_element()
     }
 
     fn begin_forwarding(&mut self, message: ForwardingMessage, cx: &mut Context<Self>) {
@@ -4355,7 +4390,7 @@ impl HomeScreen {
             .gap_2()
             .p_3()
             .rounded_lg()
-            .bg(rgba(crate::theme::BG_PANEL))
+            .bg(rgba(crate::theme::BG_FLOATING))
             .border_1()
             .border_color(rgba(crate::theme::BORDER))
             .child(
@@ -4608,7 +4643,7 @@ impl HomeScreen {
             .flex_col()
             .gap_1()
             .p_2()
-            .bg(rgba(crate::theme::BG_PANEL))
+            .bg(rgba(crate::theme::BG_FLOATING))
             .border_l_1()
             .border_color(rgba(crate::theme::BORDER))
             .child(
@@ -9370,6 +9405,7 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "sliders",
                 include_bytes!("../assets/icons/sliders.png") as &[u8],
             ),
+            ("lock", include_bytes!("../assets/icons/lock.png") as &[u8]),
         ] {
             if let Ok(image) = decode_image(bytes) {
                 icons.insert(name, image);
@@ -11659,11 +11695,6 @@ impl Render for HomeScreen {
             }
         }
 
-        group_left = group_left.child(if self.show_pinned {
-            self.pinned_panel(cx).into_any_element()
-        } else {
-            div().into_any_element()
-        });
         group_left = group_left.child(div().flex_1()).child(self.user_panel(cx));
 
         let mut group_main = div().flex_1().h_full().flex().flex_col().child(
@@ -12457,11 +12488,6 @@ impl Render for HomeScreen {
                             ),
                     )
                     .child(conversation_list)
-                    .child(if self.show_pinned {
-                        self.pinned_panel(cx).into_any_element()
-                    } else {
-                        div().into_any_element()
-                    })
                     .child(div().flex_1())
                     .child(self.user_panel(cx)),
             )
@@ -13282,27 +13308,50 @@ impl Render for HomeScreen {
                                             div()
                                                 .flex_1()
                                                 .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(div().text_xl().child(format!("#{name}")))
-                                        .child(if let Some(topic) = &selected_channel_topic {
-                                            div()
-                                                .text_sm()
-                                                .text_color(rgba(crate::theme::TEXT_MUTED))
-                                                .child(topic.clone())
-                                                .into_any_element()
-                                        } else {
-                                            div().into_any_element()
-                                        })
-                                        .child(if self.selected_server_encrypted() {
-                                            div()
-                                                .text_sm()
-                                                .text_color(rgba(0x57f287ff))
-                                                .child("End-to-end encrypted")
-                                                .into_any_element()
-                                        } else {
-                                            div().into_any_element()
-                                        }),
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_3()
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .child(format!("#{name}")),
+                                                )
+                                                .child(if self.selected_server_encrypted() {
+                                                    div()
+                                                        .flex_none()
+                                                        .child(app_icon("lock", 14.0))
+                                                        .into_any_element()
+                                                } else {
+                                                    div().into_any_element()
+                                                })
+                                                .child(if let Some(topic) = &selected_channel_topic {
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_3()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .w(gpui::px(1.0))
+                                                                .h(gpui::px(20.0))
+                                                                .bg(rgba(crate::theme::BORDER_STRONG)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .text_sm()
+                                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                                .whitespace_nowrap()
+                                                                .text_ellipsis()
+                                                                .child(topic.clone()),
+                                                        )
+                                                        .into_any_element()
+                                                } else {
+                                                    div().into_any_element()
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -13494,11 +13543,6 @@ impl Render for HomeScreen {
                                     }
                                 {
                                     self.older_messages_button(cx).into_any_element()
-                                } else {
-                                    div().into_any_element()
-                                })
-                                .child(if self.show_pinned {
-                                    self.pinned_panel(cx).into_any_element()
                                 } else {
                                     div().into_any_element()
                                 })
@@ -14682,6 +14726,11 @@ impl Render for HomeScreen {
             })
             .child(if self.show_saved {
                 self.saved_panel(cx)
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.show_pinned {
+                self.pinned_panel(cx)
             } else {
                 div().into_any_element()
             })

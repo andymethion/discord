@@ -4,11 +4,12 @@ pub const BG_APP: u32 = 0x313338ff;
 pub const BG_PANEL: u32 = 0x2b2d31ff;
 pub const BG_RAIL: u32 = 0x1e1f22ff;
 pub const BG_RAISED: u32 = 0x35373cff;
-pub const BG_INPUT: u32 = 0x1e1f24ff;
+pub const BG_INPUT: u32 = 0x1e1f22ff;
 pub const BG_HOVER: u32 = 0x35373cff;
 pub const BG_SELECTED: u32 = 0x5865f2ff;
+pub const BG_FLOATING: u32 = 0x111214ff;
 
-pub const TEXT: u32 = 0xf2f3f5ff;
+pub const TEXT: u32 = 0xdbdee1ff;
 pub const TEXT_SECONDARY: u32 = 0xb5bac1ff;
 pub const TEXT_MUTED: u32 = 0x8e9297ff;
 
