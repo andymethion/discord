@@ -342,6 +342,8 @@ pub struct MemberSummary {
     pub status_text: String,
     #[serde(default)]
     pub avatar_file_id: Option<String>,
+    #[serde(default)]
+    pub timeout_until_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -353,4 +355,9 @@ pub struct AuditEntrySummary {
     pub action: String,
     pub target: String,
     pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetTimeoutRequest {
+    pub timeout_seconds: i64,
 }

@@ -571,6 +571,8 @@ pub struct MemberRecord {
     pub role: String,
     pub status_text: String,
     pub avatar_file_id: Option<Uuid>,
+    #[sqlx(default)]
+    pub timeout_until_ms: Option<i64>,
 }
 
 pub async fn list_members_for_member(
@@ -580,7 +582,7 @@ pub async fn list_members_for_member(
 ) -> Result<Vec<MemberRecord>, ServerError> {
     get_server_with_role(pool, server_id, user_id).await?;
     let members = sqlx::query_as::<_, MemberRecord>(
-        "SELECT m.user_id, u.username, u.display_name, m.role, u.status_text, u.avatar_file_id FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
+        "SELECT m.user_id, u.username, u.display_name, m.role, u.status_text, u.avatar_file_id, (extract(epoch from m.timeout_until) * 1000)::bigint AS timeout_until_ms FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
     )
     .bind(server_id)
     .fetch_all(pool)
@@ -1650,6 +1652,78 @@ pub async fn list_audit_entries(
     Ok(rows)
 }
 
+pub const MAX_TIMEOUT_SECONDS: i64 = 2_419_200;
+
+pub async fn set_member_timeout(
+    pool: &PgPool,
+    server_id: Uuid,
+    target_user_id: Uuid,
+    actor_id: Uuid,
+    timeout_seconds: i64,
+) -> Result<Option<i64>, ServerError> {
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_MEMBERS,
+    )
+    .await?;
+    if !(0..=MAX_TIMEOUT_SECONDS).contains(&timeout_seconds) {
+        return Err(ServerError::Validation {
+            field: "timeout_seconds",
+            message: format!("must be between 0 and {MAX_TIMEOUT_SECONDS}"),
+        });
+    }
+    require_not_managing_owner(pool, server_id, target_user_id, actor_id).await?;
+    let actor_ceiling = role_ceiling(pool, server_id, actor_id).await?;
+    if !actor_ceiling.bypass {
+        let target_ceiling = role_ceiling(pool, server_id, target_user_id).await?;
+        if target_ceiling.highest_position >= actor_ceiling.highest_position {
+            return Err(ServerError::Forbidden);
+        }
+    } else {
+        get_server_with_role(pool, server_id, target_user_id).await?;
+    }
+    if timeout_seconds == 0 {
+        sqlx::query(
+            "UPDATE server_members SET timeout_until = NULL WHERE server_id = $1 AND user_id = $2",
+        )
+        .bind(server_id)
+        .bind(target_user_id)
+        .execute(pool)
+        .await?;
+        return Ok(None);
+    }
+    let until_ms = slowmode_now_ms() + timeout_seconds * 1000;
+    sqlx::query(
+        "UPDATE server_members SET timeout_until = to_timestamp($3::double precision / 1000.0) WHERE server_id = $1 AND user_id = $2",
+    )
+    .bind(server_id)
+    .bind(target_user_id)
+    .bind(until_ms as f64)
+    .execute(pool)
+    .await?;
+    Ok(Some(until_ms))
+}
+
+pub async fn require_not_timed_out(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    let timed_out: Option<bool> = sqlx::query_scalar(
+        "SELECT timeout_until IS NOT NULL AND timeout_until > now() FROM server_members WHERE server_id = $1 AND user_id = $2",
+    )
+    .bind(server_id)
+    .bind(actor_id)
+    .fetch_optional(pool)
+    .await?;
+    if timed_out.unwrap_or(false) {
+        return Err(ServerError::Forbidden);
+    }
+    Ok(())
+}
+
 pub async fn send_encrypted_channel_message(
     pool: &PgPool,
     scylla: &scylla::client::session::Session,
@@ -1670,6 +1744,7 @@ pub async fn send_encrypted_channel_message(
     .await?;
     check_slowmode(pool, server_id, channel_id, sender_user_id).await?;
     check_channel_lock(pool, server_id, channel_id, sender_user_id).await?;
+    require_not_timed_out(pool, server_id, sender_user_id).await?;
     if ciphertext.is_empty() || ciphertext.len() > 65_536 {
         return Err(ServerError::Validation {
             field: "ciphertext",
@@ -2306,7 +2381,7 @@ pub async fn list_channel_members(
         return Err(ServerError::ChannelNotFound);
     }
     let members = sqlx::query_as::<_, MemberRecord>(
-        "SELECT cm.user_id, u.username, u.display_name, sm.role FROM channel_members cm JOIN users u ON u.id = cm.user_id JOIN server_members sm ON sm.server_id = $2 AND sm.user_id = cm.user_id WHERE cm.channel_id = $1 ORDER BY u.username",
+        "SELECT cm.user_id, u.username, u.display_name, sm.role, u.status_text, u.avatar_file_id, (extract(epoch from sm.timeout_until) * 1000)::bigint AS timeout_until_ms FROM channel_members cm JOIN users u ON u.id = cm.user_id JOIN server_members sm ON sm.server_id = $2 AND sm.user_id = cm.user_id WHERE cm.channel_id = $1 ORDER BY u.username",
     )
     .bind(channel_id)
     .bind(server_id)

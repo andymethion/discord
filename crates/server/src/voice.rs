@@ -108,6 +108,7 @@ pub async fn join_voice_channel(
     actor_id: Uuid,
 ) -> Result<(String, String), ServerError> {
     require_voice_channel(pool, server_id, channel_id, actor_id).await?;
+    crate::servers::require_not_timed_out(pool, server_id, actor_id).await?;
     let username = username_of(pool, actor_id).await?;
     sqlx::query(
         "INSERT INTO voice_presences (channel_id, user_id) VALUES ($1, $2) ON CONFLICT (channel_id, user_id) DO UPDATE SET joined_at = now()",

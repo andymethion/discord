@@ -497,6 +497,7 @@ pub async fn list_channel_members_handler(
                 role: member.role,
                 status_text: member.status_text.clone(),
                 avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
+                timeout_until_ms: member.timeout_until_ms,
             })
             .collect(),
     ))
@@ -875,6 +876,7 @@ pub async fn list_accessible_channel_members_handler(
                 role: member.role,
                 status_text: member.status_text,
                 avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
+                timeout_until_ms: member.timeout_until_ms,
             })
             .collect(),
     ))
@@ -986,9 +988,40 @@ pub async fn list_members(
                 role: member.role,
                 status_text: member.status_text.clone(),
                 avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
+                timeout_until_ms: member.timeout_until_ms,
             })
             .collect(),
     ))
+}
+
+pub async fn set_member_timeout_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, target_user_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<discord_core::servers::SetTimeoutRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let until_ms = crate::servers::set_member_timeout(
+        &state.pool,
+        server_id,
+        target_user_id,
+        user.user_id,
+        request.timeout_seconds,
+    )
+    .await
+    .map_err(map_server_error)?;
+    crate::servers::log_audit(
+        &state.pool,
+        server_id,
+        user.user_id,
+        if until_ms.is_some() {
+            "member.timed_out"
+        } else {
+            "member.timeout_lifted"
+        },
+        &target_user_id.to_string(),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "timeout_until_ms": until_ms })))
 }
 
 pub async fn remove_member_handler(
