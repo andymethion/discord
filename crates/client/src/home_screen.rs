@@ -140,6 +140,7 @@ pub struct HomeScreen {
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
     forwarding_message: Option<ForwardingMessage>,
+    revealed_spoilers: std::collections::HashSet<String>,
     show_quick_switch: bool,
     quick_query_input: Entity<TextInput>,
     last_quick_snapshot: String,
@@ -279,6 +280,7 @@ impl HomeScreen {
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
             forwarding_message: None,
+            revealed_spoilers: std::collections::HashSet::new(),
             show_quick_switch: false,
             quick_query_input: cx.new(|cx| TextInput::new(cx, "Jump to...")),
             last_quick_snapshot: String::new(),
@@ -2610,9 +2612,14 @@ impl HomeScreen {
         )
     }
 
-    fn message_body_element(&self, text: &str, cx: &mut Context<Self>) -> gpui::Div {
+    fn message_body_element(
+        &self,
+        text: &str,
+        message_id: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let mut row = div().flex().flex_row().flex_wrap().items_center();
-        for (kind, span_text) in parse_inline_markup(text) {
+        for (span_index, (kind, span_text)) in parse_inline_markup(text).into_iter().enumerate() {
             let element: gpui::AnyElement = match kind {
                 InlineKind::Plain => div().child(span_text).into_any_element(),
                 InlineKind::Bold => div()
@@ -2633,6 +2640,26 @@ impl HomeScreen {
                     .font_family("monospace")
                     .child(span_text)
                     .into_any_element(),
+                InlineKind::Spoiler => {
+                    let reveal_key = format!("{message_id}:{span_text}");
+                    if self.revealed_spoilers.contains(&reveal_key) {
+                        div().child(span_text).into_any_element()
+                    } else {
+                        div()
+                            .id(format!("spoiler-{message_id}-{span_index}"))
+                            .bg(rgba(crate::theme::BG_RAISED))
+                            .px_1()
+                            .rounded_sm()
+                            .text_color(rgba(0x00000000))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.revealed_spoilers.insert(reveal_key.clone());
+                                cx.notify();
+                            }))
+                            .child(span_text)
+                            .into_any_element()
+                    }
+                }
                 InlineKind::Link => {
                     let url = span_text.clone();
                     div()
@@ -6740,6 +6767,7 @@ enum InlineKind {
     Code,
     Link,
     Mention,
+    Spoiler,
 }
 
 fn push_plain_span(spans: &mut Vec<(InlineKind, String)>, plain: &mut String) {
@@ -6777,6 +6805,17 @@ fn parse_inline_markup(text: &str) -> Vec<(InlineKind, String)> {
                 if !inner.is_empty() {
                     push_plain_span(&mut spans, &mut plain);
                     spans.push((InlineKind::Underline, inner.to_string()));
+                    i += 2 + close + 2;
+                    continue;
+                }
+            }
+        }
+        if rest.starts_with("||") {
+            if let Some(close) = rest[2..].find("||") {
+                let inner = &rest[2..2 + close];
+                if !inner.is_empty() {
+                    push_plain_span(&mut spans, &mut plain);
+                    spans.push((InlineKind::Spoiler, inner.to_string()));
                     i += 2 + close + 2;
                     continue;
                 }
@@ -8463,14 +8502,15 @@ impl Render for HomeScreen {
                                                             }
                                                         },
                                                     ))
-                                                    .child(
-                                                        screen
-                                                            .message_body_element(&render_body, cx),
-                                                    )
+                                                    .child(screen.message_body_element(
+                                                        &render_body,
+                                                        &message.id,
+                                                        cx,
+                                                    ))
                                                     .into_any_element()
                                             } else {
                                                 screen
-                                                    .message_body_element(&body, cx)
+                                                    .message_body_element(&body, &message.id, cx)
                                                     .into_any_element()
                                             };
                                         content = content.child(quote).child(body_element);
@@ -8863,10 +8903,10 @@ impl Render for HomeScreen {
                                                     }
                                                 }
                                             }))
-                                            .child(screen.message_body_element(&render_body, cx))
+                                            .child(screen.message_body_element(&render_body, &message.id, cx))
                                             .into_any_element()
                                     } else {
-                                        screen.message_body_element(&body, cx).into_any_element()
+                                        screen.message_body_element(&body, &message.id, cx).into_any_element()
                                     };
                                     content = content.child(quote).child(body_element);
                                     for file_id in &message.attachment_ids {
@@ -9514,10 +9554,10 @@ impl Render for HomeScreen {
                                                                     }
                                                                 }
                                                             }))
-                                                            .child(screen.message_body_element(&render_body, cx))
+                                                            .child(screen.message_body_element(&render_body, &message.id, cx))
                                                             .into_any_element()
                                                     } else {
-                                                        screen.message_body_element(&body, cx).into_any_element()
+                                                        screen.message_body_element(&body, &message.id, cx).into_any_element()
                                                     };
                                                     content = content.child(quote).child(body_element);
                                                     for file_id in &message.attachment_ids {
@@ -9857,10 +9897,10 @@ impl Render for HomeScreen {
                                                                 }
                                                             }
                                                         }))
-                                                        .child(screen.message_body_element(&message.body, cx))
+                                                        .child(screen.message_body_element(&message.body, &message.id, cx))
                                                         .into_any_element()
                                                 } else {
-                                                    div().child(screen.message_body_element(&message.body, cx)).into_any_element()
+                                                    div().child(screen.message_body_element(&message.body, &message.id, cx)).into_any_element()
                                                 };
                                                 item = item.child(body_element);
                                                 let avatar = if grouped {
@@ -10478,6 +10518,30 @@ mod tests {
         assert_eq!(
             window_title_text(HomeMode::Direct, None, None, Some("Marie"), 2),
             "(2) Marie"
+        );
+    }
+
+    #[test]
+    fn inline_markup_spoiler_rules() {
+        assert_eq!(
+            parse_inline_markup("avant ||secret|| apres"),
+            vec![
+                (InlineKind::Plain, "avant ".to_string()),
+                (InlineKind::Spoiler, "secret".to_string()),
+                (InlineKind::Plain, " apres".to_string()),
+            ]
+        );
+        assert_eq!(
+            parse_inline_markup("||unclosed"),
+            vec![(InlineKind::Plain, "||unclosed".to_string())]
+        );
+        assert_eq!(
+            parse_inline_markup("a **b ||c|| d** e"),
+            vec![
+                (InlineKind::Plain, "a ".to_string()),
+                (InlineKind::Bold, "b ||c|| d".to_string()),
+                (InlineKind::Plain, " e".to_string()),
+            ]
         );
     }
 
@@ -11153,7 +11217,7 @@ mod tests {
                             id: "msg1".to_string(),
                             channel_id: "chan1".to_string(),
                             author_id: "user-owner".to_string(),
-                            body: "Bienvenue **sur le serveur** ! Voir https://example.com/aide"
+                            body: "Bienvenue **sur le serveur** ! Voir https://example.com/aide ||mot secret||"
                                 .to_string(),
                             created_at_ms: 3_723_000,
                             edited_at_ms: None,
