@@ -159,6 +159,7 @@ pub struct HomeScreen {
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
     show_members: bool,
+    show_attach_field: bool,
     saved_messages: Vec<SavedMessageSummary>,
     profile_user: Option<MemberSummary>,
     show_saved: bool,
@@ -323,6 +324,7 @@ impl HomeScreen {
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
             show_members: true,
+            show_attach_field: false,
             saved_messages: Vec::new(),
             profile_user: None,
             show_saved: false,
@@ -5497,7 +5499,7 @@ impl HomeScreen {
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0x5865f2ff))
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
                     .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
                     .child("Search"),
             )
@@ -10055,11 +10057,7 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(|screen, _, _, cx| screen.run_search(cx)))
                         .child("Search"),
                 )
-                .child(self.search_results_list(cx))
-                .child(labelled_field(
-                    "Attach file path (optional)",
-                    self.attach_path_input.clone(),
-                ));
+                .child(self.search_results_list(cx));
             if self.show_server_tools {
                 channel_column = channel_column
                     .child(labelled_field("Tag name", self.forum_tag_input.clone()))
@@ -11178,10 +11176,6 @@ impl Render for HomeScreen {
                 );
         }
 
-        group_left = group_left.child(labelled_field(
-            "Attach file path (optional)",
-            self.attach_path_input.clone(),
-        ));
         group_left = group_left
             .child(
                 div()
@@ -11215,9 +11209,10 @@ impl Render for HomeScreen {
                 .border_b_1()
                 .border_color(rgba(0xffffff22))
                 .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xl().child(match &selected_group_name {
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(div().flex_1().text_xl().child(match &selected_group_name {
                     Some(name) => name.clone(),
                     None => "Select a group".to_string(),
                 }))
@@ -11752,6 +11747,17 @@ impl Render for HomeScreen {
                             .flex_row()
                             .items_center()
                             .gap_2()
+                            .child(if self.show_attach_field {
+                                div()
+                                    .pb_2()
+                                    .child(labelled_field(
+                                        "Attach file path (optional)",
+                                        self.attach_path_input.clone(),
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -11775,9 +11781,8 @@ impl Render for HomeScreen {
                                             .cursor_pointer()
                                             .text_color(rgba(crate::theme::TEXT_MUTED))
                                             .on_click(cx.listener(|screen, _, _, cx| {
-                                                screen.status =
-                                                "Type a file path in the Attach field, then Send"
-                                                    .to_string();
+                                                screen.show_attach_field =
+                                                    !screen.show_attach_field;
                                                 cx.notify();
                                             }))
                                             .child("+"),
@@ -11809,10 +11814,6 @@ impl Render for HomeScreen {
                 direct_left
                     .child(div().text_lg().child("Conversations"))
                     .child(conversation_list)
-                    .child(labelled_field(
-                        "Attach file path (optional)",
-                        self.attach_path_input.clone(),
-                    ))
                     .child(
                         div()
                             .id("toggle-pins-direct")
@@ -11852,12 +11853,18 @@ impl Render for HomeScreen {
                             .border_b_1()
                             .border_color(rgba(0xffffff22))
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_xl().child(match &selected_direct_peer_name {
-                                Some(name) => name.clone(),
-                                None => "Select a conversation".to_string(),
-                            }))
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xl()
+                                    .child(match &selected_direct_peer_name {
+                                        Some(name) => name.clone(),
+                                        None => "Select a conversation".to_string(),
+                                    }),
+                            )
                             .child(
                                 div()
                                     .id("start-dm-call")
@@ -12313,6 +12320,17 @@ impl Render for HomeScreen {
                             .flex_row()
                             .items_center()
                             .gap_2()
+                            .child(if self.show_attach_field {
+                                div()
+                                    .pb_2()
+                                    .child(labelled_field(
+                                        "Attach file path (optional)",
+                                        self.attach_path_input.clone(),
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -12336,8 +12354,7 @@ impl Render for HomeScreen {
                                         .cursor_pointer()
                                         .text_color(rgba(crate::theme::TEXT_MUTED))
                                         .on_click(cx.listener(|screen, _, _, cx| {{
-                                            screen.status =
-                                                "Type a file path in the Attach field, then Send".to_string();
+                                            screen.show_attach_field = !screen.show_attach_field;
                                             cx.notify();
                                         }}))
                                         .child("+"),
@@ -13721,6 +13738,17 @@ impl Render for HomeScreen {
                                         .flex_row()
                                         .items_center()
                                         .gap_2()
+                                        .child(if self.show_attach_field {
+                                            div()
+                                                .pb_2()
+                                                .child(labelled_field(
+                                                    "Attach file path (optional)",
+                                                    self.attach_path_input.clone(),
+                                                ))
+                                                .into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        })
                                         .child(
                                             div()
                                                 .flex()
@@ -13744,8 +13772,7 @@ impl Render for HomeScreen {
                                                     .cursor_pointer()
                                                     .text_color(rgba(crate::theme::TEXT_MUTED))
                                                     .on_click(cx.listener(|screen, _, _, cx| {{
-                                                        screen.status =
-                                                            "Type a file path in the Attach field, then Send".to_string();
+                                                        screen.show_attach_field = !screen.show_attach_field;
                                                         cx.notify();
                                                     }}))
                                                     .child("+"),
