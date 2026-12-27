@@ -711,6 +711,7 @@ pub async fn create_channel_handler(
         &request.name,
         request.is_private,
         kind,
+        request.slowmode_seconds.unwrap_or(0),
     )
     .await
     .map_err(map_server_error)?;

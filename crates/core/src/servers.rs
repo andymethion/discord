@@ -30,6 +30,8 @@ pub struct CreateChannelRequest {
     pub is_private: bool,
     #[serde(default)]
     pub kind: Option<String>,
+    #[serde(default)]
+    pub slowmode_seconds: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

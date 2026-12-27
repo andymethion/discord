@@ -184,7 +184,7 @@ pub async fn create_channel_with_visibility(
     name: &str,
     is_private: bool,
 ) -> Result<ChannelRecord, ServerError> {
-    create_channel_full(pool, server_id, actor_id, name, is_private, "text").await
+    create_channel_full(pool, server_id, actor_id, name, is_private, "text", 0).await
 }
 
 pub async fn create_channel_full(
@@ -194,7 +194,14 @@ pub async fn create_channel_full(
     name: &str,
     is_private: bool,
     kind: &str,
+    slowmode_seconds: i32,
 ) -> Result<ChannelRecord, ServerError> {
+    if !(0..=MAX_SLOWMODE_SECONDS).contains(&slowmode_seconds) {
+        return Err(ServerError::Validation {
+            field: "slowmode_seconds",
+            message: format!("must be between 0 and {MAX_SLOWMODE_SECONDS}"),
+        });
+    }
     if kind != "text" && kind != "forum" && kind != "voice" {
         return Err(ServerError::Validation {
             field: "kind",
@@ -271,6 +278,14 @@ pub async fn create_channel_full(
     .bind(position)
     .fetch_one(&mut *tx)
     .await?;
+
+    if slowmode_seconds > 0 {
+        sqlx::query("INSERT INTO channel_slowmodes (channel_id, seconds) VALUES ($1, $2)")
+            .bind(channel.id)
+            .bind(slowmode_seconds)
+            .execute(&mut *tx)
+            .await?;
+    }
 
     if is_private {
         sqlx::query(

@@ -218,4 +218,42 @@ async fn slowmode_limits_member_sends_but_not_admins() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Slowmode can also be set at channel creation time.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"slow-lane","slowmode_seconds":10}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let slow_channel_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let channels = body.as_array().unwrap();
+    let slow = channels
+        .iter()
+        .find(|channel| channel["id"] == slow_channel_id.as_str())
+        .expect("slow-lane channel listed");
+    assert_eq!(slow["slowmode_seconds"], 10);
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"too-slow","slowmode_seconds":999999}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
