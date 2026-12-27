@@ -53,3 +53,18 @@ pub struct PollSummary {
     pub total_votes: i64,
     pub user_vote_option_id: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaveMessageRequest {
+    pub kind: String,
+    pub context_id: String,
+    pub message_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedMessageSummary {
+    pub kind: String,
+    pub context_id: String,
+    pub message_id: String,
+    pub created_at_ms: i64,
+}

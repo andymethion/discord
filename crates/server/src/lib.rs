@@ -14,6 +14,7 @@ pub mod reactions_api;
 pub mod read_positions;
 pub mod read_positions_api;
 pub mod realtime;
+pub mod saved;
 pub mod search_api;
 pub mod search_index;
 pub mod servers;
@@ -254,6 +255,15 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/servers/{id}/channels/{channel_id}/voice/participants",
             axum::routing::get(voice_api::list_voice_participants_handler),
+        )
+        .route(
+            "/saved-messages",
+            axum::routing::post(saved::save_message_handler)
+                .get(saved::list_saved_messages_handler),
+        )
+        .route(
+            "/saved-messages/{kind}/{context_id}/{message_id}",
+            axum::routing::delete(saved::remove_saved_message_handler),
         )
         .route(
             "/servers/{id}/search",
