@@ -5354,25 +5354,27 @@ impl HomeScreen {
         let kind = context_kind.to_string();
         let context = context_id.to_string();
         let message = message_id.to_string();
-        row = row.child(
-            div()
-                .id(format!("react-add-{message_id}"))
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(rgba(0xa6adc8ff))
-                .on_click(cx.listener(move |screen, _, _, cx| {
-                    screen.toggle_reaction(
-                        kind.clone(),
-                        context.clone(),
-                        message.clone(),
-                        "👍".to_string(),
-                        cx,
-                    )
-                }))
-                .child("👍＋"),
-        );
+        if self.is_hovered(message_id) {
+            row = row.child(
+                div()
+                    .id(format!("react-add-{message_id}"))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(rgba(0xa6adc8ff))
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.toggle_reaction(
+                            kind.clone(),
+                            context.clone(),
+                            message.clone(),
+                            "👍".to_string(),
+                            cx,
+                        )
+                    }))
+                    .child("👍＋"),
+            );
+        }
         row
     }
 
