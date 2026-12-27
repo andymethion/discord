@@ -6637,6 +6637,52 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn selected_channel_locked(&self) -> bool {
+        let Some(channel_id) = self.selected_channel_id.as_deref() else {
+            return false;
+        };
+        self.channels
+            .iter()
+            .chain(self.threads.iter())
+            .find(|channel| channel.id == channel_id)
+            .map(|channel| channel.locked)
+            .unwrap_or(false)
+    }
+
+    fn toggle_selected_channel_lock(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let target = !self.selected_channel_locked();
+        match auth_api::set_channel_lock(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            target,
+        ) {
+            Ok(applied) => {
+                for channel in self.channels.iter_mut().chain(self.threads.iter_mut()) {
+                    if channel.id == channel_id {
+                        channel.locked = applied;
+                    }
+                }
+                self.status = if applied {
+                    "Channel locked".to_string()
+                } else {
+                    "Channel unlocked".to_string()
+                };
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn set_selected_channel_slowmode(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -8494,13 +8540,17 @@ impl Render for HomeScreen {
                         } else {
                             String::new()
                         };
+                        let lock_suffix = if channel.locked { " (locked)" } else { "" };
                         if unread > 0 {
                             format!(
-                                "{lock}# {}{voice_suffix}{slow_suffix} ({unread})",
+                                "{lock}# {}{voice_suffix}{slow_suffix}{lock_suffix} ({unread})",
                                 channel.name
                             )
                         } else {
-                            format!("{lock}# {}{voice_suffix}{slow_suffix}", channel.name)
+                            format!(
+                                "{lock}# {}{voice_suffix}{slow_suffix}{lock_suffix}",
+                                channel.name
+                            )
                         }
                     }),
             );
@@ -8783,6 +8833,23 @@ impl Render for HomeScreen {
                                 screen.set_selected_channel_slowmode(cx)
                             }))
                             .child("Set slowmode"),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-channel-lock")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.toggle_selected_channel_lock(cx)
+                            }))
+                            .child(if self.selected_channel_locked() {
+                                "Unlock channel"
+                            } else {
+                                "Lock channel"
+                            }),
                     )
                     .child(labelled_field(
                         "Grant access",
@@ -9096,10 +9163,11 @@ impl Render for HomeScreen {
                                 .unwrap_or_default();
                             let suffix =
                                 unread_badge_suffix(self.unread_for("channel", &thread.id));
+                            let locked_suffix = if thread.locked { " (locked)" } else { "" };
                             if tags.is_empty() {
-                                format!("🧵 {}{suffix}", thread.name)
+                                format!("🧵 {}{locked_suffix}{suffix}", thread.name)
                             } else {
-                                format!("🧵 {} [{tags}]{suffix}", thread.name)
+                                format!("🧵 {} [{tags}]{locked_suffix}{suffix}", thread.name)
                             }
                         }),
                 );

@@ -822,6 +822,28 @@ pub fn create_group(
     request_json(base_url, "POST", "/groups", Some(&body), Some(access_token))
 }
 
+pub fn set_channel_lock(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    locked: bool,
+) -> Result<bool, String> {
+    let request = discord_core::servers::SetChannelLockRequest { locked };
+    let body = to_json(&request)?;
+    let value: serde_json::Value = request_json(
+        base_url,
+        "PATCH",
+        &format!("/servers/{server_id}/channels/{channel_id}/lock"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    value
+        .get("locked")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| "missing locked in response".to_string())
+}
+
 pub fn set_slowmode(
     base_url: &str,
     access_token: &str,
@@ -2628,7 +2650,7 @@ mod tests {
         presign_attachment, presign_direct_attachment, remove_channel_member,
         remove_role_from_member, remove_saved_message, rename_group, revoke_channel_role,
         save_message, search_server, search_users, send_encrypted_channel_message,
-        send_group_message, send_message, set_slowmode, store_channel_welcome,
+        send_group_message, send_message, set_channel_lock, set_slowmode, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2815,6 +2837,15 @@ mod tests {
         let base = spawn_one_shot_server("201 Created", "");
 
         assign_forum_tag(&base, "token", "srv1", "forum1", "topic1", "tag1").unwrap();
+    }
+
+    #[test]
+    fn set_channel_lock_parses_the_applied_value() {
+        let base = spawn_one_shot_server("200 OK", r#"{"channel_id":"chan1","locked":true}"#);
+
+        let locked = set_channel_lock(&base, "token", "srv1", "chan1", true).unwrap();
+
+        assert!(locked);
     }
 
     #[test]
