@@ -794,6 +794,29 @@ pub fn create_group(
     request_json(base_url, "POST", "/groups", Some(&body), Some(access_token))
 }
 
+pub fn set_slowmode(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    seconds: i32,
+) -> Result<i32, String> {
+    let request = discord_core::servers::SetSlowmodeRequest { seconds };
+    let body = to_json(&request)?;
+    let value: serde_json::Value = request_json(
+        base_url,
+        "PATCH",
+        &format!("/servers/{server_id}/channels/{channel_id}/slowmode"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    value
+        .get("slowmode_seconds")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32)
+        .ok_or_else(|| "missing slowmode_seconds in response".to_string())
+}
+
 pub fn rename_group(
     base_url: &str,
     access_token: &str,
@@ -2445,7 +2468,8 @@ mod tests {
         list_threads, list_unread_counters, list_user_devices, list_voice_participants, login,
         mark_read, percent_encode, presign_attachment, presign_direct_attachment,
         remove_channel_member, rename_group, search_server, search_users,
-        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
+        send_encrypted_channel_message, send_group_message, send_message, set_slowmode,
+        store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2576,6 +2600,16 @@ mod tests {
         assert_eq!(renamed.id, "grp1");
         assert_eq!(renamed.name, "Renamed crew");
         assert_eq!(renamed.participant_count, 3);
+    }
+
+    #[test]
+    fn set_slowmode_parses_the_applied_value() {
+        let base =
+            spawn_one_shot_server("200 OK", r#"{"channel_id":"chan1","slowmode_seconds":30}"#);
+
+        let seconds = set_slowmode(&base, "token", "srv1", "chan1", 30).unwrap();
+
+        assert_eq!(seconds, 30);
     }
 
     #[test]

@@ -67,6 +67,7 @@ pub struct HomeScreen {
     server_name_input: Entity<TextInput>,
     rename_channel_input: Entity<TextInput>,
     channel_topic_input: Entity<TextInput>,
+    slowmode_input: Entity<TextInput>,
     rename_category_input: Entity<TextInput>,
     rename_role_input: Entity<TextInput>,
     server_icon_path_input: Entity<TextInput>,
@@ -215,6 +216,7 @@ impl HomeScreen {
             server_name_input: cx.new(|cx| TextInput::new(cx, "New server name")),
             rename_channel_input: cx.new(|cx| TextInput::new(cx, "New channel name")),
             channel_topic_input: cx.new(|cx| TextInput::new(cx, "Channel topic")),
+            slowmode_input: cx.new(|cx| TextInput::new(cx, "Slowmode seconds")),
             rename_category_input: cx.new(|cx| TextInput::new(cx, "Category name")),
             rename_role_input: cx.new(|cx| TextInput::new(cx, "Role name")),
             server_icon_path_input: cx.new(|cx| TextInput::new(cx, "Server icon file path")),
@@ -6226,6 +6228,43 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn set_selected_channel_slowmode(&mut self, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.status = "select a channel first".to_string();
+            cx.notify();
+            return;
+        };
+        let raw = self
+            .slowmode_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let Ok(seconds) = raw.trim().parse::<i32>() else {
+            self.status = "slowmode must be a whole number of seconds".to_string();
+            cx.notify();
+            return;
+        };
+        match auth_api::set_slowmode(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            seconds,
+        ) {
+            Ok(applied) => {
+                self.status = if applied == 0 {
+                    "Slowmode off".to_string()
+                } else {
+                    format!("Slowmode set to {applied}s")
+                };
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn set_selected_channel_topic(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -7902,10 +7941,18 @@ impl Render for HomeScreen {
                         let voice_suffix = voice_count_suffix(
                             self.voice_counts.get(&channel.id).copied().unwrap_or(0),
                         );
-                        if unread > 0 {
-                            format!("{lock}# {}{voice_suffix} ({})", channel.name, unread)
+                        let slow_suffix = if channel.slowmode_seconds > 0 {
+                            format!(" \u{23f1}{}s", channel.slowmode_seconds)
                         } else {
-                            format!("{lock}# {}{voice_suffix}", channel.name)
+                            String::new()
+                        };
+                        if unread > 0 {
+                            format!(
+                                "{lock}# {}{voice_suffix}{slow_suffix} ({unread})",
+                                channel.name
+                            )
+                        } else {
+                            format!("{lock}# {}{voice_suffix}{slow_suffix}", channel.name)
                         }
                     }),
             );
@@ -8167,6 +8214,23 @@ impl Render for HomeScreen {
                                 }),
                             )
                             .child("Set channel topic"),
+                    )
+                    .child(labelled_field(
+                        "Slowmode (seconds, 0 = off)",
+                        self.slowmode_input.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("set-slowmode")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.set_selected_channel_slowmode(cx)
+                            }))
+                            .child("Set slowmode"),
                     )
                     .child(labelled_field(
                         "Grant access",
