@@ -190,6 +190,7 @@ pub struct HomeScreen {
     forward_channels: Vec<(String, String, bool, Vec<ChannelSummary>)>,
     hovered_message: Option<String>,
     hovered_channel: Option<String>,
+    hovered_category: Option<String>,
     hovered_conversation: Option<String>,
     revealed_spoilers: std::collections::HashSet<String>,
     notifications_mode: crate::client_notifications::NotificationsMode,
@@ -378,6 +379,7 @@ impl HomeScreen {
             forward_channels: Vec::new(),
             hovered_message: None,
             hovered_channel: None,
+            hovered_category: None,
             hovered_conversation: None,
             revealed_spoilers: std::collections::HashSet::new(),
             notifications_mode: crate::client_notifications::load_notifications_mode(),
@@ -11563,6 +11565,7 @@ impl Render for HomeScreen {
         for category in &self.categories {
             let category_id = category.id.clone();
             let new_channel_category_id = category.id.clone();
+            let hover_category_id = category.id.clone();
             let is_collapsed = self.collapsed_categories.contains(&category.id);
             channel_list = channel_list.child(
                 div()
@@ -11581,6 +11584,16 @@ impl Render for HomeScreen {
                         }
                         cx.notify();
                     }))
+                    .on_hover(cx.listener(move |screen, hovered, _, cx| {
+                        if *hovered {
+                            screen.hovered_category = Some(hover_category_id.clone());
+                        } else if screen.hovered_category.as_deref()
+                            == Some(hover_category_id.as_str())
+                        {
+                            screen.hovered_category = None;
+                        }
+                        cx.notify();
+                    }))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -11591,24 +11604,29 @@ impl Render for HomeScreen {
                         category.name.to_uppercase()
                     )))
                     .child(
-                        div()
-                            .id(format!("new-channel-in-category-{}", category.id))
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_color(rgba(crate::theme::TEXT_MUTED))
-                            .on_click(cx.listener(move |screen, _, _, cx| {
-                                cx.stop_propagation();
-                                screen.show_new_channel = true;
-                                screen.show_new_category = false;
-                                screen.show_new_thread = false;
-                                screen.show_new_server = false;
-                                screen.show_join = false;
-                                screen.new_channel_category_id =
-                                    Some(new_channel_category_id.clone());
-                                cx.notify();
-                            }))
-                            .child("+"),
+                        if self.hovered_category.as_deref() == Some(category.id.as_str()) {
+                            div()
+                                .id(format!("new-channel-in-category-{}", category.id))
+                                .px_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    cx.stop_propagation();
+                                    screen.show_new_channel = true;
+                                    screen.show_new_category = false;
+                                    screen.show_new_thread = false;
+                                    screen.show_new_server = false;
+                                    screen.show_join = false;
+                                    screen.new_channel_category_id =
+                                        Some(new_channel_category_id.clone());
+                                    cx.notify();
+                                }))
+                                .child("+")
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        },
                     ),
             );
             if is_collapsed {
@@ -16210,16 +16228,19 @@ impl Render for HomeScreen {
                                 }))
                                 .child(if self.show_emoji_picker {
                                     let mut emoji_row = div()
-                                        .w_full()
-                                        .px_4()
-                                        .py_2()
+                                        .absolute()
+                                        .bottom(gpui::px(76.0))
+                                        .right(gpui::px(16.0))
+                                        .w(gpui::px(320.0))
+                                        .p_2()
                                         .flex()
                                         .flex_row()
                                         .gap_1()
                                         .flex_wrap()
-                                        .bg(rgba(crate::theme::BG_PANEL))
-                                        .border_t_1()
-                                        .border_color(rgba(0xffffff22));
+                                        .rounded_lg()
+                                        .bg(rgba(crate::theme::BG_FLOATING))
+                                        .border_1()
+                                        .border_color(rgba(crate::theme::BORDER));
                                     for (index, emoji) in [
                                         "😀", "😂", "😍", "🤔", "👍", "❤️", "🔥", "🎉", "👏", "🙏",
                                     ]
@@ -17837,6 +17858,7 @@ mod tests {
                 screen.show_shortcuts = false;
                 screen.hovered_message = Some("msg2".to_string());
                 screen.hovered_channel = Some("chan1".to_string());
+                screen.hovered_category = Some("cat1".to_string());
                 cx.notify();
             })
             .expect("update home window for hover screenshot");
