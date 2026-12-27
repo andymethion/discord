@@ -2698,14 +2698,17 @@ impl HomeScreen {
 
     fn profile_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut panel = div()
+            .absolute()
+            .top(gpui::px(12.0))
+            .right(gpui::px(12.0))
             .w(gpui::px(264.0))
-            .h_full()
             .flex()
             .flex_col()
             .gap_2()
             .p_3()
+            .rounded_lg()
             .bg(rgba(crate::theme::BG_PANEL))
-            .border_r_1()
+            .border_1()
             .border_color(rgba(crate::theme::BORDER))
             .child(
                 div()
@@ -2947,7 +2950,10 @@ impl HomeScreen {
     fn saved_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut panel = div()
             .id("saved-messages-scroll")
-            .w(gpui::px(280.0))
+            .absolute()
+            .top(gpui::px(0.0))
+            .right(gpui::px(0.0))
+            .w(gpui::px(300.0))
             .h_full()
             .overflow_y_scroll()
             .flex()
@@ -2955,7 +2961,7 @@ impl HomeScreen {
             .gap_1()
             .p_2()
             .bg(rgba(crate::theme::BG_PANEL))
-            .border_r_1()
+            .border_l_1()
             .border_color(rgba(crate::theme::BORDER))
             .child(
                 div()
@@ -11240,6 +11246,8 @@ impl Render for HomeScreen {
                         || screen.show_shortcuts
                         || screen.show_poll_form
                         || screen.show_pinned
+                        || screen.show_saved
+                        || screen.profile_user.is_some()
                         || screen.show_emoji_picker
                         || screen.forwarding_message.is_some())
                 {
@@ -11247,6 +11255,8 @@ impl Render for HomeScreen {
                     screen.show_shortcuts = false;
                     screen.show_poll_form = false;
                     screen.show_pinned = false;
+                    screen.show_saved = false;
+                    screen.profile_user = None;
                     screen.show_emoji_picker = false;
                     screen.forwarding_message = None;
                     cx.notify();
@@ -11341,16 +11351,6 @@ impl Render for HomeScreen {
                 }
             }))
             .child(mode_column)
-            .child(if self.show_saved {
-                self.saved_panel(cx)
-            } else {
-                div().into_any_element()
-            })
-            .child(if self.profile_user.is_some() {
-                self.profile_panel(cx).into_any_element()
-            } else {
-                div().into_any_element()
-            })
             .child(match self.mode {
                 HomeMode::Direct => direct_layout,
                 HomeMode::Groups => group_layout,
@@ -12531,6 +12531,16 @@ impl Render for HomeScreen {
                     div().into_any_element()
                 },
             )
+            .child(if self.show_saved {
+                self.saved_panel(cx)
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.profile_user.is_some() {
+                self.profile_panel(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
     }
 }
 
