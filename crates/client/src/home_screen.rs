@@ -87,6 +87,10 @@ pub struct HomeScreen {
     server_icon_path_input: Entity<TextInput>,
     show_new_group: bool,
     show_new_dm: bool,
+    show_friends: bool,
+    friends_tab: u8,
+    show_add_friend: bool,
+    friends_search_input: Entity<TextInput>,
     show_group_manage: bool,
     voice_screen_on: bool,
     channel_member_input: Entity<TextInput>,
@@ -262,6 +266,10 @@ impl HomeScreen {
             server_icon_path_input: cx.new(|cx| TextInput::new(cx, "Server icon file path")),
             show_new_group: false,
             show_new_dm: false,
+            show_friends: false,
+            friends_tab: 0,
+            show_add_friend: false,
+            friends_search_input: cx.new(|cx| TextInput::new(cx, "Username")),
             show_group_manage: false,
             voice_screen_on: false,
             channel_member_input: cx.new(|cx| TextInput::new(cx, "User ID to grant access")),
@@ -7037,8 +7045,372 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn add_friend_search(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .friends_search_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::search_users(&self.server_url, &self.access_token, &query) {
+            Ok(results) => {
+                self.status = format!("{} user(s) found", results.len());
+                self.search_results = results;
+                self.selected_peer = None;
+                self.peer_devices.clear();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn friends_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut peers: Vec<&DirectConversationListItem> = Vec::new();
+        for item in &self.direct_conversations {
+            if !peers
+                .iter()
+                .any(|peer| peer.peer_user_id == item.peer_user_id)
+            {
+                peers.push(item);
+            }
+        }
+        let tab = self.friends_tab;
+        let account_avatar = |screen: &HomeScreen, user_id: &str, label: &str| {
+            if let Some(image) = screen
+                .avatar_files
+                .get(user_id)
+                .and_then(|fid| screen.avatar_images.get(fid))
+            {
+                div()
+                    .w(gpui::px(32.0))
+                    .h(gpui::px(32.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .flex_none()
+                    .child(
+                        gpui::img(gpui::ImageSource::Render(image.clone()))
+                            .w(gpui::px(32.0))
+                            .h(gpui::px(32.0)),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .w(gpui::px(32.0))
+                    .h(gpui::px(32.0))
+                    .rounded_full()
+                    .flex_none()
+                    .bg(rgba(author_color(user_id)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgba(0xffffffff))
+                    .child(div().text_xs().child(avatar_initials(label)))
+                    .into_any_element()
+            }
+        };
+        let mut header = div()
+            .w_full()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(rgba(0xffffff22))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(app_icon("users", 20.0))
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child("Friends"),
+            )
+            .child(
+                div()
+                    .w(gpui::px(1.0))
+                    .h(gpui::px(20.0))
+                    .bg(rgba(crate::theme::BORDER_STRONG)),
+            );
+        for (idx, label) in ["Online", "All", "Pending", "Blocked"].iter().enumerate() {
+            header = header.child(
+                div()
+                    .id(format!("friends-tab-{idx}"))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if tab == idx as u8 {
+                        rgba(crate::theme::BG_RAISED)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .text_sm()
+                    .text_color(if tab == idx as u8 {
+                        rgba(0xffffffff)
+                    } else {
+                        rgba(crate::theme::TEXT_MUTED)
+                    })
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.friends_tab = idx as u8;
+                        cx.notify();
+                    }))
+                    .child(*label),
+            );
+        }
+        header = header.child(
+            div()
+                .id("friends-add-toggle")
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgba(0x248046ff))
+                .text_sm()
+                .text_color(rgba(0xffffffff))
+                .on_click(cx.listener(|screen, _, _, cx| {
+                    screen.show_add_friend = !screen.show_add_friend;
+                    cx.notify();
+                }))
+                .child("Add Friend"),
+        );
+        let mut page = div()
+            .absolute()
+            .top(gpui::px(0.0))
+            .right(gpui::px(0.0))
+            .bottom(gpui::px(0.0))
+            .left(gpui::px(312.0))
+            .flex()
+            .flex_col()
+            .bg(rgba(crate::theme::BG_APP))
+            .child(header);
+        if self.show_add_friend {
+            page = page.child(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.friends_search_input.clone()))
+                    .child(
+                        div()
+                            .id("friends-add-send")
+                            .px_4()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0x248046ff))
+                            .text_sm()
+                            .text_color(rgba(0xffffffff))
+                            .on_click(cx.listener(|screen, _, _, cx| screen.add_friend_search(cx)))
+                            .child("Send Friend Request"),
+                    ),
+            );
+        }
+        let mut body = div().flex().flex_row().flex_1().min_h_0();
+        let mut list = div()
+            .id("friends-list-scroll")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .overflow_y_scroll();
+        if self.show_add_friend && !self.search_results.is_empty() {
+            for user in &self.search_results {
+                let peer = user.clone();
+                let peer_id = user.id.clone();
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .child(account_avatar(self, &peer_id, &user.display_name))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child(user.display_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                                        .child(format!("@{}", user.username)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(format!("friend-message-{}", peer_id))
+                                .px_2()
+                                .py_1()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.select_peer(peer.clone(), cx);
+                                    screen.show_new_dm = true;
+                                    screen.show_friends = false;
+                                    cx.notify();
+                                }))
+                                .child(app_icon("message-plus", 17.0)),
+                        ),
+                );
+            }
+        }
+        let filtered: Vec<&DirectConversationListItem> = peers
+            .iter()
+            .copied()
+            .filter(|item| match tab {
+                0 => self.online_users.contains(&item.peer_user_id),
+                2 => false,
+                3 => self.blocked_users.contains(&item.peer_user_id),
+                _ => true,
+            })
+            .collect();
+        if tab == 2 {
+            list = list.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child("There are no pending friend requests. Here's where you'll see friend requests."),
+            );
+        } else if filtered.is_empty() {
+            list = list.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child("There are no friends here yet."),
+            );
+        }
+        for item in &filtered {
+            let conversation = (*item).clone();
+            let peer_id = item.peer_user_id.clone();
+            let online = self.online_users.contains(&item.peer_user_id);
+            list = list.child(
+                div()
+                    .id(format!("friend-{}", item.peer_user_id))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.select_conversation(conversation.clone(), cx)
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(account_avatar(self, &peer_id, &item.peer_display_name))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(gpui::px(0.0))
+                                    .right(gpui::px(0.0))
+                                    .w(gpui::px(10.0))
+                                    .h(gpui::px(10.0))
+                                    .rounded_full()
+                                    .bg(rgba(if online {
+                                        crate::theme::SUCCESS
+                                    } else {
+                                        crate::theme::TEXT_MUTED
+                                    }))
+                                    .border_2()
+                                    .border_color(rgba(crate::theme::BG_APP)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child(item.peer_display_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .child(format!("@{}", item.peer_username)),
+                            ),
+                    ),
+            );
+        }
+        let mut active = div().flex().flex_col().gap_1();
+        let mut any_online = false;
+        for item in &peers {
+            if self.online_users.contains(&item.peer_user_id) {
+                any_online = true;
+                active = active.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .child(account_avatar(
+                            self,
+                            &item.peer_user_id,
+                            &item.peer_display_name,
+                        ))
+                        .child(div().text_sm().child(item.peer_display_name.clone())),
+                );
+            }
+        }
+        let active_col = div()
+            .id("friends-active-scroll")
+            .w(gpui::px(320.0))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .border_l_1()
+            .border_color(rgba(0xffffff22))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child("Active Now"),
+            )
+            .child(if any_online {
+                active.into_any_element()
+            } else {
+                div()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child("It's quiet for now... When a friend starts an activity like playing a game or hanging out on voice, we'll show it here!")
+                    .into_any_element()
+            });
+        body = body.child(list).child(active_col);
+        page.child(body)
+    }
+
     fn enter_direct_mode(&mut self, cx: &mut Context<Self>) {
         self.mode = HomeMode::Direct;
+        self.show_friends = true;
+        self.selected_conversation_id = None;
         self.stop_realtime();
         self.refresh_direct_conversations();
         self.refresh_pending_count();
@@ -7231,6 +7603,7 @@ impl HomeScreen {
         }
 
         self.selected_conversation_id = Some(conversation_id);
+        self.show_friends = false;
         self.refresh_direct_conversations();
         self.load_direct_messages();
         self.load_pins();
@@ -7302,6 +7675,7 @@ impl HomeScreen {
     }
 
     fn select_conversation(&mut self, item: DirectConversationListItem, cx: &mut Context<Self>) {
+        self.show_friends = false;
         self.stash_current_draft(cx);
         self.typing_authors.clear();
         self.replying_to_id = None;
@@ -11562,6 +11936,39 @@ impl Render for HomeScreen {
                     .child(app_icon("search", 14.0))
                     .child("Find or start a conversation"),
             );
+        direct_left = direct_left.child(
+            div()
+                .id("nav-friends")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(if self.show_friends {
+                    rgba(0xffffff14)
+                } else {
+                    rgba(0x00000000)
+                })
+                .on_click(cx.listener(|screen, _, _, cx| {
+                    screen.show_friends = true;
+                    screen.selected_conversation_id = None;
+                    cx.notify();
+                }))
+                .child(app_icon("users", 18.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(if self.show_friends {
+                            gpui::FontWeight::BOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .child("Friends"),
+                ),
+        );
         if self.show_new_dm {
             direct_left = direct_left
                 .child(labelled_field("Username", self.search_input.clone()))
@@ -14938,6 +15345,11 @@ impl Render for HomeScreen {
             })
             .child(if self.profile_user.is_some() {
                 self.profile_panel(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.mode == HomeMode::Direct && self.show_friends {
+                self.friends_page(cx).into_any_element()
             } else {
                 div().into_any_element()
             })
