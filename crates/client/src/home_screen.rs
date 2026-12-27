@@ -89,6 +89,7 @@ pub struct HomeScreen {
     show_new_dm: bool,
     show_friends: bool,
     show_inbox: bool,
+    muted_channels: std::collections::HashSet<String>,
     friend_requests_incoming: Vec<discord_core::auth::FriendRequestSummary>,
     friend_requests_outgoing: Vec<discord_core::auth::FriendRequestSummary>,
     friends_list: Vec<UserSummary>,
@@ -274,6 +275,7 @@ impl HomeScreen {
             show_new_dm: false,
             show_friends: false,
             show_inbox: false,
+            muted_channels: std::collections::HashSet::new(),
             friend_requests_incoming: Vec::new(),
             friend_requests_outgoing: Vec::new(),
             friends_list: Vec::new(),
@@ -10469,6 +10471,11 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "shopping-bag",
                 include_bytes!("../assets/icons/shopping-bag.png") as &[u8],
             ),
+            (
+                "messages-square",
+                include_bytes!("../assets/icons/messages-square.png") as &[u8],
+            ),
+            ("grid", include_bytes!("../assets/icons/grid.png") as &[u8]),
         ] {
             if let Ok(image) = decode_image(bytes) {
                 icons.insert(name, image);
@@ -13754,6 +13761,28 @@ impl Render for HomeScreen {
                                                 }))
                                                 .child(app_icon("smile", 20.0)),
                                         )
+                                            .child(
+                                                div()
+                                                    .id("composer-apps")
+                                                .tooltip({
+                                                    let label: String = "Apps".to_string();
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
+                                                    .px_1()
+                                                    .py_1()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                                        screen.status =
+                                                            "Apps are not available in this self-hosted build".to_string();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(app_icon("grid", 20.0)),
+                                            )
                                 ),
                         ),
                 )
@@ -14523,6 +14552,28 @@ impl Render for HomeScreen {
                                     }))
                                     .child(app_icon("smile", 20.0)),
                             )
+                                .child(
+                                    div()
+                                        .id("composer-apps")
+                                    .tooltip({
+                                        let label: String = "Apps".to_string();
+                                        move |_window, cx| {
+                                            let label = label.clone();
+                                            cx.new(move |_| TooltipText(label)).into()
+                                        }
+                                    })
+                                        .px_1()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                                        .on_click(cx.listener(|screen, _, _, cx| {
+                                            screen.status =
+                                                "Apps are not available in this self-hosted build".to_string();
+                                            cx.notify();
+                                        }))
+                                        .child(app_icon("grid", 20.0)),
+                                )
                             )
                             ,
                     ),
@@ -14817,6 +14868,41 @@ impl Render for HomeScreen {
                                         )
                                         .child(
                                             div()
+                                                .id("toggle-channel-notifications")
+                                            .tooltip({
+                                                let label: String = if self.selected_channel_id.as_deref().is_some_and(|id| self.muted_channels.contains(id)) { "Unmute notifications".to_string() } else { "Notification settings".to_string() };
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(if self.selected_channel_id.as_deref().is_some_and(|id| self.muted_channels.contains(id)) {
+                                                    rgba(crate::theme::ACCENT)
+                                                } else {
+                                                    rgba(crate::theme::BG_RAISED)
+                                                })
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    if let Some(channel_id) = screen.selected_channel_id.clone() {
+                                                        if screen.muted_channels.contains(&channel_id) {
+                                                            screen.muted_channels.remove(&channel_id);
+                                                            screen.status =
+                                                                "Notifications enabled for this channel".to_string();
+                                                        } else {
+                                                            screen.muted_channels.insert(channel_id);
+                                                            screen.status =
+                                                                "Notifications muted for this channel".to_string();
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(app_icon("bell", 20.0)),
+                                        )
+                                        .child(
+                                            div()
                                                 .id("toggle-pinned")
                                                 .tooltip({
                                                     let label: String = "Pins".to_string();
@@ -14907,7 +14993,7 @@ impl Render for HomeScreen {
                                                                 }
                                                                 cx.notify();
                                                             }))
-                                                            .child(app_icon("message-plus", 20.0)),
+                                                            .child(app_icon("messages-square", 20.0)),
                                                     )
                                                     .child(
                                                         div()
@@ -15320,7 +15406,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.create_thread_from_message(thread_id.clone(), thread_body.clone(), cx);
                                                                 }))
-                                                                .child(app_icon("message-plus", 20.0)),
+                                                                .child(app_icon("messages-square", 20.0)),
                                                         );
 
                                                         if screen.can_manage_pins() {
@@ -15819,7 +15905,7 @@ impl Render for HomeScreen {
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.create_thread_from_message(thread_id.clone(), thread_body.clone(), cx);
                                                             }))
-                                                            .child(app_icon("message-plus", 20.0)),
+                                                            .child(app_icon("messages-square", 20.0)),
                                                     );
 
                                                     if screen.can_manage_pins() {
@@ -16193,6 +16279,28 @@ impl Render for HomeScreen {
                                                 }))
                                                 .child(app_icon("smile", 20.0)),
                                         )
+                                            .child(
+                                                div()
+                                                    .id("composer-apps")
+                                                .tooltip({
+                                                    let label: String = "Apps".to_string();
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
+                                                    .px_1()
+                                                    .py_1()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                                        screen.status =
+                                                            "Apps are not available in this self-hosted build".to_string();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(app_icon("grid", 20.0)),
+                                            )
                                         )
                                         )
                                         ,
