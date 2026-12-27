@@ -714,6 +714,135 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn group_members_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut list = div()
+            .id("group-members-scroll")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .overflow_y_scroll();
+        for member in &self.group_members {
+            let is_me = member.user_id == self.current_user_id;
+            let label = if is_me {
+                "You".to_string()
+            } else {
+                member.display_name.clone()
+            };
+            let online = self.online_users.contains(&member.user_id);
+            let profile_member = member.clone();
+            let row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            if let Some(image) = member
+                                .avatar_file_id
+                                .as_ref()
+                                .and_then(|fid| self.avatar_images.get(fid))
+                            {
+                                div()
+                                    .w(gpui::px(32.0))
+                                    .h(gpui::px(32.0))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .child(
+                                        gpui::img(gpui::ImageSource::Render(image.clone()))
+                                            .w(gpui::px(32.0))
+                                            .h(gpui::px(32.0)),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .w(gpui::px(32.0))
+                                    .h(gpui::px(32.0))
+                                    .rounded_full()
+                                    .bg(rgba(author_color(&member.user_id)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(rgba(0xffffffff))
+                                    .child(avatar_initials(&label))
+                                    .into_any_element()
+                            },
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(gpui::px(0.0))
+                                .right(gpui::px(0.0))
+                                .w(gpui::px(10.0))
+                                .h(gpui::px(10.0))
+                                .rounded_full()
+                                .bg(rgba(if online {
+                                    crate::theme::SUCCESS
+                                } else {
+                                    crate::theme::TEXT_MUTED
+                                }))
+                                .border_2()
+                                .border_color(rgba(crate::theme::BG_PANEL)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(format!("profile-open-group-{}", member.user_id))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.open_profile(profile_member.clone(), cx)
+                        }))
+                        .child(div().text_sm().child(label.clone()))
+                        .child(
+                            if let Some(status) = self
+                                .user_statuses
+                                .get(&member.user_id)
+                                .filter(|status| !status.is_empty())
+                                .or_else(|| {
+                                    (!member.status_text.is_empty()).then_some(&member.status_text)
+                                })
+                            {
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                                    .child(status.clone())
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            },
+                        ),
+                );
+            list = list.child(row);
+        }
+        div()
+            .w(gpui::px(240.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgba(crate::theme::BG_PANEL))
+            .border_l_1()
+            .border_color(rgba(0xffffff22))
+            .child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child(format!("MEMBERS \u{2014} {}", self.group_members.len())),
+            )
+            .child(list)
+    }
+
     fn members_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let my_role = self
             .servers
@@ -843,12 +972,6 @@ impl HomeScreen {
                                 screen.open_profile(profile_member.clone(), cx)
                             }))
                             .child(div().text_sm().child(label.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba(crate::theme::TEXT_MUTED))
-                                    .child(member.role.clone()),
-                            )
                             .child(
                                 if let Some(status) = self
                                     .user_statuses
@@ -11519,22 +11642,6 @@ impl Render for HomeScreen {
             );
         }
 
-        let mut group_members_list = div().flex().flex_col().gap_1();
-        for member in &self.group_members {
-            let profile_member = member.clone();
-            let mut row = div().flex().flex_row().items_center().gap_2().child(
-                div()
-                    .id(format!("profile-open-group-{}", member.user_id))
-                    .flex_1()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |screen, _, _, cx| {
-                        screen.open_profile(profile_member.clone(), cx)
-                    }))
-                    .child(member.display_name.clone()),
-            );
-            group_members_list = group_members_list.child(row);
-        }
-
         let selected_group_name = self
             .selected_group_id
             .as_ref()
@@ -11615,17 +11722,7 @@ impl Render for HomeScreen {
             );
         }
 
-        group_left = group_left
-            .child(group_list)
-            .child(
-                div()
-                    .px_3()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgba(crate::theme::TEXT_MUTED))
-                    .child(format!("MEMBERS \u{2014} {}", self.group_members.len())),
-            )
-            .child(group_members_list);
+        group_left = group_left.child(group_list);
 
         if self.selected_group_id.is_some() && self.show_group_manage {
             group_left = group_left
@@ -11815,6 +11912,31 @@ impl Render for HomeScreen {
                             }
                         }))
                         .child(app_icon("phone", 20.0)),
+                )
+                .child(
+                    div()
+                        .id("toggle-group-members")
+                        .tooltip({
+                            let label: String = "Members".to_string();
+                            move |_window, cx| {
+                                let label = label.clone();
+                                cx.new(move |_| TooltipText(label)).into()
+                            }
+                        })
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if self.show_members {
+                            rgba(crate::theme::ACCENT)
+                        } else {
+                            rgba(crate::theme::BG_RAISED)
+                        })
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_members = !screen.show_members;
+                            cx.notify();
+                        }))
+                        .child(app_icon("users", 20.0)),
                 )
                 .child(
                     div()
@@ -12466,7 +12588,12 @@ impl Render for HomeScreen {
                                         .child(div().flex_1().child(self.group_composer.clone())),
                                 ),
                         ),
-                );
+                )
+                .child(if self.show_members {
+                    self.group_members_panel(cx).into_any_element()
+                } else {
+                    div().into_any_element()
+                });
 
         let direct_layout = div()
             .flex()
