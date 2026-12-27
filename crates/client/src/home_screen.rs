@@ -9406,6 +9406,11 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 include_bytes!("../assets/icons/sliders.png") as &[u8],
             ),
             ("lock", include_bytes!("../assets/icons/lock.png") as &[u8]),
+            ("hash", include_bytes!("../assets/icons/hash.png") as &[u8]),
+            (
+                "volume",
+                include_bytes!("../assets/icons/volume.png") as &[u8],
+            ),
         ] {
             if let Ok(image) = decode_image(bytes) {
                 icons.insert(name, image);
@@ -10518,13 +10523,6 @@ impl Render for HomeScreen {
                     }))
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
-                        let lock = if channel.kind == "voice" {
-                            "\u{1f50a} "
-                        } else if channel.is_private {
-                            "\u{1f512} "
-                        } else {
-                            "# "
-                        };
                         let voice_suffix = voice_count_suffix(
                             self.voice_counts.get(&channel.id).copied().unwrap_or(0),
                         );
@@ -10534,17 +10532,28 @@ impl Render for HomeScreen {
                             String::new()
                         };
                         let lock_suffix = if channel.locked { " (locked)" } else { "" };
-                        if unread > 0 {
+                        let label = if unread > 0 {
                             format!(
-                                "{lock}{}{voice_suffix}{slow_suffix}{lock_suffix} ({unread})",
+                                "{}{voice_suffix}{slow_suffix}{lock_suffix} ({unread})",
                                 channel.name
                             )
                         } else {
-                            format!(
-                                "{lock}{}{voice_suffix}{slow_suffix}{lock_suffix}",
-                                channel.name
-                            )
-                        }
+                            format!("{}{voice_suffix}{slow_suffix}{lock_suffix}", channel.name)
+                        };
+                        let icon = if channel.kind == "voice" {
+                            app_icon("volume", 16.0)
+                        } else if channel.is_private {
+                            app_icon("lock", 16.0)
+                        } else {
+                            app_icon("hash", 16.0)
+                        };
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(icon)
+                            .child(div().flex_1().child(label))
                     }),
             );
             if channel.kind == "voice" {
@@ -10709,11 +10718,18 @@ impl Render for HomeScreen {
                             let suffix =
                                 unread_badge_suffix(self.unread_for("channel", &thread.id));
                             let locked_suffix = if thread.locked { " (locked)" } else { "" };
-                            if tags.is_empty() {
-                                format!("🧵 {}{locked_suffix}{suffix}", thread.name)
+                            let label = if tags.is_empty() {
+                                format!("{}{locked_suffix}{suffix}", thread.name)
                             } else {
-                                format!("🧵 {} [{tags}]{locked_suffix}{suffix}", thread.name)
-                            }
+                                format!("{} [{tags}]{locked_suffix}{suffix}", thread.name)
+                            };
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(app_icon("message-plus", 16.0))
+                                .child(div().flex_1().child(label))
                         }),
                 );
             }
@@ -13314,9 +13330,17 @@ impl Render for HomeScreen {
                                                 .gap_3()
                                                 .child(
                                                     div()
-                                                        .text_base()
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .child(format!("#{name}")),
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(app_icon("hash", 18.0))
+                                                        .child(
+                                                            div()
+                                                                .text_base()
+                                                                .font_weight(gpui::FontWeight::BOLD)
+                                                                .child(name.clone()),
+                                                        ),
                                                 )
                                                 .child(if self.selected_server_encrypted() {
                                                     div()
