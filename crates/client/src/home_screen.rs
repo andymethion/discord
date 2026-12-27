@@ -240,7 +240,7 @@ impl HomeScreen {
             forum_tag_input: cx.new(|cx| TextInput::new(cx, "Tag name")),
             forum_tag_id_input: cx.new(|cx| TextInput::new(cx, "Tag ID")),
             forum_topics: Vec::new(),
-            server_search_input: cx.new(|cx| TextInput::new(cx, "Search messages")),
+            server_search_input: cx.new(|cx| TextInput::new_flat(cx, "Search")),
             message_search_results: Vec::new(),
             voice_participants: Vec::new(),
             voice_counts: std::collections::HashMap::new(),
@@ -4461,11 +4461,6 @@ impl HomeScreen {
                     .filter(|status| !status.is_empty())
             })
             .unwrap_or_else(|| format!("@{username}"));
-        let bell_label = match self.notifications_mode {
-            crate::client_notifications::NotificationsMode::All => "\u{1f514} All",
-            crate::client_notifications::NotificationsMode::Mentions => "\u{1f514} Mentions",
-            crate::client_notifications::NotificationsMode::Off => "\u{1f515} Off",
-        };
         div()
             .flex()
             .flex_row()
@@ -4516,13 +4511,64 @@ impl HomeScreen {
             )
             .child(
                 div()
-                    .id("user-panel-notifications")
+                    .id("user-panel-mic")
+                    .tooltip({
+                        let label: String = if self.voice_mic_on {
+                            "Mute".to_string()
+                        } else {
+                            "Unmute".to_string()
+                        };
+                        move |_window, cx| {
+                            let label = label.clone();
+                            cx.new(move |_| TooltipText(label)).into()
+                        }
+                    })
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
                     .bg(rgba(crate::theme::BG_PANEL))
-                    .text_xs()
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.voice_mic_on = !screen.voice_mic_on;
+                        if let Some(client) = &screen.voice_client {
+                            client.set_mic_muted(!screen.voice_mic_on);
+                            screen.status = if screen.voice_mic_on {
+                                "Microphone unmuted".to_string()
+                            } else {
+                                "Microphone muted".to_string()
+                            };
+                        } else {
+                            screen.status = "Microphone applies on next join".to_string();
+                        }
+                        cx.notify();
+                    }))
+                    .child(app_icon("mic", 18.0)),
+            )
+            .child(
+                div()
+                    .id("user-panel-notifications")
+                    .tooltip({
+                        let label: String = match self.notifications_mode {
+                            crate::client_notifications::NotificationsMode::All => {
+                                "Notifications: All".to_string()
+                            }
+                            crate::client_notifications::NotificationsMode::Mentions => {
+                                "Notifications: Mentions".to_string()
+                            }
+                            crate::client_notifications::NotificationsMode::Off => {
+                                "Notifications: Off".to_string()
+                            }
+                        };
+                        move |_window, cx| {
+                            let label = label.clone();
+                            cx.new(move |_| TooltipText(label)).into()
+                        }
+                    })
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_PANEL))
                     .on_click(cx.listener(|screen, _, _, cx| {
                         screen.notifications_mode = screen.notifications_mode.next();
                         crate::client_notifications::save_notifications_mode(
@@ -4530,7 +4576,34 @@ impl HomeScreen {
                         );
                         cx.notify();
                     }))
-                    .child(bell_label),
+                    .child(app_icon("bell", 18.0)),
+            )
+            .child(
+                div()
+                    .id("user-panel-settings")
+                    .tooltip({
+                        let label: String = "User Settings".to_string();
+                        move |_window, cx| {
+                            let label = label.clone();
+                            cx.new(move |_| TooltipText(label)).into()
+                        }
+                    })
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_PANEL))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        if let Some(member) = screen
+                            .server_members
+                            .iter()
+                            .find(|m| m.user_id == screen.current_user_id)
+                            .cloned()
+                        {
+                            screen.open_profile(member, cx);
+                        }
+                    }))
+                    .child(app_icon("gear", 18.0)),
             )
     }
 
@@ -10233,6 +10306,9 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "volume",
                 include_bytes!("../assets/icons/volume.png") as &[u8],
             ),
+            ("mic", include_bytes!("../assets/icons/mic.png") as &[u8]),
+            ("bell", include_bytes!("../assets/icons/bell.png") as &[u8]),
+            ("gear", include_bytes!("../assets/icons/gear.png") as &[u8]),
             (
                 "check",
                 include_bytes!("../assets/icons/check.png") as &[u8],
@@ -11346,9 +11422,9 @@ impl Render for HomeScreen {
                         gpui::FontWeight::NORMAL
                     })
                     .bg(if selected {
-                        rgba(0x5865f2ff)
+                        rgba(0x404249ff)
                     } else {
-                        rgba(0xffffff11)
+                        rgba(0x00000000)
                     })
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_channel(channel_id.clone(), cx)
@@ -13368,7 +13444,7 @@ impl Render for HomeScreen {
                                         .gap_1()
                                         .rounded_lg()
                                         .w_full()
-                                        .bg(rgba(crate::theme::BG_INPUT))
+                                        .bg(rgba(crate::theme::BG_COMPOSER))
                                         .px_2()
                                         .py_2()
                                         .child(
@@ -14000,7 +14076,7 @@ impl Render for HomeScreen {
                                     .gap_1()
                                     .rounded_lg()
                                     .w_full()
-                                    .bg(rgba(crate::theme::BG_INPUT))
+                                    .bg(rgba(crate::theme::BG_COMPOSER))
                                     .px_2()
                                     .py_2()
                                 .child(
@@ -14246,8 +14322,8 @@ impl Render for HomeScreen {
                                     div()
                                         .w_full()
                                         .px_4()
-                                        .pt(gpui::px(9.0))
-                                        .pb(gpui::px(9.0))
+                                        .pt(gpui::px(5.0))
+                                        .pb(gpui::px(5.0))
                                         .border_b_1()
                                         .border_color(rgba(0xffffff22))
                                         .flex()
@@ -14407,83 +14483,27 @@ impl Render for HomeScreen {
                                                     )
                                                     .child(
                                                         div()
-                                                            .id("toggle-search")
-                                                            .tooltip({
-                                                                let label: String = "Search".to_string();
-                                                                move |_window, cx| {
-                                                                    let label = label.clone();
-                                                                    cx.new(move |_| TooltipText(label)).into()
-                                                                }
-                                                            })
-                                                            .px_3()
-                                                            .py_1()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(if self.show_search {
-                                                                rgba(crate::theme::ACCENT)
-                                                            } else {
-                                                                rgba(crate::theme::BG_RAISED)
-                                                            })
-                                                            .text_sm()
-                                                            .on_click(cx.listener(|screen, _, _, cx| {
-                                                                screen.show_search = !screen.show_search;
-                                                                cx.notify();
-                                                            }))
-                                                            .child(app_icon("search", 20.0)),
-                                                    )
-                                        .child({
-                                            let mut row =
-                                                div().flex().flex_row().flex_wrap().gap_2().px_4();
-                                            if let Some(client) = &self.voice_client {
-                                                for (identity, frame) in client.video_frames() {
-                                                    let speaking = tile_is_speaking(
-                                                        &self.voice_speaking_snapshot,
-                                                        &identity,
-                                                        &self.current_user_id,
-                                                    );
-                                                    row = row.child(
-                                                        div()
+                                                            .id("header-search")
+                                                            .w(gpui::px(200.0))
+                                                            .flex_none()
                                                             .flex()
-                                                            .flex_col()
+                                                            .flex_row()
+                                                            .items_center()
                                                             .gap_1()
-                                                            .border_2()
-                                                            .border_color(if speaking {
-                                                                rgba(crate::theme::SUCCESS)
-                                                            } else {
-                                                                rgba(0x00000000)
-                                                            })
+                                                            .px_2()
+                                                            .py_0p5()
                                                             .rounded_md()
-                                                            .p_1()
-                                                            .child(
-                                                                gpui::img(
-                                                                    gpui::ImageSource::Render(
-                                                                        frame,
-                                                                    ),
-                                                                )
-                                                                .max_h(gpui::px(180.0)),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .text_color(rgba(0xa6adc8ff))
-                                                                    .child(if identity == "local" {
-                                                                        "You".to_string()
-                                                                    } else {
-                                                                        identity
-                                                                    }),
-                                                            ),
-                                                    );
-                                                }
-                                            }
-                                            row.into_any_element()
-                                        })
-                                        .child(
-                                            div().text_sm().text_color(rgba(0xa6adc8ff)).child(
-                                                format!("{} online", self.online_users.len()),
-                                            ),
-                                        ),
+                                                            .bg(rgba(crate::theme::BG_INPUT))
+                                                            .on_key_down(cx.listener(|screen, event: &gpui::KeyDownEvent, _, cx| {
+                                                                if event.keystroke.key.eq_ignore_ascii_case("enter") {
+                                                                    screen.run_search(cx);
+                                                                }
+                                                            }))
+                                                            .child(div().flex_1().child(self.server_search_input.clone()))
+                                                            .child(app_icon("search", 14.0)),
+                                                    )
                                 )
-                                .child(if self.show_search {
+                                .child(if !self.message_search_results.is_empty() {
                                     div()
                                         .flex()
                                         .flex_col()
@@ -15597,7 +15617,7 @@ impl Render for HomeScreen {
                                                 .gap_1()
                                                 .rounded_lg()
                                                 .w_full()
-                                                .bg(rgba(crate::theme::BG_INPUT))
+                                                .bg(rgba(crate::theme::BG_COMPOSER))
                                                 .px_2()
                                                 .py_2()
                                             .child(

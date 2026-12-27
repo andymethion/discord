@@ -5,6 +5,7 @@ pub const BG_PANEL: u32 = 0x2b2d31ff;
 pub const BG_RAIL: u32 = 0x1e1f22ff;
 pub const BG_RAISED: u32 = 0x35373cff;
 pub const BG_INPUT: u32 = 0x1e1f22ff;
+pub const BG_COMPOSER: u32 = 0x383a40ff;
 pub const BG_HOVER: u32 = 0x35373cff;
 pub const BG_SELECTED: u32 = 0x5865f2ff;
 pub const BG_FLOATING: u32 = 0x111214ff;
