@@ -315,6 +315,17 @@ pub async fn list_direct_messages_handler(
     Ok(Json(messages.iter().map(direct_summary).collect()))
 }
 
+pub async fn close_direct_conversation_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    crate::conversations::hide_direct_conversation(&state.pool, conversation_id, user.user_id)
+        .await
+        .map_err(map_conversation_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn list_direct_conversations_handler(
     State(state): State<AppState>,
     user: AuthUser,

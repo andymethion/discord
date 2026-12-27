@@ -176,6 +176,10 @@ pub fn app(state: AppState) -> Router {
                 .get(conversations_api::list_direct_conversations_handler),
         )
         .route(
+            "/conversations/direct/{id}/close",
+            axum::routing::post(conversations_api::close_direct_conversation_handler),
+        )
+        .route(
             "/conversations/direct/pending-welcomes",
             get(conversations_api::list_pending_welcomes_handler),
         )

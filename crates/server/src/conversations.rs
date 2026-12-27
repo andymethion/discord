@@ -103,12 +103,32 @@ pub async fn list_direct_conversations(
     user_id: Uuid,
 ) -> Result<Vec<DirectConversationListRecord>, ConversationError> {
     let rows = sqlx::query_as::<_, DirectConversationListRecord>(
-        "SELECT c.id AS conversation_id, peer.id AS peer_user_id, peer.username AS peer_username, peer.display_name AS peer_display_name FROM direct_conversations c JOIN users peer ON peer.id = CASE WHEN c.user_a_id = $1 THEN c.user_b_id ELSE c.user_a_id END WHERE c.user_a_id = $1 OR c.user_b_id = $1 ORDER BY c.created_at DESC",
+        "SELECT c.id AS conversation_id, peer.id AS peer_user_id, peer.username AS peer_username, peer.display_name AS peer_display_name FROM direct_conversations c JOIN users peer ON peer.id = CASE WHEN c.user_a_id = $1 THEN c.user_b_id ELSE c.user_a_id END WHERE (c.user_a_id = $1 OR c.user_b_id = $1) AND NOT EXISTS (SELECT 1 FROM direct_conversation_hides h WHERE h.conversation_id = c.id AND h.user_id = $1) ORDER BY c.created_at DESC",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+pub async fn hide_direct_conversation(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ConversationError> {
+    if !user_is_direct_participant(pool, conversation_id, actor_id).await? {
+        // Distinguish a missing conversation from a non-participant.
+        conversation_pair(pool, conversation_id).await?;
+        return Err(ConversationError::Forbidden);
+    }
+    sqlx::query(
+        "INSERT INTO direct_conversation_hides (conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(conversation_id)
+    .bind(actor_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn store_welcome(
@@ -241,6 +261,12 @@ pub async fn send_direct_message(
     for file_id in attachment_ids {
         crate::files::link_file_to_message(pool, *file_id, id).await?;
     }
+
+    // A new message reopens the conversation for both participants.
+    sqlx::query("DELETE FROM direct_conversation_hides WHERE conversation_id = $1")
+        .bind(conversation_id)
+        .execute(pool)
+        .await?;
 
     Ok(DirectMessageRecord {
         id,

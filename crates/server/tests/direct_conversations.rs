@@ -225,5 +225,62 @@ async fn direct_conversation_welcome_round_trip() {
     assert_eq!(body.as_array().unwrap().len(), 1);
     assert_eq!(body[0]["commit_b64"], "Y29tbWl0LWJ5dGVz");
 
+    // Closing a conversation hides it for that user only.
+    let (mallory_token, _) = register(state.clone(), "mallory@example.com", "mallory").await;
+    let close_uri = format!("/conversations/direct/{conversation_id}/close");
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &close_uri,
+        Some(&mallory_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &close_uri,
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/conversations/direct",
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/conversations/direct",
+        Some(&bob_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+
+    // Closing again is harmless.
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &close_uri,
+        Some(&alice_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
     let _ = alice_id;
 }
