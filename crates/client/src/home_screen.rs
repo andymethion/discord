@@ -53,6 +53,8 @@ pub struct HomeScreen {
     message_search_results: Vec<discord_core::search::SearchHitSummary>,
     voice_participants: Vec<discord_core::voice::VoiceParticipantSummary>,
     voice_counts: std::collections::HashMap<String, i64>,
+    voice_participants_by_channel:
+        std::collections::HashMap<String, Vec<discord_core::voice::VoiceParticipantSummary>>,
     joined_voice_channel_id: Option<String>,
     active_call_kind: Option<String>,
     voice_client: Option<crate::voice_client::VoiceClient>,
@@ -218,6 +220,7 @@ impl HomeScreen {
             message_search_results: Vec::new(),
             voice_participants: Vec::new(),
             voice_counts: std::collections::HashMap::new(),
+            voice_participants_by_channel: std::collections::HashMap::new(),
             joined_voice_channel_id: None,
             active_call_kind: None,
             voice_client: None,
@@ -588,6 +591,7 @@ impl HomeScreen {
                 self.load_bans();
                 self.load_webhooks();
                 self.voice_counts.clear();
+                self.voice_participants_by_channel.clear();
                 let voice_channel_ids: Vec<String> = self
                     .channels
                     .iter()
@@ -602,7 +606,9 @@ impl HomeScreen {
                         &voice_channel_id,
                     ) {
                         self.voice_counts
-                            .insert(voice_channel_id, participants.len() as i64);
+                            .insert(voice_channel_id.clone(), participants.len() as i64);
+                        self.voice_participants_by_channel
+                            .insert(voice_channel_id.clone(), participants);
                     }
                 }
                 if let Ok(mut members) =
@@ -5294,6 +5300,10 @@ impl HomeScreen {
             &channel_id,
         ) {
             self.voice_participants = participants;
+            self.voice_counts
+                .insert(channel_id.clone(), self.voice_participants.len() as i64);
+            self.voice_participants_by_channel
+                .insert(channel_id.clone(), self.voice_participants.clone());
         }
     }
 
@@ -10079,11 +10089,11 @@ impl Render for HomeScreen {
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
                         let lock = if channel.kind == "voice" {
-                            "🔊 "
+                            "\u{1f50a} "
                         } else if channel.is_private {
-                            "🔒 "
+                            "\u{1f512} "
                         } else {
-                            ""
+                            "# "
                         };
                         let voice_suffix = voice_count_suffix(
                             self.voice_counts.get(&channel.id).copied().unwrap_or(0),
@@ -10096,17 +10106,89 @@ impl Render for HomeScreen {
                         let lock_suffix = if channel.locked { " (locked)" } else { "" };
                         if unread > 0 {
                             format!(
-                                "{lock}# {}{voice_suffix}{slow_suffix}{lock_suffix} ({unread})",
+                                "{lock}{}{voice_suffix}{slow_suffix}{lock_suffix} ({unread})",
                                 channel.name
                             )
                         } else {
                             format!(
-                                "{lock}# {}{voice_suffix}{slow_suffix}{lock_suffix}",
+                                "{lock}{}{voice_suffix}{slow_suffix}{lock_suffix}",
                                 channel.name
                             )
                         }
                     }),
             );
+            if channel.kind == "voice" {
+                if let Some(participants) = self.voice_participants_by_channel.get(&channel.id) {
+                    for participant in participants {
+                        let speaking = self.voice_speaking_snapshot.contains(&participant.user_id);
+                        let small_avatar = if let Some(image) = self
+                            .avatar_files
+                            .get(&participant.user_id)
+                            .and_then(|fid| self.avatar_images.get(fid))
+                        {
+                            div()
+                                .w(gpui::px(20.0))
+                                .h(gpui::px(20.0))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .flex_none()
+                                .child(
+                                    gpui::img(gpui::ImageSource::Render(image.clone()))
+                                        .w(gpui::px(20.0))
+                                        .h(gpui::px(20.0)),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .w(gpui::px(20.0))
+                                .h(gpui::px(20.0))
+                                .rounded_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgba(author_color(&participant.user_id)))
+                                .text_color(rgba(0xffffffff))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .child(avatar_initials(&participant.display_name)),
+                                )
+                                .into_any_element()
+                        };
+                        channel_list = channel_list.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .pl_6()
+                                .py_0p5()
+                                .child(
+                                    div()
+                                        .rounded_full()
+                                        .border_2()
+                                        .border_color(if speaking {
+                                            rgba(crate::theme::SUCCESS)
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .child(small_avatar),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(if speaking {
+                                            rgba(crate::theme::TEXT)
+                                        } else {
+                                            rgba(crate::theme::TEXT_SECONDARY)
+                                        })
+                                        .child(participant.display_name.clone()),
+                                ),
+                        );
+                    }
+                }
+            }
         }
 
         let selected_server_icon = self
@@ -15076,6 +15158,7 @@ mod tests {
                     screen.selected_channel_id = Some("chan1".to_string());
                     screen.show_server_tools = false;
                     screen.show_new_server = true;
+
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
                             user_id: "user-owner".to_string(),
