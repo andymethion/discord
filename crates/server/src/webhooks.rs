@@ -96,7 +96,7 @@ pub async fn create_webhook(
         pool,
         server_id,
         actor_id,
-        discord_core::servers::PERM_MANAGE_CHANNELS,
+        discord_core::servers::PERM_MANAGE_WEBHOOKS,
     )
     .await?;
     require_text_channel(pool, server_id, channel_id).await?;
@@ -128,7 +128,7 @@ pub async fn list_webhooks(
         pool,
         server_id,
         actor_id,
-        discord_core::servers::PERM_MANAGE_CHANNELS,
+        discord_core::servers::PERM_MANAGE_WEBHOOKS,
     )
     .await?;
     require_text_channel(pool, server_id, channel_id).await?;
@@ -153,7 +153,7 @@ pub async fn delete_webhook(
         pool,
         server_id,
         actor_id,
-        discord_core::servers::PERM_MANAGE_CHANNELS,
+        discord_core::servers::PERM_MANAGE_WEBHOOKS,
     )
     .await?;
     let result =

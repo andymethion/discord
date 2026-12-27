@@ -137,7 +137,7 @@ async fn role_hierarchy_prevents_privilege_escalation() {
         "POST",
         &roles_uri,
         Some(&owner_token),
-        json!({"name":"Mod","permissions":11}),
+        json!({"name":"Mod","permissions":268438528}),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -159,7 +159,7 @@ async fn role_hierarchy_prevents_privilege_escalation() {
         "POST",
         &roles_uri,
         Some(&member_token),
-        json!({"name":"Pwned","permissions":31}),
+        json!({"name":"Pwned","permissions":1125899906842623i64}),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -170,7 +170,7 @@ async fn role_hierarchy_prevents_privilege_escalation() {
         "POST",
         &roles_uri,
         Some(&member_token),
-        json!({"name":"Helper","permissions":3}),
+        json!({"name":"Helper","permissions":3072}),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -181,7 +181,7 @@ async fn role_hierarchy_prevents_privilege_escalation() {
         "POST",
         &roles_uri,
         Some(&member_token),
-        json!({"name":"Above","permissions":3,"position":999}),
+        json!({"name":"Above","permissions":3072,"position":999}),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -208,7 +208,7 @@ async fn role_hierarchy_prevents_privilege_escalation() {
         "PATCH",
         &format!("{roles_uri}/{admin_role_id}"),
         Some(&member_token),
-        json!({"permissions": 31}),
+        json!({"permissions": 1125899906842623i64}),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -241,7 +241,7 @@ async fn role_hierarchy_prevents_privilege_escalation() {
         "POST",
         &roles_uri,
         Some(&owner_token),
-        json!({"name":"Everything","permissions":31,"position":999}),
+        json!({"name":"Everything","permissions":1125899906842623i64,"position":999}),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);

@@ -962,17 +962,19 @@ async fn delete_message_record(
         return Err(MessageError::MessageNotFound);
     }
     if author_id != actor_id {
-        // Server owners and admins may moderate other members' messages.
-        let membership = crate::servers::get_server_with_role(pool, server_id, actor_id)
-            .await
-            .map_err(|error| match error {
-                crate::servers::ServerError::Forbidden => MessageError::Forbidden,
-                crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
-                other => MessageError::Store(other.to_string()),
-            })?;
-        if membership.role != "owner" && membership.role != "admin" {
-            return Err(MessageError::Forbidden);
-        }
+        // Members with MANAGE_MESSAGES may moderate other members' messages.
+        crate::servers::require_permission(
+            pool,
+            server_id,
+            actor_id,
+            discord_core::servers::PERM_MANAGE_MESSAGES,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+            crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+            other => MessageError::Store(other.to_string()),
+        })?;
     }
 
     let deleted_at_ms = SystemTime::now()

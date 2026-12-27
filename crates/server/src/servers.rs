@@ -209,6 +209,14 @@ pub async fn create_channel_full(
         });
     }
     let name = validate_channel_name(name)?;
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_CREATE_INSTANT_INVITE,
+    )
+    .await?;
+
     let mut tx = pool.begin().await?;
 
     let server_row: Option<Uuid> =
@@ -340,7 +348,13 @@ pub async fn list_invites(
     server_id: Uuid,
     actor_id: Uuid,
 ) -> Result<Vec<InviteListRecord>, ServerError> {
-    require_server_admin(pool, server_id, actor_id).await?;
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_GUILD,
+    )
+    .await?;
     let rows = sqlx::query_as::<_, (Uuid, Uuid, i64, Option<i64>, Option<i32>, i32, bool)>(
         "SELECT id, created_by, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from expires_at) * 1000)::bigint, max_uses, used_count, revoked_at IS NOT NULL FROM invitations WHERE server_id = $1 ORDER BY created_at DESC, id DESC",
     )
@@ -371,7 +385,13 @@ pub async fn revoke_invite(
     invite_id: Uuid,
     actor_id: Uuid,
 ) -> Result<(), ServerError> {
-    require_server_admin(pool, server_id, actor_id).await?;
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_MANAGE_GUILD,
+    )
+    .await?;
     let result =
         sqlx::query("UPDATE invitations SET revoked_at = now() WHERE id = $1 AND server_id = $2")
             .bind(invite_id)
@@ -412,17 +432,6 @@ pub async fn create_invite(
             .await?;
     if server_row.is_none() {
         return Err(ServerError::ServerNotFound);
-    }
-
-    let role: Option<String> =
-        sqlx::query_scalar("SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2")
-            .bind(server_id)
-            .bind(actor_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    match role.as_deref() {
-        Some("owner") | Some("admin") => {}
-        _ => return Err(ServerError::Forbidden),
     }
 
     let code = generate_invite_code();
@@ -611,11 +620,21 @@ pub async fn remove_server_member(
     if target_user_id == actor_membership.owner_id {
         return Err(ServerError::Forbidden);
     }
-    if actor_membership.role != "owner"
-        && actor_membership.role != "admin"
-        && actor_id != target_user_id
-    {
-        return Err(ServerError::Forbidden);
+    if actor_id != target_user_id {
+        require_permission(
+            pool,
+            server_id,
+            actor_id,
+            discord_core::servers::PERM_KICK_MEMBERS,
+        )
+        .await?;
+        let actor_ceiling = role_ceiling(pool, server_id, actor_id).await?;
+        if !actor_ceiling.bypass {
+            let target_ceiling = role_ceiling(pool, server_id, target_user_id).await?;
+            if target_ceiling.highest_position >= actor_ceiling.highest_position {
+                return Err(ServerError::Forbidden);
+            }
+        }
     }
 
     let result = sqlx::query("DELETE FROM server_members WHERE server_id = $1 AND user_id = $2")
@@ -900,7 +919,13 @@ pub async fn pin_message(
     message_id: Uuid,
     kind: &str,
 ) -> Result<PinnedMessageRecord, ServerError> {
-    require_server_admin(pool, server_id, actor_user_id).await?;
+    require_permission(
+        pool,
+        server_id,
+        actor_user_id,
+        discord_core::servers::PERM_PIN_MESSAGES,
+    )
+    .await?;
     if kind != "text" && kind != "encrypted" {
         return Err(ServerError::Validation {
             field: "kind",
@@ -984,7 +1009,13 @@ pub async fn unpin_message(
     actor_user_id: Uuid,
     message_id: Uuid,
 ) -> Result<(), ServerError> {
-    require_server_admin(pool, server_id, actor_user_id).await?;
+    require_permission(
+        pool,
+        server_id,
+        actor_user_id,
+        discord_core::servers::PERM_PIN_MESSAGES,
+    )
+    .await?;
     let result =
         sqlx::query("DELETE FROM pinned_messages WHERE channel_id = $1 AND message_id = $2")
             .bind(channel_id)
@@ -1650,10 +1681,13 @@ pub async fn list_audit_entries(
     server_id: Uuid,
     actor_id: Uuid,
 ) -> Result<Vec<AuditEntryRecord>, ServerError> {
-    let membership = get_server_with_role(pool, server_id, actor_id).await?;
-    if membership.role != "owner" && membership.role != "admin" {
-        return Err(ServerError::Forbidden);
-    }
+    require_permission(
+        pool,
+        server_id,
+        actor_id,
+        discord_core::servers::PERM_VIEW_AUDIT_LOG,
+    )
+    .await?;
     let rows = sqlx::query_as::<_, AuditEntryRecord>(
         "SELECT a.id, a.actor_id, u.username AS actor_username, u.display_name AS actor_display_name, a.action, a.target, (extract(epoch from a.created_at) * 1000)::bigint AS created_at_ms FROM audit_entries a JOIN users u ON u.id = a.actor_id WHERE a.server_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 100",
     )
@@ -1676,7 +1710,7 @@ pub async fn set_member_timeout(
         pool,
         server_id,
         actor_id,
-        discord_core::servers::PERM_MANAGE_MEMBERS,
+        discord_core::servers::PERM_MODERATE_MEMBERS,
     )
     .await?;
     if !(0..=MAX_TIMEOUT_SECONDS).contains(&timeout_seconds) {
@@ -1756,7 +1790,7 @@ pub async fn ban_member(
         pool,
         server_id,
         actor_id,
-        discord_core::servers::PERM_MANAGE_MEMBERS,
+        discord_core::servers::PERM_BAN_MEMBERS,
     )
     .await?;
     require_not_managing_owner(pool, server_id, target_user_id, actor_id).await?;
@@ -1819,7 +1853,7 @@ pub async fn unban_member(
         pool,
         server_id,
         actor_id,
-        discord_core::servers::PERM_MANAGE_MEMBERS,
+        discord_core::servers::PERM_BAN_MEMBERS,
     )
     .await?;
     let result = sqlx::query("DELETE FROM server_bans WHERE server_id = $1 AND user_id = $2")
@@ -1842,7 +1876,7 @@ pub async fn list_bans(
         pool,
         server_id,
         actor_id,
-        discord_core::servers::PERM_MANAGE_MEMBERS,
+        discord_core::servers::PERM_BAN_MEMBERS,
     )
     .await?;
     let rows = sqlx::query_as::<_, BanRecord>(
@@ -2219,11 +2253,14 @@ pub async fn delete_encrypted_channel_message(
         .await?
         .ok_or(ServerError::ChannelNotFound)?;
     if existing.sender_user_id != actor_user_id {
-        // Server owners and admins may moderate other members' messages.
-        let membership = get_server_with_role(pool, server_id, actor_user_id).await?;
-        if membership.role != "owner" && membership.role != "admin" {
-            return Err(ServerError::Forbidden);
-        }
+        // Members with MANAGE_MESSAGES may moderate other members' messages.
+        require_permission(
+            pool,
+            server_id,
+            actor_user_id,
+            discord_core::servers::PERM_MANAGE_MESSAGES,
+        )
+        .await?;
     }
     scylla
         .query_unpaged(
@@ -2560,7 +2597,11 @@ pub async fn effective_permissions(
     .fetch_all(pool)
     .await?;
     if !assigned.is_empty() {
-        return Ok(assigned.iter().fold(0, |acc, value| acc | value));
+        let combined = assigned.iter().fold(0, |acc, value| acc | value);
+        if combined & discord_core::servers::PERM_ADMINISTRATOR != 0 {
+            return Ok(discord_core::servers::PERM_ALL);
+        }
+        return Ok(combined);
     }
     let default_permissions: Option<i64> =
         sqlx::query_scalar("SELECT permissions FROM roles WHERE server_id = $1 AND is_default")
