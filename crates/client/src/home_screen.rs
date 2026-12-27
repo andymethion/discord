@@ -3319,7 +3319,10 @@ impl HomeScreen {
                             discord_core::servers::PERM_VIEW_CHANNELS
                                 | discord_core::servers::PERM_SEND_MESSAGES
                                 | discord_core::servers::PERM_MANAGE_CHANNELS
-                                | discord_core::servers::PERM_MANAGE_MEMBERS,
+                                | discord_core::servers::PERM_KICK_MEMBERS
+                                | discord_core::servers::PERM_BAN_MEMBERS
+                                | discord_core::servers::PERM_MODERATE_MEMBERS
+                                | discord_core::servers::PERM_MANAGE_MESSAGES,
                             cx,
                         )
                     }))
