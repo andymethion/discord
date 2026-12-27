@@ -9366,6 +9366,10 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "smile",
                 include_bytes!("../assets/icons/smile.png") as &[u8],
             ),
+            (
+                "sliders",
+                include_bytes!("../assets/icons/sliders.png") as &[u8],
+            ),
         ] {
             if let Ok(image) = decode_image(bytes) {
                 icons.insert(name, image);
@@ -11327,25 +11331,26 @@ impl Render for HomeScreen {
             .pt_4()
             .border_r_1()
             .border_color(rgba(0xffffff22))
-            .child(div().text_xl().child("Direct messages"))
             .child(
                 div()
                     .id("new-dm-toggle")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
                     .px_3()
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .text_center()
+                    .bg(rgba(crate::theme::BG_INPUT))
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
                     .on_click(cx.listener(|screen, _, _, cx| {
                         screen.show_new_dm = !screen.show_new_dm;
                         cx.notify();
                     }))
-                    .child(if self.show_new_dm {
-                        "Hide new message form"
-                    } else {
-                        "New Message"
-                    }),
+                    .child(app_icon("search", 14.0))
+                    .child("Find or start a conversation"),
             );
         if self.show_new_dm {
             direct_left = direct_left
@@ -11475,22 +11480,6 @@ impl Render for HomeScreen {
                     }))
                     .child(member.display_name.clone()),
             );
-            if member.user_id != self.current_user_id {
-                let remove_id = member.user_id.clone();
-                row = row.child(
-                    div()
-                        .id(format!("remove-member-{}", member.user_id))
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xff5555ff))
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.remove_member_from_selected_group(remove_id.clone(), cx)
-                        }))
-                        .child("Remove"),
-                );
-            }
             group_members_list = group_members_list.child(row);
         }
 
@@ -11511,24 +11500,33 @@ impl Render for HomeScreen {
             .pt_4()
             .border_r_1()
             .border_color(rgba(0xffffff22))
-            .child(div().text_xl().child("Groups"))
             .child(
                 div()
-                    .id("new-group-toggle")
+                    .flex()
+                    .flex_row()
+                    .items_center()
                     .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_new_group = !screen.show_new_group;
-                        cx.notify();
-                    }))
-                    .child(if self.show_new_group {
-                        "Hide new group form"
-                    } else {
-                        "New group"
-                    }),
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .child("GROUP DMS"),
+                    )
+                    .child(
+                        div()
+                            .id("new-group-toggle")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.show_new_group = !screen.show_new_group;
+                                cx.notify();
+                            }))
+                            .child("+"),
+                    ),
             );
         if self.show_new_group {
             group_left = group_left
@@ -11567,30 +11565,15 @@ impl Render for HomeScreen {
 
         group_left = group_left
             .child(group_list)
-            .child(div().text_lg().child("Members"))
-            .child(group_members_list);
-
-        if self.selected_group_id.is_some() {
-            group_left = group_left.child(
+            .child(
                 div()
-                    .id("toggle-group-manage")
                     .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .text_center()
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_group_manage = !screen.show_group_manage;
-                        cx.notify();
-                    }))
-                    .child(if self.show_group_manage {
-                        "Hide group settings"
-                    } else {
-                        "Group settings"
-                    }),
-            );
-        }
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child(format!("MEMBERS \u{2014} {}", self.group_members.len())),
+            )
+            .child(group_members_list);
 
         if self.selected_group_id.is_some() && self.show_group_manage {
             group_left = group_left
@@ -11643,31 +11626,44 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(|screen, _, _, cx| screen.rename_selected_group(cx)))
                         .child("Rename group"),
                 );
+            for member in &self.group_members {
+                if member.user_id != self.current_user_id {
+                    let remove_id = member.user_id.clone();
+                    group_left = group_left.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .child(div().flex_1().text_sm().child(member.display_name.clone()))
+                            .child(
+                                div()
+                                    .id(format!("remove-member-{}", member.user_id))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgba(0xff5555ff))
+                                    .text_xs()
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        screen.remove_member_from_selected_group(
+                                            remove_id.clone(),
+                                            cx,
+                                        )
+                                    }))
+                                    .child("Remove"),
+                            ),
+                    );
+                }
+            }
         }
 
-        group_left = group_left
-            .child(
-                div()
-                    .id("toggle-pins-group")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.show_pinned = !screen.show_pinned;
-                        if screen.show_pinned {
-                            screen.load_pins();
-                        }
-                        cx.notify();
-                    }))
-                    .child(format!("Pins ({})", self.pinned_messages.len())),
-            )
-            .child(if self.show_pinned {
-                self.pinned_panel(cx).into_any_element()
-            } else {
-                div().into_any_element()
-            });
+        group_left = group_left.child(if self.show_pinned {
+            self.pinned_panel(cx).into_any_element()
+        } else {
+            div().into_any_element()
+        });
         group_left = group_left.child(div().flex_1()).child(self.user_panel(cx));
 
         let mut group_main = div().flex_1().h_full().flex().flex_col().child(
@@ -11685,6 +11681,34 @@ impl Render for HomeScreen {
                     Some(name) => name.clone(),
                     None => "Select a group".to_string(),
                 }))
+                .child(
+                    div()
+                        .id("toggle-pinned-group")
+                        .tooltip({
+                            let label: String = "Pins".to_string();
+                            move |_window, cx| {
+                                let label = label.clone();
+                                cx.new(move |_| TooltipText(label)).into()
+                            }
+                        })
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if self.show_pinned {
+                            rgba(crate::theme::ACCENT)
+                        } else {
+                            rgba(crate::theme::BG_RAISED)
+                        })
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_pinned = !screen.show_pinned;
+                            if screen.show_pinned {
+                                screen.load_pins();
+                            }
+                            cx.notify();
+                        }))
+                        .child(app_icon("pin", 17.0)),
+                )
                 .child(
                     div()
                         .id("toggle-search")
@@ -11744,6 +11768,31 @@ impl Render for HomeScreen {
                             }
                         }))
                         .child(app_icon("phone", 17.0)),
+                )
+                .child(
+                    div()
+                        .id("toggle-group-manage")
+                        .tooltip({
+                            let label: String = "Group settings".to_string();
+                            move |_window, cx| {
+                                let label = label.clone();
+                                cx.new(move |_| TooltipText(label)).into()
+                            }
+                        })
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if self.show_group_manage {
+                            rgba(crate::theme::ACCENT)
+                        } else {
+                            rgba(crate::theme::BG_RAISED)
+                        })
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_group_manage = !screen.show_group_manage;
+                            cx.notify();
+                        }))
+                        .child(app_icon("sliders", 17.0)),
                 ),
         );
 
@@ -12379,25 +12428,35 @@ impl Render for HomeScreen {
             .h_full()
             .child(
                 direct_left
-                    .child(div().text_lg().child("Conversations"))
-                    .child(conversation_list)
                     .child(
                         div()
-                            .id("toggle-pins-direct")
+                            .flex()
+                            .flex_row()
+                            .items_center()
                             .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(0xffffff22))
-                            .on_click(cx.listener(|screen, _, _, cx| {
-                                screen.show_pinned = !screen.show_pinned;
-                                if screen.show_pinned {
-                                    screen.load_pins();
-                                }
-                                cx.notify();
-                            }))
-                            .child(format!("Pins ({})", self.pinned_messages.len())),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .child("DIRECT MESSAGES"),
+                            )
+                            .child(
+                                div()
+                                    .id("open-new-dm")
+                                    .px_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.show_new_dm = !screen.show_new_dm;
+                                        cx.notify();
+                                    }))
+                                    .child("+"),
+                            ),
                     )
+                    .child(conversation_list)
                     .child(if self.show_pinned {
                         self.pinned_panel(cx).into_any_element()
                     } else {
@@ -12431,6 +12490,34 @@ impl Render for HomeScreen {
                                         Some(name) => name.clone(),
                                         None => "Select a conversation".to_string(),
                                     }),
+                            )
+                            .child(
+                                div()
+                                    .id("toggle-pinned-dm")
+                                .tooltip({
+                                    let label: String = "Pins".to_string();
+                                    move |_window, cx| {
+                                        let label = label.clone();
+                                        cx.new(move |_| TooltipText(label)).into()
+                                    }
+                                })
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if self.show_pinned {
+                                        rgba(crate::theme::ACCENT)
+                                    } else {
+                                        rgba(crate::theme::BG_RAISED)
+                                    })
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.show_pinned = !screen.show_pinned;
+                                        if screen.show_pinned {
+                                            screen.load_pins();
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(app_icon("pin", 17.0)),
                             )
                             .child(
                                 div()
