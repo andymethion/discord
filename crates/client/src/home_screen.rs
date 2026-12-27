@@ -3292,7 +3292,13 @@ impl HomeScreen {
         ) else {
             return;
         };
-        let title = thread_title_from_body(&body);
+        // On encrypted servers the title becomes visible server-side metadata,
+        // so never derive it from the decrypted body.
+        let title = if self.selected_server_encrypted() {
+            "Thread".to_string()
+        } else {
+            thread_title_from_body(&body)
+        };
         match auth_api::create_thread(
             &self.server_url,
             &self.access_token,
@@ -3302,6 +3308,12 @@ impl HomeScreen {
             Some(&message_id),
         ) {
             Ok(thread) => {
+                if self.selected_server_encrypted()
+                    && !self.establish_encrypted_channel(&server_id, &thread.id)
+                {
+                    cx.notify();
+                    return;
+                }
                 self.status = format!("Thread created: {}", thread.name);
                 self.load_threads();
                 self.select_channel(thread.id.clone(), cx);
@@ -3313,9 +3325,6 @@ impl HomeScreen {
 
     fn load_threads(&mut self) {
         self.threads.clear();
-        if self.selected_server_encrypted() {
-            return;
-        }
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -3875,6 +3884,12 @@ impl HomeScreen {
             None,
         ) {
             Ok(created) => {
+                if self.selected_server_encrypted()
+                    && !self.establish_encrypted_channel(&server_id, &created.id)
+                {
+                    cx.notify();
+                    return;
+                }
                 self.thread_title_input.update(cx, |input, _| input.clear());
                 self.load_threads();
                 self.status = format!("Created thread {}", created.name);
@@ -10143,6 +10158,38 @@ impl Render for HomeScreen {
                                                             )
                                                         }))
                                                         .child("Pin"),
+                                                ),
+                                        );
+                                    }
+                                    if screen.is_hovered(&message.id) {
+                                        let thread_message_id = message.id.clone();
+                                        let thread_body = screen
+                                            .encrypted_plaintext
+                                            .get(&message.id)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        content = content.child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .id(format!("thread-{}", message.id))
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff22))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(move |screen, _, _, cx| {
+                                                            screen.create_thread_from_message(
+                                                                thread_message_id.clone(),
+                                                                thread_body.clone(),
+                                                                cx,
+                                                            )
+                                                        }))
+                                                        .child("Thread"),
                                                 ),
                                         );
                                     }
