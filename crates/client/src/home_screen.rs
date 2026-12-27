@@ -949,12 +949,12 @@ impl HomeScreen {
             }
         }
         div()
-            .w_56()
+            .w(gpui::px(240.0))
             .h_full()
             .flex()
             .flex_col()
             .gap_2()
-            .px_3()
+            .px_2()
             .py_3()
             .bg(rgba(crate::theme::BG_PANEL))
             .border_l_1()
@@ -9828,12 +9828,13 @@ impl Render for HomeScreen {
 
         let mut channel_column = div()
             .bg(rgba(crate::theme::BG_PANEL))
-            .w_64()
+            .w(gpui::px(240.0))
             .h_full()
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
+            .px_2()
+            .pt_3()
             .border_r_1()
             .border_color(rgba(0xffffff22))
             .child(
@@ -9860,8 +9861,15 @@ impl Render for HomeScreen {
                     })
                     .child(
                         div()
-                            .text_xl()
+                            .flex_1()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
                             .child(selected_server_name.unwrap_or_else(|| "Channels".to_string())),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .child("\u{2304}"),
                     ),
             )
             .child(sidebar)
@@ -10887,12 +10895,13 @@ impl Render for HomeScreen {
 
         let mut direct_left = div()
             .bg(rgba(crate::theme::BG_PANEL))
-            .w_72()
+            .w(gpui::px(240.0))
             .h_full()
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
+            .px_2()
+            .pt_4()
             .border_r_1()
             .border_color(rgba(0xffffff22))
             .child(div().text_xl().child("Direct messages"))
@@ -11048,12 +11057,13 @@ impl Render for HomeScreen {
 
         let mut group_left = div()
             .bg(rgba(crate::theme::BG_PANEL))
-            .w_72()
+            .w(gpui::px(240.0))
             .h_full()
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
+            .px_2()
+            .pt_4()
             .border_r_1()
             .border_color(rgba(0xffffff22))
             .child(div().text_xl().child("Groups"))
