@@ -34,6 +34,7 @@ pub struct HomeScreen {
     channels: Vec<ChannelSummary>,
     server_members: Vec<MemberSummary>,
     channel_members: Vec<MemberSummary>,
+    audit_entries: Vec<discord_core::servers::AuditEntrySummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
     collapsed_categories: std::collections::HashSet<String>,
     roles: Vec<discord_core::servers::RoleSummary>,
@@ -190,6 +191,7 @@ impl HomeScreen {
             channels: Vec::new(),
             server_members: Vec::new(),
             channel_members: Vec::new(),
+            audit_entries: Vec::new(),
             categories: Vec::new(),
             collapsed_categories: std::collections::HashSet::new(),
             roles: Vec::new(),
@@ -409,10 +411,22 @@ impl HomeScreen {
         }
     }
 
+    fn load_audit_entries(&mut self) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            self.audit_entries.clear();
+            return;
+        };
+        match auth_api::list_audit_entries(&self.server_url, &self.access_token, &server_id) {
+            Ok(entries) => self.audit_entries = entries,
+            Err(_) => self.audit_entries.clear(),
+        }
+    }
+
     fn load_channels(&mut self) {
         let Some(server_id) = self.selected_server_id.clone() else {
             self.channels.clear();
             self.server_members.clear();
+            self.audit_entries.clear();
             return;
         };
         match auth_api::list_channels(&self.server_url, &self.access_token, &server_id) {
@@ -436,6 +450,7 @@ impl HomeScreen {
                 {
                     self.roles = roles;
                 }
+                self.load_audit_entries();
                 self.voice_counts.clear();
                 let voice_channel_ids: Vec<String> = self
                     .channels
@@ -9641,6 +9656,28 @@ impl Render for HomeScreen {
                     );
                 }
                 channel_column = channel_column.child(invite_row);
+            }
+            if !self.audit_entries.is_empty() {
+                channel_column = channel_column.child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                        .child("Recent activity"),
+                );
+                for entry in &self.audit_entries {
+                    channel_column = channel_column.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .child(format!(
+                                "{} \u{00b7} {} \u{00b7} {}",
+                                format_time_ms(entry.created_at_ms),
+                                entry.actor_display_name,
+                                entry.action
+                            )),
+                    );
+                }
             }
         }
 
