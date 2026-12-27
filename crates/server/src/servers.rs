@@ -1163,6 +1163,29 @@ pub async fn slowmode_for_channel(pool: &PgPool, channel_id: Uuid) -> Result<i32
     Ok(seconds.unwrap_or(0))
 }
 
+/// Every server member who can currently access a channel (public, or
+/// private with an explicit grant or a granting role), threads included
+/// through their parent. The actor must access the channel too.
+pub async fn list_accessible_channel_members(
+    pool: &PgPool,
+    server_id: Uuid,
+    channel_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<MemberRecord>, ServerError> {
+    let channel_server_id = require_channel_access(pool, channel_id, actor_id).await?;
+    if channel_server_id != server_id {
+        return Err(ServerError::ChannelNotFound);
+    }
+    let members = list_members_for_member(pool, server_id, actor_id).await?;
+    let mut accessible = Vec::new();
+    for member in members {
+        if channel_accessible_by(pool, channel_id, member.user_id, &member.role).await? {
+            accessible.push(member);
+        }
+    }
+    Ok(accessible)
+}
+
 pub async fn list_slowmodes_for_server(
     pool: &PgPool,
     server_id: Uuid,

@@ -804,6 +804,34 @@ pub async fn list_audit_handler(
     ))
 }
 
+pub async fn list_accessible_channel_members_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, channel_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<discord_core::servers::MemberSummary>>> {
+    let members = crate::servers::list_accessible_channel_members(
+        &state.pool,
+        server_id,
+        channel_id,
+        user.user_id,
+    )
+    .await
+    .map_err(map_server_error)?;
+    Ok(Json(
+        members
+            .into_iter()
+            .map(|member| discord_core::servers::MemberSummary {
+                user_id: member.user_id.to_string(),
+                username: member.username,
+                display_name: member.display_name,
+                role: member.role,
+                status_text: member.status_text,
+                avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
+            })
+            .collect(),
+    ))
+}
+
 pub async fn set_channel_lock_handler(
     State(state): State<AppState>,
     user: AuthUser,

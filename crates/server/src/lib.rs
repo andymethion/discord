@@ -304,6 +304,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(servers_api::assign_channel_category_handler),
         )
         .route(
+            "/servers/{id}/channels/{channel_id}/accessible-members",
+            axum::routing::get(servers_api::list_accessible_channel_members_handler),
+        )
+        .route(
             "/servers/{id}/channels/{channel_id}/members",
             axum::routing::post(servers_api::add_channel_member_handler)
                 .get(servers_api::list_channel_members_handler),
