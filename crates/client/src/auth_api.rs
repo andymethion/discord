@@ -2074,6 +2074,55 @@ pub fn remove_channel_member(
     Ok(())
 }
 
+pub fn save_message(
+    base_url: &str,
+    access_token: &str,
+    kind: &str,
+    context_id: &str,
+    message_id: &str,
+) -> Result<discord_core::messages::SavedMessageSummary, String> {
+    let request = discord_core::messages::SaveMessageRequest {
+        kind: kind.to_string(),
+        context_id: context_id.to_string(),
+        message_id: message_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/saved-messages",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_saved_messages(
+    base_url: &str,
+    access_token: &str,
+) -> Result<Vec<discord_core::messages::SavedMessageSummary>, String> {
+    request_json(base_url, "GET", "/saved-messages", None, Some(access_token))
+}
+
+pub fn remove_saved_message(
+    base_url: &str,
+    access_token: &str,
+    kind: &str,
+    context_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/saved-messages/{kind}/{context_id}/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn list_roles(
     base_url: &str,
     access_token: &str,
@@ -2529,12 +2578,13 @@ mod tests {
         create_role, create_server, delete_message, download_url, edit_message, join_voice_channel,
         list_categories, list_channel_members, list_direct_conversations,
         list_encrypted_channel_messages, list_group_messages, list_messages,
-        list_pending_channel_welcomes, list_reactions, list_roles, list_server_members,
-        list_threads, list_unread_counters, list_user_devices, list_voice_participants, login,
-        mark_read, percent_encode, presign_attachment, presign_direct_attachment,
-        remove_channel_member, remove_role_from_member, rename_group, revoke_channel_role,
-        search_server, search_users, send_encrypted_channel_message, send_group_message,
-        send_message, set_slowmode, store_channel_welcome,
+        list_pending_channel_welcomes, list_reactions, list_roles, list_saved_messages,
+        list_server_members, list_threads, list_unread_counters, list_user_devices,
+        list_voice_participants, login, mark_read, percent_encode, presign_attachment,
+        presign_direct_attachment, remove_channel_member, remove_role_from_member,
+        remove_saved_message, rename_group, revoke_channel_role, save_message, search_server,
+        search_users, send_encrypted_channel_message, send_group_message, send_message,
+        set_slowmode, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2665,6 +2715,41 @@ mod tests {
         assert_eq!(renamed.id, "grp1");
         assert_eq!(renamed.name, "Renamed crew");
         assert_eq!(renamed.participant_count, 3);
+    }
+
+    #[test]
+    fn list_saved_messages_parses_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"kind":"channel","context_id":"chan1","message_id":"msg1","created_at_ms":42}]"#,
+        );
+
+        let saved = list_saved_messages(&base, "token").unwrap();
+
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].kind, "channel");
+        assert_eq!(saved[0].message_id, "msg1");
+    }
+
+    #[test]
+    fn save_message_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"kind":"direct","context_id":"conv1","message_id":"msg9","created_at_ms":7}"#,
+        );
+
+        let saved = save_message(&base, "token", "direct", "conv1", "msg9").unwrap();
+
+        assert_eq!(saved.kind, "direct");
+        assert_eq!(saved.message_id, "msg9");
+        assert_eq!(saved.created_at_ms, 7);
+    }
+
+    #[test]
+    fn remove_saved_message_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        remove_saved_message(&base, "token", "group", "grp1", "msg3").unwrap();
     }
 
     #[test]

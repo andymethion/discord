@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use discord_core::auth::{DeviceSummary, UserSummary};
 use discord_core::conversations::{DirectConversationListItem, DirectMessageSummary};
 use discord_core::groups::{GroupMessageSummary, GroupSummary};
-use discord_core::messages::{MessageSummary, PollOptionSummary, PollSummary};
+use discord_core::messages::{MessageSummary, PollOptionSummary, PollSummary, SavedMessageSummary};
 use discord_core::servers::{
     ChannelSummary, InviteListSummary, MemberSummary, PinnedMessageSummary, ServerSummary,
 };
@@ -149,6 +149,8 @@ pub struct HomeScreen {
     avatar_images: std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>,
     pinned_plaintext: std::collections::HashMap<String, String>,
     show_pinned: bool,
+    saved_messages: Vec<SavedMessageSummary>,
+    show_saved: bool,
     forwarding_message: Option<ForwardingMessage>,
     forward_channels: Vec<(String, String, bool, Vec<ChannelSummary>)>,
     hovered_message: Option<String>,
@@ -300,6 +302,8 @@ impl HomeScreen {
             avatar_images: std::collections::HashMap::new(),
             pinned_plaintext: std::collections::HashMap::new(),
             show_pinned: false,
+            saved_messages: Vec::new(),
+            show_saved: false,
             forwarding_message: None,
             forward_channels: Vec::new(),
             hovered_message: None,
@@ -319,6 +323,7 @@ impl HomeScreen {
         screen.refresh_pending_count();
         screen.refresh_groups();
         screen.refresh_pending_group_count();
+        screen.load_saved_messages();
         screen
     }
 
@@ -2597,6 +2602,240 @@ impl HomeScreen {
         );
     }
 
+    fn load_saved_messages(&mut self) {
+        if let Ok(saved) = auth_api::list_saved_messages(&self.server_url, &self.access_token) {
+            self.saved_messages = saved;
+        }
+    }
+
+    fn is_saved_message(&self, kind: &str, context_id: &str, message_id: &str) -> bool {
+        self.saved_messages.iter().any(|entry| {
+            entry.kind == kind && entry.context_id == context_id && entry.message_id == message_id
+        })
+    }
+
+    fn toggle_saved_message(
+        &mut self,
+        kind: String,
+        context_id: String,
+        message_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_saved_message(&kind, &context_id, &message_id) {
+            match auth_api::remove_saved_message(
+                &self.server_url,
+                &self.access_token,
+                &kind,
+                &context_id,
+                &message_id,
+            ) {
+                Ok(()) => {
+                    self.saved_messages.retain(|entry| {
+                        !(entry.kind == kind
+                            && entry.context_id == context_id
+                            && entry.message_id == message_id)
+                    });
+                    self.status = "Removed from saved".to_string();
+                }
+                Err(error) => self.status = error,
+            }
+        } else {
+            match auth_api::save_message(
+                &self.server_url,
+                &self.access_token,
+                &kind,
+                &context_id,
+                &message_id,
+            ) {
+                Ok(record) => {
+                    self.saved_messages.insert(0, record);
+                    self.status = "Message saved".to_string();
+                }
+                Err(error) => self.status = error,
+            }
+        }
+        cx.notify();
+    }
+
+    fn jump_to_saved_message(&mut self, entry: SavedMessageSummary, cx: &mut Context<Self>) {
+        match entry.kind.as_str() {
+            "channel" => {
+                let mut target_server_id: Option<String> = None;
+                for server in self.servers.clone() {
+                    if let Ok(channels) =
+                        auth_api::list_channels(&self.server_url, &self.access_token, &server.id)
+                    {
+                        if channels.iter().any(|c| c.id == entry.context_id) {
+                            target_server_id = Some(server.id);
+                            break;
+                        }
+                    }
+                }
+                let Some(server_id) = target_server_id else {
+                    self.status = "Saved channel not found".to_string();
+                    cx.notify();
+                    return;
+                };
+                if self.selected_server_id.as_deref() != Some(server_id.as_str()) {
+                    self.select_server(server_id, cx);
+                } else {
+                    self.load_channels();
+                }
+                self.enter_servers_mode(cx);
+                self.select_channel(entry.context_id.clone(), cx);
+                if self.selected_server_encrypted() {
+                    let ids: Vec<String> = self
+                        .encrypted_messages
+                        .iter()
+                        .map(|m| m.id.clone())
+                        .collect();
+                    if let Some(ix) = reply_jump_index(&ids, &entry.message_id) {
+                        self.encrypted_messages_scroll
+                            .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                    }
+                } else {
+                    let ids: Vec<String> = self.messages.iter().map(|m| m.id.clone()).collect();
+                    if let Some(ix) = reply_jump_index(&ids, &entry.message_id) {
+                        self.messages_scroll
+                            .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                    }
+                }
+                self.status = "Opened saved message".to_string();
+            }
+            "direct" => {
+                self.enter_direct_mode(cx);
+                let Some(item) = self
+                    .direct_conversations
+                    .iter()
+                    .find(|item| item.conversation_id == entry.context_id)
+                    .cloned()
+                else {
+                    self.status = "Saved conversation not found".to_string();
+                    cx.notify();
+                    return;
+                };
+                self.select_conversation(item, cx);
+                let ids: Vec<String> = self.direct_messages.iter().map(|m| m.id.clone()).collect();
+                if let Some(ix) = reply_jump_index(&ids, &entry.message_id) {
+                    self.direct_messages_scroll
+                        .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                }
+                self.status = "Opened saved message".to_string();
+            }
+            "group" => {
+                self.enter_groups_mode(cx);
+                let Some(summary) = self
+                    .groups
+                    .iter()
+                    .find(|group| group.id == entry.context_id)
+                    .cloned()
+                else {
+                    self.status = "Saved group not found".to_string();
+                    cx.notify();
+                    return;
+                };
+                self.select_group(summary, cx);
+                let ids: Vec<String> = self.group_messages.iter().map(|m| m.id.clone()).collect();
+                if let Some(ix) = reply_jump_index(&ids, &entry.message_id) {
+                    self.group_messages_scroll
+                        .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                }
+                self.status = "Opened saved message".to_string();
+            }
+            _ => self.status = "Unknown saved message kind".to_string(),
+        }
+        cx.notify();
+    }
+
+    fn saved_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut panel = div()
+            .id("saved-messages-scroll")
+            .w(gpui::px(280.0))
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .bg(rgba(crate::theme::BG_PANEL))
+            .border_r_1()
+            .border_color(rgba(crate::theme::BORDER))
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child("Saved messages"),
+            );
+        if self.saved_messages.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .child("Nothing saved yet. Use Save on any message."),
+            );
+        }
+        for entry in &self.saved_messages {
+            let jump_entry = entry.clone();
+            let remove_kind = entry.kind.clone();
+            let remove_context = entry.context_id.clone();
+            let remove_message = entry.message_id.clone();
+            let short_id: String = entry.message_id.chars().take(8).collect();
+            panel = panel.child(
+                div()
+                    .id(format!(
+                        "saved-{}-{}-{}",
+                        entry.kind, entry.context_id, entry.message_id
+                    ))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(crate::theme::BG_RAISED))
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.jump_to_saved_message(jump_entry.clone(), cx)
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(format!("{} \u{00b7} {short_id}", entry.kind))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .child(format_time_ms(entry.created_at_ms)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(format!(
+                                "saved-remove-{}-{}-{}",
+                                entry.kind, entry.context_id, entry.message_id
+                            ))
+                            .text_xs()
+                            .text_color(rgba(crate::theme::DANGER))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                cx.stop_propagation();
+                                screen.toggle_saved_message(
+                                    remove_kind.clone(),
+                                    remove_context.clone(),
+                                    remove_message.clone(),
+                                    cx,
+                                )
+                            }))
+                            .child("Remove"),
+                    ),
+            );
+        }
+        panel.into_any_element()
+    }
+
     fn load_polls(&mut self) {
         if self.selected_server_encrypted() {
             self.rebuild_encrypted_polls();
@@ -3263,6 +3502,32 @@ impl HomeScreen {
                     cx.notify();
                 }))
                 .child("Reply"),
+        );
+        let saved_kind = context_kind.to_string();
+        let saved_context = context_id.to_string();
+        let saved_message = message_id.to_string();
+        let is_saved = self.is_saved_message(context_kind, context_id, message_id);
+        row = row.child(
+            div()
+                .id(format!("save-{message_id}"))
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(rgba(if is_saved {
+                    crate::theme::ACCENT
+                } else {
+                    crate::theme::TEXT_MUTED
+                }))
+                .on_click(cx.listener(move |screen, _, _, cx| {
+                    screen.toggle_saved_message(
+                        saved_kind.clone(),
+                        saved_context.clone(),
+                        saved_message.clone(),
+                        cx,
+                    )
+                }))
+                .child(if is_saved { "Saved" } else { "Save" }),
         );
         row
     }
@@ -9144,6 +9409,19 @@ impl Render for HomeScreen {
                 .child(div().text_xl().child("+")),
         );
 
+        mode_column = mode_column.child(
+            rail_circle(false)
+                .id("toggle-saved")
+                .on_click(cx.listener(|screen, _, _, cx| {
+                    screen.show_saved = !screen.show_saved;
+                    if screen.show_saved {
+                        screen.load_saved_messages();
+                    }
+                    cx.notify();
+                }))
+                .child(div().text_lg().child("\u{1f516}")),
+        );
+
         mode_column = mode_column.child(div().flex_1()).child(
             div()
                 .flex()
@@ -10566,6 +10844,11 @@ impl Render for HomeScreen {
                 }
             }))
             .child(mode_column)
+            .child(if self.show_saved {
+                self.saved_panel(cx)
+            } else {
+                div().into_any_element()
+            })
             .child(match self.mode {
                 HomeMode::Direct => direct_layout,
                 HomeMode::Groups => group_layout,
@@ -12757,6 +13040,13 @@ mod tests {
                         message_created_at_ms: 3_780_000,
                     }];
                     screen.show_pinned = true;
+                    screen.show_saved = true;
+                    screen.saved_messages = vec![discord_core::messages::SavedMessageSummary {
+                        kind: "channel".to_string(),
+                        context_id: "chan1".to_string(),
+                        message_id: "msg2".to_string(),
+                        created_at_ms: 3_780_000,
+                    }];
                     screen.hovered_message = Some("msg2".to_string());
                     screen.show_quick_switch = true;
                     screen.show_shortcuts = true;
