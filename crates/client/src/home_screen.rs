@@ -11408,6 +11408,36 @@ impl Render for HomeScreen {
                                             );
                                         }
                                     }
+                                                    if message.sender_user_id != screen.current_user_id
+                                                        && screen.can_manage_pins()
+                                                        && screen.is_hovered(&message.id)
+                                                        && !is_poll
+                                                    {
+                                                        let delete_id = message.id.clone();
+                                                        content = content.child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_row()
+                                                                .gap_2()
+                                                                .child(
+                                                                    div()
+                                                                        .id(format!("moderate-delete-encrypted-{}", message.id))
+                                                                        .px_2()
+                                                                        .py_0p5()
+                                                                        .rounded_md()
+                                                                        .cursor_pointer()
+                                                                        .bg(rgba(crate::theme::DANGER))
+                                                                        .text_sm()
+                                                                        .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                            screen.delete_encrypted_message_action(
+                                                                                delete_id.clone(),
+                                                                                cx,
+                                                                            )
+                                                                        }))
+                                                                        .child("Delete"),
+                                                                ),
+                                                        );
+                                                    }
                                                     let hover_id = message.id.clone();
                                                     items.push(
                                                         div()
@@ -11826,6 +11856,32 @@ impl Render for HomeScreen {
                                                             .child("Delete"),
                                                     ),
                                             );
+                                                }
+                                                if message.author_id != screen.current_user_id
+                                                    && screen.can_manage_pins()
+                                                    && screen.is_hovered(&message.id)
+                                                {
+                                                    let delete_id = message.id.clone();
+                                                    item = item.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .id(format!("moderate-delete-{}", message.id))
+                                                                    .px_2()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(crate::theme::DANGER))
+                                                                    .text_sm()
+                                                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                        screen.delete_current_message(delete_id.clone(), cx)
+                                                                    }))
+                                                                    .child("Delete"),
+                                                            ),
+                                                    );
                                                 }
                                                 let hover_id = message.id.clone();
                                                 items.push(
