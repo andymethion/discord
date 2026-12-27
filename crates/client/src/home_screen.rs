@@ -1421,7 +1421,15 @@ impl HomeScreen {
             .px_2()
             .text_sm()
             .text_color(rgba(0xa6adc8ff))
-            .child(format!("↩ {preview}"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .child("↩ ")
+                    .child(self.message_body_element(&preview, target_id, cx)),
+            )
             .into_any_element()
     }
 
@@ -2653,6 +2661,7 @@ impl HomeScreen {
                             .text_color(rgba(0x00000000))
                             .cursor_pointer()
                             .on_click(cx.listener(move |screen, _, _, cx| {
+                                cx.stop_propagation();
                                 screen.revealed_spoilers.insert(reveal_key.clone());
                                 cx.notify();
                             }))
@@ -2666,7 +2675,10 @@ impl HomeScreen {
                         .id(format!("link-{url}"))
                         .text_color(rgba(crate::theme::ACCENT))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(&url)
+                        }))
                         .child(span_text)
                         .into_any_element()
                 }
