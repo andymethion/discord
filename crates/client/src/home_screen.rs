@@ -8087,10 +8087,16 @@ impl Render for HomeScreen {
                     .child("Create invite"),
             );
             if let Some(code) = &self.invite_code {
+                let copy_code = code.clone();
                 channel_column = channel_column.child(
                     div()
+                        .id("copy-invite-code")
                         .text_sm()
                         .text_color(rgba(0xffcc66ff))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.copy_message_text(copy_code.clone(), cx)
+                        }))
                         .child(code.clone()),
                 );
             }
