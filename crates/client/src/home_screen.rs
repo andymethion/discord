@@ -1470,7 +1470,7 @@ impl HomeScreen {
     fn notify_for_event(&self, context_kind: &str, author_id: Option<&str>, preview: &str) {
         let mentions_me = self.current_user_summary.as_ref().is_some_and(|user| {
             crate::client_notifications::preview_mentions_user(preview, &user.username)
-        });
+        }) || discord_core::messages::contains_mass_mention(preview);
         if crate::client_notifications::should_notify_for_mode(
             self.notifications_mode,
             author_id,
