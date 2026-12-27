@@ -65,6 +65,7 @@ pub struct HomeScreen {
     voice_screen_published: bool,
     voice_screen_capture_stopped: bool,
     show_server_tools: bool,
+    server_settings_tab: usize,
     show_emoji_picker: bool,
     history_exhausted: bool,
     auto_load_armed: bool,
@@ -229,6 +230,7 @@ impl HomeScreen {
             voice_screen_published: false,
             voice_screen_capture_stopped: false,
             show_server_tools: false,
+            server_settings_tab: 0,
             show_emoji_picker: false,
             history_exhausted: false,
             auto_load_armed: true,
@@ -3107,360 +3109,504 @@ impl HomeScreen {
 
     fn server_tools_content(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut panel_content = div().flex().flex_col().gap_2();
-        panel_content = panel_content
-            .child(labelled_field(
-                "New server name",
-                self.server_name_input.clone(),
-            ))
-            .child(
-                div()
-                    .id("rename-server")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.rename_selected_server(cx)))
-                    .child("Rename server"),
-            )
-            .child(
-                div()
-                    .id("delete-server")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(crate::theme::DANGER))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.delete_selected_server(cx)))
-                    .child("Delete server"),
-            )
-            .child(labelled_field(
-                "Server icon file path",
-                self.server_icon_path_input.clone(),
-            ))
-            .child(
-                div()
-                    .id("upload-server-icon")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.upload_server_icon(cx)))
-                    .child("Upload server icon"),
-            )
-            .child(labelled_field(
-                "New channel name",
-                self.rename_channel_input.clone(),
-            ))
-            .child(
-                div()
-                    .id("rename-channel")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.rename_selected_channel(cx)))
-                    .child("Rename selected channel"),
-            )
-            .child(
-                div()
-                    .id("delete-channel")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(crate::theme::DANGER))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.delete_selected_channel(cx)))
-                    .child("Delete selected channel"),
-            )
-            .child(labelled_field(
-                "Channel topic (empty clears)",
-                self.channel_topic_input.clone(),
-            ))
-            .child(
-                div()
-                    .id("set-channel-topic")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.set_selected_channel_topic(cx)))
-                    .child("Set channel topic"),
-            )
-            .child(labelled_field(
-                "Slowmode (seconds, 0 = off)",
-                self.slowmode_input.clone(),
-            ))
-            .child(
-                div()
-                    .id("set-slowmode")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(
-                        cx.listener(|screen, _, _, cx| screen.set_selected_channel_slowmode(cx)),
-                    )
-                    .child("Set slowmode"),
-            )
-            .child(
-                div()
-                    .id("toggle-channel-lock")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(
-                        cx.listener(|screen, _, _, cx| screen.toggle_selected_channel_lock(cx)),
-                    )
-                    .child(if self.selected_channel_locked() {
-                        "Unlock channel"
-                    } else {
-                        "Lock channel"
-                    }),
-            )
-            .child(labelled_field(
-                "Grant access",
-                self.channel_member_input.clone(),
-            ))
-            .child(
-                div()
-                    .id("grant-channel-access")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)))
-                    .child("Grant access to selected channel"),
-            )
-            .child(
-                div()
-                    .id("backfill-search")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.backfill_search_action(cx)))
-                    .child("Rebuild search index"),
-            );
-        for member in &self.channel_members {
-            let member_user_id = member.user_id.clone();
-            let mut member_row = div().flex().flex_row().items_center().gap_2().child(
-                div()
-                    .flex_1()
-                    .text_sm()
-                    .text_color(rgba(0xa6adc8ff))
-                    .child(format!("{} ({})", member.display_name, member.username)),
-            );
-            if self.can_manage_pins() {
-                member_row = member_row.child(
+        if self.server_settings_tab == 0 {
+            panel_content = panel_content
+                .child(labelled_field(
+                    "New server name",
+                    self.server_name_input.clone(),
+                ))
+                .child(
                     div()
-                        .id(format!("remove-channel-member-{}", member.user_id))
-                        .px_2()
-                        .py_0p5()
+                        .id("rename-server")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.rename_selected_server(cx)))
+                        .child("Rename server"),
+                )
+                .child(
+                    div()
+                        .id("delete-server")
+                        .px_3()
+                        .py_2()
                         .rounded_md()
                         .cursor_pointer()
                         .bg(rgba(crate::theme::DANGER))
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.revoke_channel_access_action(member_user_id.clone(), cx)
-                        }))
-                        .child("Revoke"),
-                );
-            }
-            panel_content = panel_content.child(member_row);
-        }
-        panel_content = panel_content.child(labelled_field(
-            "Rename role to",
-            self.rename_role_input.clone(),
-        ));
-        for role in &self.roles {
-            let rename_role_id = role.id.clone();
-            let delete_role_id = role.id.clone();
-            let role_permissions = role.permissions;
-            let mut role_row = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
+                        .on_click(cx.listener(|screen, _, _, cx| screen.delete_selected_server(cx)))
+                        .child("Delete server"),
+                )
+                .child(labelled_field(
+                    "Server icon file path",
+                    self.server_icon_path_input.clone(),
+                ))
                 .child(
+                    div()
+                        .id("upload-server-icon")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.upload_server_icon(cx)))
+                        .child("Upload server icon"),
+                )
+                .child(labelled_field(
+                    "New channel name",
+                    self.rename_channel_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("rename-channel")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| screen.rename_selected_channel(cx)),
+                        )
+                        .child("Rename selected channel"),
+                )
+                .child(
+                    div()
+                        .id("delete-channel")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::DANGER))
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| screen.delete_selected_channel(cx)),
+                        )
+                        .child("Delete selected channel"),
+                )
+                .child(labelled_field(
+                    "Channel topic (empty clears)",
+                    self.channel_topic_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("set-channel-topic")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| screen.set_selected_channel_topic(cx)),
+                        )
+                        .child("Set channel topic"),
+                )
+                .child(labelled_field(
+                    "Slowmode (seconds, 0 = off)",
+                    self.slowmode_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("set-slowmode")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| {
+                                screen.set_selected_channel_slowmode(cx)
+                            }),
+                        )
+                        .child("Set slowmode"),
+                )
+                .child(
+                    div()
+                        .id("toggle-channel-lock")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| screen.toggle_selected_channel_lock(cx)),
+                        )
+                        .child(if self.selected_channel_locked() {
+                            "Unlock channel"
+                        } else {
+                            "Lock channel"
+                        }),
+                )
+                .child(labelled_field(
+                    "Grant access",
+                    self.channel_member_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("grant-channel-access")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_channel_access(cx)))
+                        .child("Grant access to selected channel"),
+                )
+                .child(
+                    div()
+                        .id("backfill-search")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.backfill_search_action(cx)))
+                        .child("Rebuild search index"),
+                );
+        }
+        if self.server_settings_tab == 1 {
+            for member in &self.channel_members {
+                let member_user_id = member.user_id.clone();
+                let mut member_row = div().flex().flex_row().items_center().gap_2().child(
                     div()
                         .flex_1()
                         .text_sm()
                         .text_color(rgba(0xa6adc8ff))
-                        .child(format!(
-                            "@{} \u{00b7} {} \u{00b7} {}",
-                            role.name,
-                            role.id.chars().take(8).collect::<String>(),
-                            role.permissions
-                        )),
-                )
+                        .child(format!("{} ({})", member.display_name, member.username)),
+                );
+                if self.can_manage_pins() {
+                    member_row = member_row.child(
+                        div()
+                            .id(format!("remove-channel-member-{}", member.user_id))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.revoke_channel_access_action(member_user_id.clone(), cx)
+                            }))
+                            .child("Revoke"),
+                    );
+                }
+                panel_content = panel_content.child(member_row);
+            }
+            panel_content = panel_content.child(labelled_field(
+                "Rename role to",
+                self.rename_role_input.clone(),
+            ));
+            for role in &self.roles {
+                let rename_role_id = role.id.clone();
+                let delete_role_id = role.id.clone();
+                let role_permissions = role.permissions;
+                let mut role_row =
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().text_sm().text_color(rgba(0xa6adc8ff)).child(
+                            format!(
+                                "@{} \u{00b7} {} \u{00b7} {}",
+                                role.name,
+                                role.id.chars().take(8).collect::<String>(),
+                                role.permissions
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .id(format!("rename-role-{}", role.id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0xffffff22))
+                                .text_xs()
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.rename_role_action(
+                                        rename_role_id.clone(),
+                                        role_permissions,
+                                        cx,
+                                    )
+                                }))
+                                .child("Rename"),
+                        );
+                if !role.is_default {
+                    role_row = role_row.child(
+                        div()
+                            .id(format!("delete-role-{}", role.id))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(crate::theme::DANGER))
+                            .text_xs()
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.delete_role_action(delete_role_id.clone(), cx)
+                            }))
+                            .child("Delete"),
+                    );
+                }
+                panel_content = panel_content.child(role_row);
+            }
+            panel_content = panel_content
+                .child(labelled_field("Role name", self.role_name_input.clone()))
                 .child(
                     div()
-                        .id(format!("rename-role-{}", role.id))
-                        .px_2()
-                        .py_0p5()
+                        .id("create-role-member")
+                        .px_3()
+                        .py_2()
                         .rounded_md()
                         .cursor_pointer()
                         .bg(rgba(0xffffff22))
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.rename_role_action(rename_role_id.clone(), role_permissions, cx)
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.create_role_with_permissions(
+                                discord_core::servers::PERM_VIEW_CHANNELS
+                                    | discord_core::servers::PERM_SEND_MESSAGES,
+                                cx,
+                            )
                         }))
-                        .child("Rename"),
-                );
-            if !role.is_default {
-                role_row = role_row.child(
+                        .child("Create member role"),
+                )
+                .child(
                     div()
-                        .id(format!("delete-role-{}", role.id))
-                        .px_2()
-                        .py_0p5()
+                        .id("create-role-moderator")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.create_role_with_permissions(
+                                discord_core::servers::PERM_VIEW_CHANNELS
+                                    | discord_core::servers::PERM_SEND_MESSAGES
+                                    | discord_core::servers::PERM_MANAGE_CHANNELS
+                                    | discord_core::servers::PERM_KICK_MEMBERS
+                                    | discord_core::servers::PERM_BAN_MEMBERS
+                                    | discord_core::servers::PERM_MODERATE_MEMBERS
+                                    | discord_core::servers::PERM_MANAGE_MESSAGES,
+                                cx,
+                            )
+                        }))
+                        .child("Create moderator role"),
+                )
+                .child(labelled_field("Role ID", self.role_id_input.clone()))
+                .child(
+                    div()
+                        .id("assign-role")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.assign_role_to_member(cx)))
+                        .child("Assign role to member (user ID above)"),
+                )
+                .child(
+                    div()
+                        .id("remove-role-member")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(
+                            cx.listener(|screen, _, _, cx| {
+                                screen.remove_role_from_member_action(cx)
+                            }),
+                        )
+                        .child("Remove role from member"),
+                )
+                .child(
+                    div()
+                        .id("grant-role-channel")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)))
+                        .child("Grant role to selected channel"),
+                )
+                .child(
+                    div()
+                        .id("revoke-role-channel")
+                        .px_3()
+                        .py_2()
                         .rounded_md()
                         .cursor_pointer()
                         .bg(rgba(crate::theme::DANGER))
-                        .text_xs()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.delete_role_action(delete_role_id.clone(), cx)
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.revoke_role_from_channel_action(cx)
                         }))
-                        .child("Delete"),
+                        .child("Revoke role from selected channel"),
                 );
-            }
-            panel_content = panel_content.child(role_row);
         }
-        panel_content = panel_content
-            .child(labelled_field("Role name", self.role_name_input.clone()))
-            .child(
-                div()
-                    .id("create-role-member")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.create_role_with_permissions(
-                            discord_core::servers::PERM_VIEW_CHANNELS
-                                | discord_core::servers::PERM_SEND_MESSAGES,
-                            cx,
-                        )
-                    }))
-                    .child("Create member role"),
-            )
-            .child(
-                div()
-                    .id("create-role-moderator")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| {
-                        screen.create_role_with_permissions(
-                            discord_core::servers::PERM_VIEW_CHANNELS
-                                | discord_core::servers::PERM_SEND_MESSAGES
-                                | discord_core::servers::PERM_MANAGE_CHANNELS
-                                | discord_core::servers::PERM_KICK_MEMBERS
-                                | discord_core::servers::PERM_BAN_MEMBERS
-                                | discord_core::servers::PERM_MODERATE_MEMBERS
-                                | discord_core::servers::PERM_MANAGE_MESSAGES,
-                            cx,
-                        )
-                    }))
-                    .child("Create moderator role"),
-            )
-            .child(labelled_field("Role ID", self.role_id_input.clone()))
-            .child(
-                div()
-                    .id("assign-role")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.assign_role_to_member(cx)))
-                    .child("Assign role to member (user ID above)"),
-            )
-            .child(
-                div()
-                    .id("remove-role-member")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(
-                        cx.listener(|screen, _, _, cx| screen.remove_role_from_member_action(cx)),
-                    )
-                    .child("Remove role from member"),
-            )
-            .child(
-                div()
-                    .id("grant-role-channel")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.grant_role_to_channel(cx)))
-                    .child("Grant role to selected channel"),
-            )
-            .child(
-                div()
-                    .id("revoke-role-channel")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(crate::theme::DANGER))
-                    .on_click(
-                        cx.listener(|screen, _, _, cx| screen.revoke_role_from_channel_action(cx)),
-                    )
-                    .child("Revoke role from selected channel"),
-            );
-        panel_content = panel_content.child(labelled_field(
-            "Rename category to",
-            self.rename_category_input.clone(),
-        ));
-        for category in &self.categories {
-            let move_category_id = category.id.clone();
-            let rename_category_id = category.id.clone();
-            let delete_category_id = category.id.clone();
+        if self.server_settings_tab == 2 {
             panel_content = panel_content.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
+                    .id("create-invite")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| screen.create_invite(cx)))
+                    .child("Create invite"),
+            );
+            if let Some(code) = &self.invite_code {
+                let copy_code = code.clone();
+                panel_content = panel_content.child(
+                    div()
+                        .id("copy-invite-code")
+                        .text_sm()
+                        .text_color(rgba(0xffcc66ff))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.copy_message_text(copy_code.clone(), cx)
+                        }))
+                        .child(code.clone()),
+                );
+            }
+            for invite in &self.invites {
+                let invite_id = invite.id.clone();
+                let max_label = invite
+                    .max_uses
+                    .map(|uses| format!("/{uses}"))
+                    .unwrap_or_else(|| "/\u{221e}".to_string());
+                let expiry_label = match invite.expires_at_ms {
+                    Some(expires) => format!(" \u{00b7} expires {}", format_time_ms(expires)),
+                    None => String::new(),
+                };
+                let mut invite_row = div().flex().flex_row().items_center().gap_2().child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .text_color(rgba(if invite.revoked {
+                            crate::theme::TEXT_MUTED
+                        } else {
+                            0xa6adc8ff
+                        }))
+                        .child(format!(
+                            "Invite \u{00b7} {} used{max_label}{expiry_label}{}",
+                            invite.used_count,
+                            if invite.revoked {
+                                " \u{00b7} revoked"
+                            } else {
+                                ""
+                            }
+                        )),
+                );
+                if !invite.revoked {
+                    invite_row = invite_row.child(
                         div()
-                            .id(format!("move-category-{}", category.id))
-                            .px_3()
-                            .py_2()
+                            .id(format!("revoke-invite-{}", invite.id))
+                            .px_2()
+                            .py_0p5()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(rgba(0xffffff22))
+                            .bg(rgba(crate::theme::DANGER))
+                            .text_xs()
                             .on_click(cx.listener(move |screen, _, _, cx| {
-                                screen.assign_selected_channel_category(
-                                    Some(move_category_id.clone()),
-                                    cx,
-                                )
+                                screen.revoke_invite_action(invite_id.clone(), cx)
                             }))
-                            .child(category_move_label(Some(&category.name))),
-                    )
-                    .child(
+                            .child("Revoke"),
+                    );
+                }
+                panel_content = panel_content.child(invite_row);
+            }
+            panel_content = panel_content
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                        .child("Webhooks"),
+                )
+                .child(labelled_field(
+                    "Webhook name",
+                    self.webhook_name_input.clone(),
+                ))
+                .child(
+                    div()
+                        .id("create-webhook")
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(0xffffff22))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.create_webhook_action(cx)))
+                        .child("Create webhook in selected channel"),
+                );
+            if let Some(token) = &self.webhook_token {
+                let copy_token = token.clone();
+                panel_content = panel_content.child(
+                    div()
+                        .id("copy-webhook-token")
+                        .text_sm()
+                        .text_color(rgba(0xffcc66ff))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.copy_message_text(copy_token.clone(), cx)
+                        }))
+                        .child(token.clone()),
+                );
+            }
+            for webhook in &self.webhooks {
+                let delete_id = webhook.id.clone();
+                panel_content = panel_content.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().text_sm().child(webhook.name.clone()))
+                        .child(
+                            div()
+                                .id(format!("delete-webhook-{}", webhook.id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::DANGER))
+                                .text_xs()
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.delete_webhook_action(delete_id.clone(), cx)
+                                }))
+                                .child("Delete"),
+                        ),
+                );
+            }
+        }
+        if self.server_settings_tab == 3 {
+            if !self.ban_entries.is_empty() {
+                panel_content = panel_content.child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                        .child("Banned members"),
+                );
+                for ban in &self.ban_entries {
+                    let unban_id = ban.user_id.clone();
+                    panel_content = panel_content.child(
                         div()
                             .flex()
                             .flex_row()
+                            .items_center()
                             .gap_2()
+                            .child(div().flex_1().text_sm().child(format!(
+                                "{} (@{}){}",
+                                ban.display_name,
+                                ban.username,
+                                if ban.reason.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" \u{00b7} {}", ban.reason)
+                                }
+                            )))
                             .child(
                                 div()
-                                    .id(format!("rename-category-{}", category.id))
+                                    .id(format!("unban-{}", ban.user_id))
                                     .px_2()
                                     .py_0p5()
                                     .rounded_md()
@@ -3468,31 +3614,109 @@ impl HomeScreen {
                                     .bg(rgba(0xffffff22))
                                     .text_xs()
                                     .on_click(cx.listener(move |screen, _, _, cx| {
-                                        screen
-                                            .rename_category_action(rename_category_id.clone(), cx)
+                                        screen.unban_member_action(unban_id.clone(), cx)
                                     }))
-                                    .child("Rename"),
-                            )
-                            .child(
-                                div()
-                                    .id(format!("delete-category-{}", category.id))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(rgba(crate::theme::DANGER))
-                                    .text_xs()
-                                    .on_click(cx.listener(move |screen, _, _, cx| {
-                                        screen
-                                            .delete_category_action(delete_category_id.clone(), cx)
-                                    }))
-                                    .child("Delete"),
+                                    .child("Unban"),
                             ),
-                    ),
-            );
+                    );
+                }
+            }
+            if !self.audit_entries.is_empty() {
+                panel_content = panel_content.child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                        .child("Recent activity"),
+                );
+                for entry in &self.audit_entries {
+                    panel_content = panel_content.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .child(format!(
+                                "{} \u{00b7} {} \u{00b7} {}",
+                                format_time_ms(entry.created_at_ms),
+                                entry.actor_display_name,
+                                entry.action
+                            )),
+                    );
+                }
+            }
         }
-        panel_content =
-            panel_content.child(
+        if self.server_settings_tab == 0 {
+            panel_content = panel_content.child(labelled_field(
+                "Rename category to",
+                self.rename_category_input.clone(),
+            ));
+            for category in &self.categories {
+                let move_category_id = category.id.clone();
+                let rename_category_id = category.id.clone();
+                let delete_category_id = category.id.clone();
+                panel_content = panel_content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id(format!("move-category-{}", category.id))
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(0xffffff22))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.assign_selected_channel_category(
+                                        Some(move_category_id.clone()),
+                                        cx,
+                                    )
+                                }))
+                                .child(category_move_label(Some(&category.name))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id(format!("rename-category-{}", category.id))
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgba(0xffffff22))
+                                        .text_xs()
+                                        .on_click(cx.listener(move |screen, _, _, cx| {
+                                            screen.rename_category_action(
+                                                rename_category_id.clone(),
+                                                cx,
+                                            )
+                                        }))
+                                        .child("Rename"),
+                                )
+                                .child(
+                                    div()
+                                        .id(format!("delete-category-{}", category.id))
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgba(crate::theme::DANGER))
+                                        .text_xs()
+                                        .on_click(cx.listener(move |screen, _, _, cx| {
+                                            screen.delete_category_action(
+                                                delete_category_id.clone(),
+                                                cx,
+                                            )
+                                        }))
+                                        .child("Delete"),
+                                ),
+                        ),
+                );
+            }
+            panel_content = panel_content.child(
                 div()
                     .id("move-category-none")
                     .px_3()
@@ -3505,6 +3729,7 @@ impl HomeScreen {
                     }))
                     .child(category_move_label(None)),
             );
+        }
         panel_content
     }
 
@@ -3548,12 +3773,75 @@ impl HomeScreen {
                             )
                             .child(
                                 div()
-                                    .id("server-tools-tab-main")
+                                    .id("server-tools-tab-overview")
                                     .px_3()
                                     .py_2()
                                     .rounded_md()
-                                    .bg(rgba(crate::theme::ACCENT))
-                                    .child("Overview & moderation"),
+                                    .cursor_pointer()
+                                    .bg(if self.server_settings_tab == 0 {
+                                        rgba(crate::theme::ACCENT)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.server_settings_tab = 0;
+                                        cx.notify();
+                                    }))
+                                    .child("Overview"),
+                            )
+                            .child(
+                                div()
+                                    .id("server-tools-tab-roles")
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if self.server_settings_tab == 1 {
+                                        rgba(crate::theme::ACCENT)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.server_settings_tab = 1;
+                                        cx.notify();
+                                    }))
+                                    .child("Roles & Members"),
+                            )
+                            .child(
+                                div()
+                                    .id("server-tools-tab-invites")
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if self.server_settings_tab == 2 {
+                                        rgba(crate::theme::ACCENT)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.server_settings_tab = 2;
+                                        cx.notify();
+                                    }))
+                                    .child("Invites & Webhooks"),
+                            )
+                            .child(
+                                div()
+                                    .id("server-tools-tab-safety")
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if self.server_settings_tab == 3 {
+                                        rgba(crate::theme::ACCENT)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.server_settings_tab = 3;
+                                        cx.notify();
+                                    }))
+                                    .child("Safety & Audit"),
                             )
                             .child(div().flex_1())
                             .child(
@@ -3566,7 +3854,7 @@ impl HomeScreen {
                                     .bg(rgba(crate::theme::BG_RAISED))
                                     .text_center()
                                     .on_click(cx.listener(|screen, _, _, cx| {
-                                        screen.show_server_tools = true;
+                                        screen.show_server_tools = false;
                                         cx.notify();
                                     }))
                                     .child("Close"),
@@ -10276,205 +10564,6 @@ impl Render for HomeScreen {
                         }
                         row
                     });
-            }
-            channel_column = channel_column.child(
-                div()
-                    .id("create-invite")
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgba(0xffffff22))
-                    .on_click(cx.listener(|screen, _, _, cx| screen.create_invite(cx)))
-                    .child("Create invite"),
-            );
-            if let Some(code) = &self.invite_code {
-                let copy_code = code.clone();
-                channel_column = channel_column.child(
-                    div()
-                        .id("copy-invite-code")
-                        .text_sm()
-                        .text_color(rgba(0xffcc66ff))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.copy_message_text(copy_code.clone(), cx)
-                        }))
-                        .child(code.clone()),
-                );
-            }
-            for invite in &self.invites {
-                let invite_id = invite.id.clone();
-                let max_label = invite
-                    .max_uses
-                    .map(|uses| format!("/{uses}"))
-                    .unwrap_or_else(|| "/\u{221e}".to_string());
-                let expiry_label = match invite.expires_at_ms {
-                    Some(expires) => format!(" \u{00b7} expires {}", format_time_ms(expires)),
-                    None => String::new(),
-                };
-                let mut invite_row = div().flex().flex_row().items_center().gap_2().child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .text_color(rgba(if invite.revoked {
-                            crate::theme::TEXT_MUTED
-                        } else {
-                            0xa6adc8ff
-                        }))
-                        .child(format!(
-                            "Invite \u{00b7} {} used{max_label}{expiry_label}{}",
-                            invite.used_count,
-                            if invite.revoked {
-                                " \u{00b7} revoked"
-                            } else {
-                                ""
-                            }
-                        )),
-                );
-                if !invite.revoked {
-                    invite_row = invite_row.child(
-                        div()
-                            .id(format!("revoke-invite-{}", invite.id))
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(crate::theme::DANGER))
-                            .text_xs()
-                            .on_click(cx.listener(move |screen, _, _, cx| {
-                                screen.revoke_invite_action(invite_id.clone(), cx)
-                            }))
-                            .child("Revoke"),
-                    );
-                }
-                channel_column = channel_column.child(invite_row);
-            }
-            channel_column = channel_column
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
-                        .child("Webhooks"),
-                )
-                .child(labelled_field(
-                    "Webhook name",
-                    self.webhook_name_input.clone(),
-                ))
-                .child(
-                    div()
-                        .id("create-webhook")
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(rgba(0xffffff22))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.create_webhook_action(cx)))
-                        .child("Create webhook in selected channel"),
-                );
-            if let Some(token) = &self.webhook_token {
-                let copy_token = token.clone();
-                channel_column = channel_column.child(
-                    div()
-                        .id("copy-webhook-token")
-                        .text_sm()
-                        .text_color(rgba(0xffcc66ff))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.copy_message_text(copy_token.clone(), cx)
-                        }))
-                        .child(token.clone()),
-                );
-            }
-            for webhook in &self.webhooks {
-                let delete_id = webhook.id.clone();
-                channel_column = channel_column.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().text_sm().child(webhook.name.clone()))
-                        .child(
-                            div()
-                                .id(format!("delete-webhook-{}", webhook.id))
-                                .px_2()
-                                .py_0p5()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .bg(rgba(crate::theme::DANGER))
-                                .text_xs()
-                                .on_click(cx.listener(move |screen, _, _, cx| {
-                                    screen.delete_webhook_action(delete_id.clone(), cx)
-                                }))
-                                .child("Delete"),
-                        ),
-                );
-            }
-            if !self.ban_entries.is_empty() {
-                channel_column = channel_column.child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
-                        .child("Banned members"),
-                );
-                for ban in &self.ban_entries {
-                    let unban_id = ban.user_id.clone();
-                    channel_column = channel_column.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().text_sm().child(format!(
-                                "{} (@{}){}",
-                                ban.display_name,
-                                ban.username,
-                                if ban.reason.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" \u{00b7} {}", ban.reason)
-                                }
-                            )))
-                            .child(
-                                div()
-                                    .id(format!("unban-{}", ban.user_id))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(rgba(0xffffff22))
-                                    .text_xs()
-                                    .on_click(cx.listener(move |screen, _, _, cx| {
-                                        screen.unban_member_action(unban_id.clone(), cx)
-                                    }))
-                                    .child("Unban"),
-                            ),
-                    );
-                }
-            }
-            if !self.audit_entries.is_empty() {
-                channel_column = channel_column.child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgba(crate::theme::TEXT_SECONDARY))
-                        .child("Recent activity"),
-                );
-                for entry in &self.audit_entries {
-                    channel_column = channel_column.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgba(crate::theme::TEXT_MUTED))
-                            .child(format!(
-                                "{} \u{00b7} {} \u{00b7} {}",
-                                format_time_ms(entry.created_at_ms),
-                                entry.actor_display_name,
-                                entry.action
-                            )),
-                    );
-                }
             }
         }
 
