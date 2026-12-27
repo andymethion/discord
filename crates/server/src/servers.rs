@@ -804,7 +804,32 @@ async fn resolve_pinned_message(
     let Some((pinned_by, pinned_at_ms)) = pin_row else {
         return Ok(None);
     };
-    let (author_id, body, ciphertext, message_created_at_ms) = if kind == "encrypted" {
+    let (author_id, body, ciphertext, message_created_at_ms) = if kind == "direct" {
+        let result = scylla
+            .query_unpaged(
+                "SELECT sender_id, ciphertext, created_at_ms FROM discord.direct_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
+                (channel_id, message_id),
+            )
+            .await
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let rows_result = result
+            .into_rows_result()
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let rows = rows_result
+            .rows::<(Uuid, Vec<u8>, i64)>()
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let mut found = None;
+        for row in rows {
+            let (sender_id, ciphertext, created_at_ms) =
+                row.map_err(|error| ServerError::Store(error.to_string()))?;
+            found = Some((sender_id, None, Some(ciphertext), created_at_ms));
+            break;
+        }
+        match found {
+            Some(values) => values,
+            None => return Ok(None),
+        }
+    } else if kind == "encrypted" || kind == "group" {
         match find_encrypted_channel_message(scylla, channel_id, message_id).await? {
             Some(record) => (
                 record.sender_user_id,
@@ -985,6 +1010,212 @@ pub async fn list_pinned_messages(
         }
     }
     Ok(records)
+}
+
+async fn require_direct_context_participant(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    match crate::conversations::user_is_direct_participant(pool, conversation_id, actor_id).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ServerError::Forbidden),
+        Err(crate::conversations::ConversationError::Database(db_error)) => {
+            Err(ServerError::Database(db_error))
+        }
+        Err(error) => Err(ServerError::Store(error.to_string())),
+    }
+}
+
+async fn require_group_context_participant(
+    pool: &PgPool,
+    group_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    match crate::groups::user_is_group_participant(pool, group_id, actor_id).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ServerError::Forbidden),
+        Err(crate::groups::GroupError::Database(db_error)) => Err(ServerError::Database(db_error)),
+        Err(error) => Err(ServerError::Store(error.to_string())),
+    }
+}
+
+async fn insert_context_pin(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    context_id: Uuid,
+    message_id: Uuid,
+    kind: &str,
+    actor_id: Uuid,
+) -> Result<PinnedMessageRecord, ServerError> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT pinned_by FROM pinned_messages WHERE channel_id = $1 AND message_id = $2",
+    )
+    .bind(context_id)
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await?;
+    if existing.is_none() {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pinned_messages WHERE channel_id = $1")
+                .bind(context_id)
+                .fetch_one(pool)
+                .await?;
+        if count >= MAX_PINS_PER_CHANNEL {
+            return Err(ServerError::Validation {
+                field: "pins",
+                message: "already has the maximum number of pinned messages".to_string(),
+            });
+        }
+        sqlx::query(
+            "INSERT INTO pinned_messages (channel_id, message_id, kind, pinned_by) VALUES ($1, $2, $3, $4) ON CONFLICT (channel_id, message_id) DO NOTHING",
+        )
+        .bind(context_id)
+        .bind(message_id)
+        .bind(kind)
+        .bind(actor_id)
+        .execute(pool)
+        .await?;
+    }
+    resolve_pinned_message(pool, scylla, context_id, message_id, kind)
+        .await?
+        .ok_or(ServerError::ChannelNotFound)
+}
+
+async fn list_context_pins(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    context_id: Uuid,
+    kind: &str,
+) -> Result<Vec<PinnedMessageRecord>, ServerError> {
+    let pins: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT message_id, kind FROM pinned_messages WHERE channel_id = $1 AND kind = $2 ORDER BY created_at DESC, message_id",
+    )
+    .bind(context_id)
+    .bind(kind)
+    .fetch_all(pool)
+    .await?;
+    let mut records = Vec::new();
+    for (message_id, pin_kind) in pins {
+        if let Some(record) =
+            resolve_pinned_message(pool, scylla, context_id, message_id, &pin_kind).await?
+        {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
+async fn delete_context_pin(
+    pool: &PgPool,
+    context_id: Uuid,
+    message_id: Uuid,
+) -> Result<(), ServerError> {
+    let result =
+        sqlx::query("DELETE FROM pinned_messages WHERE channel_id = $1 AND message_id = $2")
+            .bind(context_id)
+            .bind(message_id)
+            .execute(pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::ChannelNotFound);
+    }
+    Ok(())
+}
+
+pub async fn pin_direct_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    message_id: Uuid,
+    actor_id: Uuid,
+) -> Result<PinnedMessageRecord, ServerError> {
+    require_direct_context_participant(pool, conversation_id, actor_id).await?;
+    let exists = {
+        let result = scylla
+            .query_unpaged(
+                "SELECT sender_id FROM discord.direct_messages WHERE conversation_id = ? AND id = ? LIMIT 1 ALLOW FILTERING",
+                (conversation_id, message_id),
+            )
+            .await
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let rows_result = result
+            .into_rows_result()
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        let mut rows = rows_result
+            .rows::<(Uuid,)>()
+            .map_err(|error| ServerError::Store(error.to_string()))?;
+        rows.next().is_some()
+    };
+    if !exists {
+        return Err(ServerError::ChannelNotFound);
+    }
+    insert_context_pin(
+        pool,
+        scylla,
+        conversation_id,
+        message_id,
+        "direct",
+        actor_id,
+    )
+    .await
+}
+
+pub async fn unpin_direct_message(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    message_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_direct_context_participant(pool, conversation_id, actor_id).await?;
+    delete_context_pin(pool, conversation_id, message_id).await
+}
+
+pub async fn list_direct_pins(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    conversation_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<PinnedMessageRecord>, ServerError> {
+    require_direct_context_participant(pool, conversation_id, actor_id).await?;
+    list_context_pins(pool, scylla, conversation_id, "direct").await
+}
+
+pub async fn pin_group_message(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    message_id: Uuid,
+    actor_id: Uuid,
+) -> Result<PinnedMessageRecord, ServerError> {
+    require_group_context_participant(pool, group_id, actor_id).await?;
+    if find_encrypted_channel_message(scylla, group_id, message_id)
+        .await?
+        .is_none()
+    {
+        return Err(ServerError::ChannelNotFound);
+    }
+    insert_context_pin(pool, scylla, group_id, message_id, "group", actor_id).await
+}
+
+pub async fn unpin_group_message(
+    pool: &PgPool,
+    group_id: Uuid,
+    message_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_group_context_participant(pool, group_id, actor_id).await?;
+    delete_context_pin(pool, group_id, message_id).await
+}
+
+pub async fn list_group_pins(
+    pool: &PgPool,
+    scylla: &scylla::client::session::Session,
+    group_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<PinnedMessageRecord>, ServerError> {
+    require_group_context_participant(pool, group_id, actor_id).await?;
+    list_context_pins(pool, scylla, group_id, "group").await
 }
 
 pub async fn require_encrypted_channel_member(

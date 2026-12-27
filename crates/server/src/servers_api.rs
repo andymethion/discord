@@ -41,7 +41,7 @@ fn error(
     )
 }
 
-fn map_server_error(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) {
+pub(crate) fn map_server_error(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) {
     match server_error {
         ServerError::Validation { message, .. } => {
             error(StatusCode::BAD_REQUEST, "validation_failed", message)
@@ -1286,7 +1286,7 @@ pub async fn delete_encrypted_channel_message_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn pinned_summary(
+pub(crate) fn pinned_summary(
     record: &crate::servers::PinnedMessageRecord,
 ) -> discord_core::servers::PinnedMessageSummary {
     discord_core::servers::PinnedMessageSummary {

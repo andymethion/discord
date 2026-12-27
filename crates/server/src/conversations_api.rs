@@ -326,6 +326,87 @@ pub async fn close_direct_conversation_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn pin_direct_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<serde_json::Value>,
+) -> ApiResult<(
+    StatusCode,
+    Json<discord_core::servers::PinnedMessageSummary>,
+)> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let message_id = parse_pin_message_id(&request)?;
+    let record = crate::servers::pin_direct_message(
+        &state.pool,
+        scylla,
+        conversation_id,
+        message_id,
+        user.user_id,
+    )
+    .await
+    .map_err(crate::servers_api::map_server_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::servers_api::pinned_summary(&record)),
+    ))
+}
+
+pub async fn unpin_direct_message_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((conversation_id, message_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::unpin_direct_message(&state.pool, conversation_id, message_id, user.user_id)
+        .await
+        .map_err(crate::servers_api::map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_direct_pins_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::PinnedMessageSummary>>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let records =
+        crate::servers::list_direct_pins(&state.pool, scylla, conversation_id, user.user_id)
+            .await
+            .map_err(crate::servers_api::map_server_error)?;
+    Ok(Json(
+        records
+            .iter()
+            .map(crate::servers_api::pinned_summary)
+            .collect(),
+    ))
+}
+
+fn parse_pin_message_id(request: &serde_json::Value) -> ApiResult<Uuid> {
+    let raw = request
+        .get("message_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    Uuid::parse_str(raw).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "message_id must be a uuid",
+        )
+    })
+}
+
 pub async fn list_direct_conversations_handler(
     State(state): State<AppState>,
     user: AuthUser,

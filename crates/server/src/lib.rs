@@ -196,6 +196,15 @@ pub fn app(state: AppState) -> Router {
             axum::routing::post(conversations_api::mark_welcome_consumed_handler),
         )
         .route(
+            "/conversations/direct/{id}/pins",
+            axum::routing::post(conversations_api::pin_direct_message_handler)
+                .get(conversations_api::list_direct_pins_handler),
+        )
+        .route(
+            "/conversations/direct/{id}/pins/{message_id}",
+            axum::routing::delete(conversations_api::unpin_direct_message_handler),
+        )
+        .route(
             "/conversations/direct/{id}/commits",
             axum::routing::post(conversations_api::store_commit_handler)
                 .get(conversations_api::list_commits_handler),
@@ -241,6 +250,15 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/groups/{id}/welcomes",
             axum::routing::post(groups_api::store_welcome),
+        )
+        .route(
+            "/groups/{id}/pins",
+            axum::routing::post(groups_api::pin_group_message_handler)
+                .get(groups_api::list_group_pins_handler),
+        )
+        .route(
+            "/groups/{id}/pins/{message_id}",
+            axum::routing::delete(groups_api::unpin_group_message_handler),
         )
         .route(
             "/groups/{id}/commits",
