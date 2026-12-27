@@ -48,6 +48,7 @@ pub struct HomeScreen {
     show_new_thread: bool,
     show_search: bool,
     show_server_menu: bool,
+    show_plus_menu: bool,
     private_channel: bool,
     forum_channel: bool,
     forum_tag_input: Entity<TextInput>,
@@ -221,6 +222,7 @@ impl HomeScreen {
             show_new_thread: false,
             show_search: false,
             show_server_menu: false,
+            show_plus_menu: false,
             new_channel_category_id: None,
             private_channel: false,
             forum_channel: false,
@@ -11617,6 +11619,13 @@ impl Render for HomeScreen {
                 .child(
                     div()
                         .id("toggle-search")
+                        .tooltip({
+                            let label: String = "Search".to_string();
+                            move |_window, cx| {
+                                let label = label.clone();
+                                cx.new(move |_| TooltipText(label)).into()
+                            }
+                        })
                         .px_3()
                         .py_1()
                         .rounded_md()
@@ -11631,16 +11640,32 @@ impl Render for HomeScreen {
                             screen.show_search = !screen.show_search;
                             cx.notify();
                         }))
-                        .child("Search"),
+                        .child("\u{2315}"),
                 )
                 .child(
                     div()
                         .id("start-group-call")
+                        .tooltip({
+                            let label: String = if self.active_call_kind.as_deref() == Some("group")
+                            {
+                                "End call".to_string()
+                            } else {
+                                "Call".to_string()
+                            };
+                            move |_window, cx| {
+                                let label = label.clone();
+                                cx.new(move |_| TooltipText(label)).into()
+                            }
+                        })
                         .px_3()
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgba(0xffffff22))
+                        .bg(if self.active_call_kind.as_deref() == Some("group") {
+                            rgba(crate::theme::DANGER)
+                        } else {
+                            rgba(0xffffff22)
+                        })
                         .text_sm()
                         .on_click(cx.listener(|screen, _, _, cx| {
                             if screen.active_call_kind.as_deref() == Some("group") {
@@ -11649,11 +11674,7 @@ impl Render for HomeScreen {
                                 screen.start_context_call("group", cx)
                             }
                         }))
-                        .child(if self.active_call_kind.as_deref() == Some("group") {
-                            "End call"
-                        } else {
-                            "Call"
-                        }),
+                        .child("\u{260f}"),
                 ),
         );
 
@@ -12275,6 +12296,13 @@ impl Render for HomeScreen {
                             .child(
                                 div()
                                     .id("toggle-search")
+                                    .tooltip({
+                                        let label: String = "Search".to_string();
+                                        move |_window, cx| {
+                                            let label = label.clone();
+                                            cx.new(move |_| TooltipText(label)).into()
+                                        }
+                                    })
                                     .px_3()
                                     .py_1()
                                     .rounded_md()
@@ -12289,16 +12317,27 @@ impl Render for HomeScreen {
                                         screen.show_search = !screen.show_search;
                                         cx.notify();
                                     }))
-                                    .child("Search"),
+                                    .child("\u{2315}"),
                             )
                             .child(
                                 div()
                                     .id("start-dm-call")
+                                    .tooltip({
+                                        let label: String = if self.active_call_kind.as_deref() == Some("direct") { "End call".to_string() } else { "Call".to_string() };
+                                        move |_window, cx| {
+                                            let label = label.clone();
+                                            cx.new(move |_| TooltipText(label)).into()
+                                        }
+                                    })
                                     .px_3()
                                     .py_1()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .bg(rgba(0xffffff22))
+                                    .bg(if self.active_call_kind.as_deref() == Some("direct") {
+                                        rgba(crate::theme::DANGER)
+                                    } else {
+                                        rgba(0xffffff22)
+                                    })
                                     .text_sm()
                                     .on_click(cx.listener(|screen, _, _, cx| {
                                         if screen.active_call_kind.as_deref() == Some("direct") {
@@ -12307,13 +12346,7 @@ impl Render for HomeScreen {
                                             screen.start_context_call("direct", cx)
                                         }
                                     }))
-                                    .child(
-                                        if self.active_call_kind.as_deref() == Some("direct") {
-                                            "End call"
-                                        } else {
-                                            "Call"
-                                        },
-                                    ),
+                                    .child("\u{260f}"),
                             ),
                     )
                     .child(if self.active_call_kind.as_deref() == Some("direct") {
@@ -12817,6 +12850,7 @@ impl Render for HomeScreen {
                         || screen.show_new_thread
                         || screen.show_search
                         || screen.show_server_menu
+                        || screen.show_plus_menu
                         || screen.forwarding_message.is_some())
                 {
                     screen.show_quick_switch = false;
@@ -12834,6 +12868,7 @@ impl Render for HomeScreen {
                     screen.show_new_thread = false;
                     screen.show_search = false;
                     screen.show_server_menu = false;
+                    screen.show_plus_menu = false;
                     screen.new_channel_category_id = None;
                     screen.forwarding_message = None;
                     cx.notify();
@@ -12997,6 +13032,13 @@ impl Render for HomeScreen {
                                         .child(
                                             div()
                                                 .id("toggle-pinned")
+                                                .tooltip({
+                                                    let label: String = "Pins".to_string();
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
                                                 .px_3()
                                                 .py_1()
                                                 .rounded_md()
@@ -13008,14 +13050,30 @@ impl Render for HomeScreen {
                                                         !screen.show_pinned;
                                                     cx.notify();
                                                 }))
-                                                .child(format!(
-                                                    "Pins ({})",
-                                                    self.pinned_messages.len()
-                                                )),
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child("\u{2691}")
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .child(self.pinned_messages.len().to_string()),
+                                                        ),
+                                                ),
                                         )
                                         .child(
                                             div()
                                                 .id("toggle-members")
+                                                .tooltip({
+                                                    let label: String = "Members".to_string();
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
                                                 .px_3()
                                                 .py_1()
                                                 .rounded_md()
@@ -13031,11 +13089,18 @@ impl Render for HomeScreen {
                                                         !screen.show_members;
                                                     cx.notify();
                                                 }))
-                                                .child("Members"),
+                                                .child("\u{263b}\u{263b}"),
                                         )
                                                     .child(
                                                         div()
                                                             .id("new-thread-toggle")
+                                                            .tooltip({
+                                                                let label: String = "Create thread".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
                                                             .px_3()
                                                             .py_1()
                                                             .rounded_md()
@@ -13056,11 +13121,18 @@ impl Render for HomeScreen {
                                                                 }
                                                                 cx.notify();
                                                             }))
-                                                            .child("Thread"),
+                                                            .child("\u{270e}"),
                                                     )
                                                     .child(
                                                         div()
                                                             .id("toggle-search")
+                                                            .tooltip({
+                                                                let label: String = "Search".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
                                                             .px_3()
                                                             .py_1()
                                                             .rounded_md()
@@ -13075,7 +13147,7 @@ impl Render for HomeScreen {
                                                                 screen.show_search = !screen.show_search;
                                                                 cx.notify();
                                                             }))
-                                                            .child("Search"),
+                                                            .child("\u{2315}"),
                                                     )
                                         .child({
                                             let mut row =
@@ -14059,6 +14131,56 @@ impl Render for HomeScreen {
                                         })
                                         .child(
                                             div()
+                                                .relative()
+                                                .flex_1()
+                                                .child(if self.show_plus_menu {
+                                                    div()
+                                                        .absolute()
+                                                        .bottom(gpui::px(44.0))
+                                                        .left(gpui::px(0.0))
+                                                        .w(gpui::px(220.0))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1()
+                                                        .p_2()
+                                                        .rounded_lg()
+                                                        .bg(rgba(crate::theme::BG_PANEL))
+                                                        .border_1()
+                                                        .border_color(rgba(crate::theme::BORDER))
+                                                        .child(
+                                                            div()
+                                                                .id("plus-menu-attach")
+                                                                .px_3()
+                                                                .py_2()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                                    screen.show_attach_field = !screen.show_attach_field;
+                                                                    screen.show_plus_menu = false;
+                                                                    cx.notify();
+                                                                }))
+                                                                .child("Attach a file"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("plus-menu-poll")
+                                                                .px_3()
+                                                                .py_2()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                                    screen.show_poll_form = !screen.show_poll_form;
+                                                                    screen.show_plus_menu = false;
+                                                                    cx.notify();
+                                                                }))
+                                                                .child("Poll"),
+                                                        )
+                                                        .into_any_element()
+                                                } else {
+                                                    div().into_any_element()
+                                                })
+                                        .child(
+                                            div()
                                                 .flex()
                                                 .flex_row()
                                                 .items_center()
@@ -14080,7 +14202,7 @@ impl Render for HomeScreen {
                                                     .cursor_pointer()
                                                     .text_color(rgba(crate::theme::TEXT_MUTED))
                                                     .on_click(cx.listener(|screen, _, _, cx| {{
-                                                        screen.show_attach_field = !screen.show_attach_field;
+                                                        screen.show_plus_menu = !screen.show_plus_menu;
                                                         cx.notify();
                                                     }}))
                                                     .child("+"),
@@ -14100,20 +14222,6 @@ impl Render for HomeScreen {
                                                 }))
                                                 .child("😀"),
                                         )
-                                        .child(
-                                            div()
-                                                .id("toggle-poll-form")
-                                                .px_2()
-                                                .py_1()
-                                                .rounded_md()
-                                                .cursor_pointer()
-                                                .bg(rgba(0xffffff22))
-                                                .on_click(cx.listener(|screen, _, _, cx| {
-                                                    screen.show_poll_form =
-                                                        !screen.show_poll_form;
-                                                    cx.notify();
-                                                }))
-                                                .child("Poll"),
                                         )
                                         )
                                         ,
