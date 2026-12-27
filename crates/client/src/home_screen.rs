@@ -160,7 +160,7 @@ pub struct HomeScreen {
     forward_channels: Vec<(String, String, bool, Vec<ChannelSummary>)>,
     hovered_message: Option<String>,
     revealed_spoilers: std::collections::HashSet<String>,
-    notifications_enabled: bool,
+    notifications_mode: crate::client_notifications::NotificationsMode,
     show_quick_switch: bool,
     quick_query_input: Entity<TextInput>,
     last_quick_snapshot: String,
@@ -318,7 +318,7 @@ impl HomeScreen {
             forward_channels: Vec::new(),
             hovered_message: None,
             revealed_spoilers: std::collections::HashSet::new(),
-            notifications_enabled: crate::client_notifications::load_notifications_enabled(),
+            notifications_mode: crate::client_notifications::load_notifications_mode(),
             show_quick_switch: false,
             quick_query_input: cx.new(|cx| TextInput::new(cx, "Jump to...")),
             last_quick_snapshot: String::new(),
@@ -1262,15 +1262,22 @@ impl HomeScreen {
         self.refresh_unread_counters();
     }
 
-    pub(crate) fn set_notifications_enabled(&mut self, enabled: bool) {
-        self.notifications_enabled = enabled;
+    pub(crate) fn set_notifications_mode(
+        &mut self,
+        mode: crate::client_notifications::NotificationsMode,
+    ) {
+        self.notifications_mode = mode;
     }
 
     fn notify_for_event(&self, context_kind: &str, author_id: Option<&str>, preview: &str) {
-        if crate::client_notifications::should_notify_with(
-            self.notifications_enabled,
+        let mentions_me = self.current_user_summary.as_ref().is_some_and(|user| {
+            crate::client_notifications::preview_mentions_user(preview, &user.username)
+        });
+        if crate::client_notifications::should_notify_for_mode(
+            self.notifications_mode,
             author_id,
             &self.current_user_id,
+            mentions_me,
         ) {
             crate::client_notifications::show_notification(context_kind, preview);
         }
