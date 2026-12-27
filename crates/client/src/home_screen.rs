@@ -579,6 +579,35 @@ impl HomeScreen {
         }
     }
 
+    fn set_member_timeout_action(
+        &mut self,
+        user_id: String,
+        timeout_seconds: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::set_member_timeout(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &user_id,
+            timeout_seconds,
+        ) {
+            Ok(until_ms) => {
+                self.status = if until_ms.is_some() {
+                    "Member timed out".to_string()
+                } else {
+                    "Timeout lifted".to_string()
+                };
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn remove_member(&mut self, user_id: String, cx: &mut Context<Self>) {
         let Some(server_id) = self.selected_server_id.clone() else {
             return;
@@ -742,6 +771,32 @@ impl HomeScreen {
                         .child("Leave"),
                 );
             } else if can_kick && !is_me {
+                let timeout_user_id = member.user_id.clone();
+                let timed_out = member
+                    .timeout_until_ms
+                    .is_some_and(|until| until > now_ms());
+                row = row.child(
+                    div()
+                        .id(format!("timeout-{}", member.user_id))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(crate::theme::BG_RAISED))
+                        .text_xs()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.set_member_timeout_action(
+                                timeout_user_id.clone(),
+                                if timed_out { 0 } else { 300 },
+                                cx,
+                            )
+                        }))
+                        .child(if timed_out {
+                            "Lift timeout"
+                        } else {
+                            "Timeout 5m"
+                        }),
+                );
                 let user_id = member.user_id.clone();
                 row = row.child(
                     div()
@@ -13818,6 +13873,7 @@ mod tests {
             role: "admin".to_string(),
             status_text: "En reunion".to_string(),
             avatar_file_id: Some("file7".to_string()),
+            timeout_until_ms: None,
         };
         let user = member_to_user_summary(&member);
         assert_eq!(user.id, "u42");
@@ -14119,6 +14175,7 @@ mod tests {
             display_name: name.to_string(),
             role: role.to_string(),
             avatar_file_id: None,
+            timeout_until_ms: None,
             status_text: String::new(),
         };
         let mut members = vec![
@@ -14391,6 +14448,7 @@ mod tests {
                             display_name: "Moi".to_string(),
                             role: "owner".to_string(),
                             avatar_file_id: None,
+                            timeout_until_ms: None,
                             status_text: String::new(),
                         },
                         discord_core::servers::MemberSummary {
@@ -14399,6 +14457,7 @@ mod tests {
                             display_name: "Marie Dupont".to_string(),
                             role: "member".to_string(),
                             avatar_file_id: None,
+                            timeout_until_ms: None,
                             status_text: "En réunion".to_string(),
                         },
                     ];
@@ -14409,6 +14468,7 @@ mod tests {
                             display_name: "Marie Dupont".to_string(),
                             role: "member".to_string(),
                             avatar_file_id: None,
+                            timeout_until_ms: None,
                             status_text: String::new(),
                         },
                     ];
@@ -14460,6 +14520,7 @@ mod tests {
                         display_name: "Marie Dupont".to_string(),
                         role: "member".to_string(),
                         avatar_file_id: None,
+                        timeout_until_ms: None,
                         status_text: "En reunion".to_string(),
                     });
                     screen.saved_messages = vec![discord_core::messages::SavedMessageSummary {
@@ -14650,6 +14711,7 @@ mod tests {
                         display_name: "Marie Dupont".to_string(),
                         role: "member".to_string(),
                         avatar_file_id: None,
+                        timeout_until_ms: None,
                         status_text: "En réunion".to_string(),
                     }];
                     screen

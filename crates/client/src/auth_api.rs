@@ -942,6 +942,25 @@ pub fn set_channel_lock(
         .ok_or_else(|| "missing locked in response".to_string())
 }
 
+pub fn set_member_timeout(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    user_id: &str,
+    timeout_seconds: i64,
+) -> Result<Option<i64>, String> {
+    let request = discord_core::servers::SetTimeoutRequest { timeout_seconds };
+    let body = to_json(&request)?;
+    let value: serde_json::Value = request_json(
+        base_url,
+        "PATCH",
+        &format!("/servers/{server_id}/members/{user_id}/timeout"),
+        Some(&body),
+        Some(access_token),
+    )?;
+    Ok(value.get("timeout_until_ms").and_then(|v| v.as_i64()))
+}
+
 pub fn set_slowmode(
     base_url: &str,
     access_token: &str,
@@ -2834,7 +2853,7 @@ mod tests {
         remove_channel_member, remove_role_from_member, remove_saved_message, rename_group,
         revoke_channel_role, save_message, search_server, search_users,
         send_encrypted_channel_message, send_group_message, send_message, set_channel_lock,
-        set_slowmode, store_channel_welcome,
+        set_member_timeout, set_slowmode, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -3087,6 +3106,15 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].action, "channel.locked");
         assert_eq!(entries[0].actor_username, "alice");
+    }
+
+    #[test]
+    fn set_member_timeout_parses_until() {
+        let base = spawn_one_shot_server("200 OK", r#"{"timeout_until_ms":12345}"#);
+
+        let until = set_member_timeout(&base, "token", "srv1", "user1", 600).unwrap();
+
+        assert_eq!(until, Some(12345));
     }
 
     #[test]
