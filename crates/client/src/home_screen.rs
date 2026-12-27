@@ -116,6 +116,7 @@ pub struct HomeScreen {
     direct_plaintext: std::collections::HashMap<String, String>,
     direct_group_id: Option<String>,
     dm_composer: Entity<TextInput>,
+    composer_drafts: std::collections::HashMap<String, String>,
     pending_welcome_count: usize,
     groups: Vec<GroupSummary>,
     selected_group_id: Option<String>,
@@ -261,6 +262,7 @@ impl HomeScreen {
             direct_plaintext: std::collections::HashMap::new(),
             direct_group_id: None,
             dm_composer: cx.new(|cx| TextInput::new(cx, "Encrypted message")),
+            composer_drafts: std::collections::HashMap::new(),
             pending_welcome_count: 0,
             groups: Vec::new(),
             selected_group_id: None,
@@ -696,7 +698,62 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn active_composer(&self) -> Entity<TextInput> {
+        match self.mode {
+            HomeMode::Servers => self.composer_input.clone(),
+            HomeMode::Direct => self.dm_composer.clone(),
+            HomeMode::Groups => self.group_composer.clone(),
+        }
+    }
+
+    fn current_draft_key(&self) -> Option<String> {
+        match self.mode {
+            HomeMode::Servers => self
+                .selected_channel_id
+                .as_ref()
+                .map(|id| Self::unread_key("channel", id)),
+            HomeMode::Direct => self
+                .selected_conversation_id
+                .as_ref()
+                .map(|id| Self::unread_key("direct", id)),
+            HomeMode::Groups => self
+                .selected_group_id
+                .as_ref()
+                .map(|id| Self::unread_key("group", id)),
+        }
+    }
+
+    fn stash_current_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.current_draft_key() else {
+            return;
+        };
+        let text = self
+            .active_composer()
+            .read_with(cx, |input, _| input.content().to_string());
+        if text.is_empty() {
+            self.composer_drafts.remove(&key);
+        } else {
+            self.composer_drafts.insert(key, text);
+        }
+    }
+
+    fn restore_current_draft(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .current_draft_key()
+            .and_then(|key| self.composer_drafts.get(&key).cloned())
+            .unwrap_or_default();
+        self.active_composer()
+            .update(cx, |input, _| input.set_content(&text));
+    }
+
+    fn clear_current_draft(&mut self) {
+        if let Some(key) = self.current_draft_key() {
+            self.composer_drafts.remove(&key);
+        }
+    }
+
     fn select_channel(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        self.stash_current_draft(cx);
         if let Some(category_id) = self
             .channels
             .iter()
@@ -709,6 +766,7 @@ impl HomeScreen {
         self.replying_to_id = None;
         self.replying_to_preview.clear();
         self.selected_channel_id = Some(channel_id.clone());
+        self.restore_current_draft(cx);
         self.channel_mls_id =
             crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
                 .get(&channel_id)
@@ -4366,6 +4424,7 @@ impl HomeScreen {
                     self.encrypted_messages.len(),
                 );
                 self.composer_input.update(cx, |input, _| input.clear());
+                self.clear_current_draft();
                 self.status = "Message sent".to_string();
             }
             Err(error) => self.status = error,
@@ -4451,6 +4510,7 @@ impl HomeScreen {
                 self.messages.insert(0, sent);
                 self.scroll_to_newest(&self.messages_scroll, self.messages.len());
                 self.composer_input.update(cx, |input, _| input.clear());
+                self.clear_current_draft();
                 self.status = "Message sent".to_string();
             }
             Err(error) => self.status = error,
@@ -4770,10 +4830,12 @@ impl HomeScreen {
     }
 
     fn select_conversation(&mut self, item: DirectConversationListItem, cx: &mut Context<Self>) {
+        self.stash_current_draft(cx);
         self.typing_authors.clear();
         self.replying_to_id = None;
         self.replying_to_preview.clear();
         self.selected_conversation_id = Some(item.conversation_id.clone());
+        self.restore_current_draft(cx);
         self.direct_group_id =
             crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
                 .get(&item.conversation_id)
@@ -5031,6 +5093,7 @@ impl HomeScreen {
                 self.direct_messages.insert(0, sent);
                 self.scroll_to_newest(&self.direct_messages_scroll, self.direct_messages.len());
                 self.dm_composer.update(cx, |input, _| input.clear());
+                self.clear_current_draft();
                 self.status = "Message sent".to_string();
             }
             Err(error) => self.status = error,
@@ -5336,10 +5399,12 @@ impl HomeScreen {
     }
 
     fn select_group(&mut self, summary: GroupSummary, cx: &mut Context<Self>) {
+        self.stash_current_draft(cx);
         self.typing_authors.clear();
         self.replying_to_id = None;
         self.replying_to_preview.clear();
         self.selected_group_id = Some(summary.id.clone());
+        self.restore_current_draft(cx);
         self.group_mls_id =
             crate::mls_session::load_group_map(&crate::mls_session::group_map_path())
                 .get(&summary.id)
@@ -5605,6 +5670,7 @@ impl HomeScreen {
                 self.group_messages.insert(0, sent);
                 self.scroll_to_newest(&self.group_messages_scroll, self.group_messages.len());
                 self.group_composer.update(cx, |input, _| input.clear());
+                self.clear_current_draft();
                 self.status = "Message sent".to_string();
             }
             Err(error) => self.status = error,
@@ -6938,6 +7004,25 @@ fn build_encrypted_polls(
         );
     }
     polls
+}
+
+fn switch_draft(
+    drafts: &mut std::collections::HashMap<String, String>,
+    old_key: Option<&str>,
+    current_text: &str,
+    new_key: Option<&str>,
+) -> String {
+    if let Some(key) = old_key {
+        if current_text.is_empty() {
+            drafts.remove(key);
+        } else {
+            drafts.insert(key.to_string(), current_text.to_string());
+        }
+    }
+    new_key
+        .and_then(|key| drafts.get(key))
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn day_number(ms: i64) -> i64 {
@@ -11343,11 +11428,12 @@ mod tests {
         is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
         media_toggle_action, newest_scroll_target, oldest_created_ms, parse_encrypted_poll_create,
         parse_encrypted_poll_vote, parse_inline_markup, quick_move_selection, quick_targets,
-        reply_jump_index, server_unread_totals, sort_members_by_role, thread_title_from_body,
-        tile_is_speaking, token_expiry_ms, token_refresh_due, track_action_published, typing_due,
-        unique_download_path, unread_total_for_kind, voice_count_suffix, window_title_text,
-        EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, InlineKind,
-        MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        reply_jump_index, server_unread_totals, sort_members_by_role, switch_draft,
+        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
+        track_action_published, typing_due, unique_download_path, unread_total_for_kind,
+        voice_count_suffix, window_title_text, EnterAction, ForwardTarget, ForwardTargetKind,
+        HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind,
+        MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -11734,6 +11820,27 @@ mod tests {
         assert_eq!(poll.options[1].votes, 2);
         assert_eq!(poll.total_votes, 2);
         assert_eq!(poll.user_vote_option_id.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn drafts_survive_context_switches() {
+        let mut drafts: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        // Type in chan1, switch to chan2: nothing there yet.
+        let restored = switch_draft(&mut drafts, Some("channel:1"), "hello", Some("channel:2"));
+        assert_eq!(restored, "");
+        // Switch back: the draft is still there.
+        let restored = switch_draft(&mut drafts, Some("channel:2"), "", Some("channel:1"));
+        assert_eq!(restored, "hello");
+        // Clearing the composer clears the draft for good.
+        let restored = switch_draft(&mut drafts, Some("channel:1"), "", Some("channel:2"));
+        assert_eq!(restored, "");
+        let restored = switch_draft(&mut drafts, Some("channel:2"), "", Some("channel:1"));
+        assert_eq!(restored, "");
+        // No previous context (first selection) just restores.
+        drafts.insert("direct:9".to_string(), "hey".to_string());
+        let restored = switch_draft(&mut drafts, None, "", Some("direct:9"));
+        assert_eq!(restored, "hey");
     }
 
     #[test]
