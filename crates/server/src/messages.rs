@@ -500,7 +500,7 @@ pub async fn create_poll(
     if encryption_mode.as_deref() == Some("encrypted") {
         return Err(MessageError::Validation {
             field: "encryption_mode",
-            message: "polls are not supported on encrypted servers yet".to_string(),
+            message: "plaintext polls are not supported on encrypted servers".to_string(),
         });
     }
     let message = send_message_in_server(
