@@ -195,3 +195,146 @@ async fn sent_messages_are_indexed_and_searchable() {
     // Manual removal is idempotent.
     remove_indexed_message(&pool, message_id).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn backfill_restores_missing_index_rows() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM message_index")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = discord_server::db::scylla::connect_session(&scylla_hosts)
+        .await
+        .unwrap();
+    discord_server::db::scylla::run_scylla_schema(&scylla)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool: pool.clone(),
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let (owner_token, _) = register_with_id(state.clone(), "paul@example.com", "paul").await;
+    let (guest_token, _) = register_with_id(state.clone(), "quinn@example.com", "quinn").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name":"Backfill club","encryption_mode":"unencrypted"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"general"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let channel_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let code = body["code"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&guest_token),
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels/{channel_id}/messages"),
+        Some(&owner_token),
+        json!({"body": "backfill the purple elephant"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let message_id = body["id"].as_str().unwrap().to_string();
+
+    // Simulate a message that predates the index.
+    sqlx::query("DELETE FROM message_index WHERE message_id = $1")
+        .bind(Uuid::parse_str(&message_id).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        search_messages(&pool, Uuid::parse_str(&server_id).unwrap(), "elephant", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let backfill_uri = format!("/servers/{server_id}/search/backfill");
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &backfill_uri,
+        Some(&guest_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &backfill_uri,
+        Some(&owner_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["indexed"], 1);
+
+    let hits = search_messages(&pool, Uuid::parse_str(&server_id).unwrap(), "elephant", 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].message_id.to_string(), message_id);
+
+    // Re-running the backfill is idempotent.
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &backfill_uri,
+        Some(&owner_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["indexed"], 1);
+}

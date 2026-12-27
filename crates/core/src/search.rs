@@ -12,3 +12,8 @@ pub struct SearchHitSummary {
     pub body: String,
     pub created_at_ms: i64,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchBackfillSummary {
+    pub indexed: usize,
+}

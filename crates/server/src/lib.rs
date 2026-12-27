@@ -252,6 +252,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::get(search_api::search_server_handler),
         )
         .route(
+            "/servers/{id}/search/backfill",
+            axum::routing::post(search_api::backfill_search_handler),
+        )
+        .route(
             "/servers/{id}/categories",
             axum::routing::post(servers_api::create_category_handler)
                 .get(servers_api::list_categories_handler),

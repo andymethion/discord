@@ -35,6 +35,51 @@ pub struct SearchQuery {
     pub limit: Option<i64>,
 }
 
+pub async fn backfill_search_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(server_id): axum::extract::Path<Uuid>,
+) -> ApiResult<Json<discord_core::search::SearchBackfillSummary>> {
+    let Some(scylla) = state.scylla.as_deref() else {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "message store is not connected",
+        ));
+    };
+    let indexed = crate::search_index::backfill_server_search_index(
+        &state.pool,
+        scylla,
+        server_id,
+        user.user_id,
+    )
+    .await
+    .map_err(|backfill_error| match backfill_error {
+        crate::search_index::BackfillError::Forbidden => {
+            error(StatusCode::FORBIDDEN, "forbidden", "forbidden")
+        }
+        crate::search_index::BackfillError::Database(db_error) => {
+            tracing::error!(error = %db_error, "search backfill failed");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "internal server error",
+            )
+        }
+        crate::search_index::BackfillError::Store(message) => {
+            tracing::error!(error = %message, "search backfill store failed");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_unavailable",
+                "message store request failed",
+            )
+        }
+    })?;
+    Ok(Json(discord_core::search::SearchBackfillSummary {
+        indexed,
+    }))
+}
+
 pub async fn search_server_handler(
     State(state): State<AppState>,
     user: AuthUser,
