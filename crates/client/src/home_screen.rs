@@ -3549,7 +3549,21 @@ impl HomeScreen {
                 body: entries.get(&message_id).cloned().unwrap_or_default(),
                 message_id,
                 channel_id: channel_id.to_string(),
+                channel_name: self
+                    .channels
+                    .iter()
+                    .find(|channel| channel.id == channel_id)
+                    .map(|channel| channel.name.clone())
+                    .unwrap_or_default(),
                 author_id: author.to_string(),
+                author_display_name: if author.is_empty() {
+                    self.selected_peer
+                        .as_ref()
+                        .map(|peer| peer.display_name.clone())
+                        .unwrap_or_default()
+                } else {
+                    author.to_string()
+                },
                 created_at_ms: 0,
             })
             .collect::<Vec<_>>()
@@ -3683,7 +3697,24 @@ impl HomeScreen {
                         screen.status = body.clone();
                         cx.notify();
                     }))
-                    .child(hit.body.clone()),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(hit.body.clone())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .child(format!(
+                                        "#{} \u{00b7} {} \u{00b7} {}",
+                                        hit.channel_name,
+                                        hit.author_display_name,
+                                        format_time_ms(hit.created_at_ms)
+                                    )),
+                            ),
+                    ),
             );
         }
         list

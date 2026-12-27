@@ -131,7 +131,9 @@ pub async fn search_server_handler(
             .map(|hit| SearchHitSummary {
                 message_id: hit.message_id.to_string(),
                 channel_id: hit.channel_id.to_string(),
+                channel_name: hit.channel_name,
                 author_id: hit.author_id.to_string(),
+                author_display_name: hit.author_display_name,
                 body: hit.body,
                 created_at_ms: hit.created_at_ms,
             })

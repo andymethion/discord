@@ -9,6 +9,8 @@ pub struct SearchHitRecord {
     pub author_id: Uuid,
     pub body: String,
     pub created_at_ms: i64,
+    pub channel_name: String,
+    pub author_display_name: String,
 }
 
 /// Inserts (or refreshes) the full-text index row for a plaintext channel
@@ -68,7 +70,7 @@ pub async fn search_messages(
 ) -> Result<Vec<SearchHitRecord>, sqlx::Error> {
     let limit = limit.clamp(1, 100);
     let hits = sqlx::query_as::<_, SearchHitRecord>(
-        "SELECT message_id, channel_id, server_id, author_id, body, created_at_ms FROM message_index WHERE server_id = $1 AND search_vector @@ plainto_tsquery('english', $2) ORDER BY ts_rank(search_vector, plainto_tsquery('english', $2)) DESC, created_at_ms DESC LIMIT $3",
+        "SELECT m.message_id, m.channel_id, m.server_id, m.author_id, m.body, m.created_at_ms, c.name AS channel_name, u.display_name AS author_display_name FROM message_index m JOIN channels c ON c.id = m.channel_id JOIN users u ON u.id = m.author_id WHERE m.server_id = $1 AND m.search_vector @@ plainto_tsquery('english', $2) ORDER BY ts_rank(m.search_vector, plainto_tsquery('english', $2)) DESC, m.created_at_ms DESC LIMIT $3",
     )
     .bind(server_id)
     .bind(query)
@@ -91,7 +93,7 @@ pub async fn search_messages_in_channels(
         return Ok(Vec::new());
     }
     let hits = sqlx::query_as::<_, SearchHitRecord>(
-        "SELECT message_id, channel_id, server_id, author_id, body, created_at_ms FROM message_index WHERE server_id = $1 AND channel_id = ANY($2) AND search_vector @@ plainto_tsquery('english', $3) ORDER BY ts_rank(search_vector, plainto_tsquery('english', $3)) DESC, created_at_ms DESC LIMIT $4",
+        "SELECT m.message_id, m.channel_id, m.server_id, m.author_id, m.body, m.created_at_ms, c.name AS channel_name, u.display_name AS author_display_name FROM message_index m JOIN channels c ON c.id = m.channel_id JOIN users u ON u.id = m.author_id WHERE m.server_id = $1 AND m.channel_id = ANY($2) AND m.search_vector @@ plainto_tsquery('english', $3) ORDER BY ts_rank(m.search_vector, plainto_tsquery('english', $3)) DESC, m.created_at_ms DESC LIMIT $4",
     )
     .bind(server_id)
     .bind(channel_ids)

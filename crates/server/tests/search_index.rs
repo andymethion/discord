@@ -147,6 +147,8 @@ async fn sent_messages_are_indexed_and_searchable() {
     assert_eq!(hits[0].message_id, message_id);
     assert_eq!(hits[0].channel_id, channel_id);
     assert_eq!(hits[0].author_id, Uuid::parse_str(&owner_id).unwrap());
+    assert_eq!(hits[0].channel_name, "general");
+    assert_eq!(hits[0].author_display_name, "olga");
 
     // Editing re-indexes the body.
     let (status, _) = call(
