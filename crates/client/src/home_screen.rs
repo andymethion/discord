@@ -6539,6 +6539,55 @@ fn first_unread_render_index(created_desc: &[i64], last_read_ms: i64) -> Option<
         .map(|(position, _)| created_desc.len() - 1 - position)
 }
 
+fn day_number(ms: i64) -> i64 {
+    ms.div_euclid(86_400_000)
+}
+
+fn day_header_label(ms: i64, today_ms: i64) -> String {
+    let day = day_number(ms);
+    let today = day_number(today_ms);
+    if day == today {
+        "Today".to_string()
+    } else if day == today - 1 {
+        "Yesterday".to_string()
+    } else {
+        format_datetime_ms(ms)
+            .split(' ')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+fn day_header(created_at_ms: i64, today_ms: i64) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .pt_3()
+        .child(
+            div()
+                .flex_1()
+                .h(gpui::px(1.0))
+                .bg(rgba(crate::theme::BORDER)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgba(crate::theme::TEXT_SECONDARY))
+                .child(day_header_label(created_at_ms, today_ms).to_uppercase()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h(gpui::px(1.0))
+                .bg(rgba(crate::theme::BORDER)),
+        )
+}
+
 fn unread_divider() -> gpui::Div {
     div()
         .flex()
@@ -8821,6 +8870,16 @@ impl Render for HomeScreen {
                                             )
                                         });
                                         let mut content = div().flex().flex_col().gap_1().flex_1();
+
+                                        if previous.is_none()
+                                            || previous.is_some_and(|prev| {
+                                                day_number(prev.created_at_ms)
+                                                    != day_number(message.created_at_ms)
+                                            })
+                                        {
+                                            content = content
+                                                .child(day_header(message.created_at_ms, now_ms()));
+                                        }
                                         if boundary_ix == Some(ix) {
                                             content = content.child(unread_divider());
                                         }
@@ -9233,6 +9292,14 @@ impl Render for HomeScreen {
                                         )
                                     });
                                     let mut content = div().flex().flex_col().gap_1().flex_1();
+
+                                    if previous.is_none()
+                                        || previous.is_some_and(|prev| {
+                                            day_number(prev.created_at_ms) != day_number(message.created_at_ms)
+                                        })
+                                    {
+                                        content = content.child(day_header(message.created_at_ms, now_ms()));
+                                    }
                                     if boundary_ix == Some(ix) {
                                         content = content.child(unread_divider());
                                     }
@@ -9884,6 +9951,14 @@ impl Render for HomeScreen {
                                                         )
                                                     });
                                                     let mut content = div().flex().flex_col().gap_1().flex_1();
+
+                                                    if previous.is_none()
+                                                        || previous.is_some_and(|prev| {
+                                                            day_number(prev.created_at_ms) != day_number(message.created_at_ms)
+                                                        })
+                                                    {
+                                                        content = content.child(day_header(message.created_at_ms, now_ms()));
+                                                    }
                                                     if boundary_ix == Some(ix) {
                                                         content = content.child(unread_divider());
                                                     }
@@ -10190,6 +10265,14 @@ impl Render for HomeScreen {
                                                     author_prefix.clone()
                                                 };
                                                 let mut item = div().flex().flex_col().gap_1().flex_1();
+
+                                                if previous.is_none()
+                                                    || previous.is_some_and(|prev| {
+                                                        day_number(prev.created_at_ms) != day_number(message.created_at_ms)
+                                                    })
+                                                {
+                                                    item = item.child(day_header(message.created_at_ms, now_ms()));
+                                                }
                                                 if boundary_ix == Some(ix) {
                                                     item = item.child(unread_divider());
                                                 }
@@ -10717,18 +10800,18 @@ impl Render for HomeScreen {
 mod tests {
     use super::{
         active_typing_ids, append_older_page, attachment_download_name, attachment_too_large,
-        auto_load_fires, category_move_label, channel_in_collapsed_category, decode_image,
-        dropped_attachment_path, edited_suffix, enter_action, first_unread_render_index,
-        format_datetime_ms, format_time_ms, format_typing_summary, forward_targets,
-        group_reactions, guess_content_type, is_continuation, is_double_click_count,
-        is_quick_switch_keystroke, is_shortcuts_help_key, media_toggle_action,
-        newest_scroll_target, oldest_created_ms, parse_inline_markup, quick_move_selection,
-        quick_targets, reply_jump_index, server_unread_totals, sort_members_by_role,
-        thread_title_from_body, tile_is_speaking, token_expiry_ms, token_refresh_due,
-        track_action_published, typing_due, unique_download_path, unread_total_for_kind,
-        voice_count_suffix, window_title_text, EnterAction, ForwardTarget, ForwardTargetKind,
-        HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget, QuickTargetKind,
-        MAX_ATTACHMENT_BYTES,
+        auto_load_fires, category_move_label, channel_in_collapsed_category, day_header_label,
+        day_number, decode_image, dropped_attachment_path, edited_suffix, enter_action,
+        first_unread_render_index, format_datetime_ms, format_time_ms, format_typing_summary,
+        forward_targets, group_reactions, guess_content_type, is_continuation,
+        is_double_click_count, is_quick_switch_keystroke, is_shortcuts_help_key,
+        media_toggle_action, newest_scroll_target, oldest_created_ms, parse_inline_markup,
+        quick_move_selection, quick_targets, reply_jump_index, server_unread_totals,
+        sort_members_by_role, thread_title_from_body, tile_is_speaking, token_expiry_ms,
+        token_refresh_due, track_action_published, typing_due, unique_download_path,
+        unread_total_for_kind, voice_count_suffix, window_title_text, EnterAction, ForwardTarget,
+        ForwardTargetKind, HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget,
+        QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -11001,6 +11084,21 @@ mod tests {
         assert_eq!(enter_action(false, false, false), EnterAction::None);
         assert_eq!(enter_action(true, true, false), EnterAction::None);
         assert_eq!(enter_action(true, false, true), EnterAction::None);
+    }
+
+    #[test]
+    fn day_header_rules() {
+        let nov14 = 1_700_000_000_000;
+        assert_eq!(day_number(0), 0);
+        assert_eq!(day_number(86_399_999), 0);
+        assert_eq!(day_number(86_400_000), 1);
+        assert_eq!(day_header_label(nov14, nov14), "Today");
+        assert_eq!(day_header_label(nov14 - 86_400_000, nov14), "Yesterday");
+        assert_eq!(
+            day_header_label(nov14 - 2 * 86_400_000, nov14),
+            "2023-11-12"
+        );
+        assert_eq!(day_header_label(0, nov14), "1970-01-01");
     }
 
     #[test]
