@@ -1880,6 +1880,46 @@ pub fn list_categories(
     )
 }
 
+pub fn update_category(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    category_id: &str,
+    name: &str,
+) -> Result<discord_core::servers::CategorySummary, String> {
+    let request = discord_core::servers::UpdateCategoryRequest {
+        name: Some(name.to_string()),
+        position: None,
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "PATCH",
+        &format!("/servers/{server_id}/categories/{category_id}"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn delete_category(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    category_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/categories/{category_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn assign_channel_category(
     base_url: &str,
     access_token: &str,

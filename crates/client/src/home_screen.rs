@@ -64,6 +64,7 @@ pub struct HomeScreen {
     server_name_input: Entity<TextInput>,
     rename_channel_input: Entity<TextInput>,
     channel_topic_input: Entity<TextInput>,
+    rename_category_input: Entity<TextInput>,
     server_icon_path_input: Entity<TextInput>,
     show_new_group: bool,
     voice_screen_on: bool,
@@ -203,6 +204,7 @@ impl HomeScreen {
             server_name_input: cx.new(|cx| TextInput::new(cx, "New server name")),
             rename_channel_input: cx.new(|cx| TextInput::new(cx, "New channel name")),
             channel_topic_input: cx.new(|cx| TextInput::new(cx, "Channel topic")),
+            rename_category_input: cx.new(|cx| TextInput::new(cx, "Category name")),
             server_icon_path_input: cx.new(|cx| TextInput::new(cx, "Server icon file path")),
             show_new_group: false,
             voice_screen_on: false,
@@ -6056,6 +6058,49 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn rename_category_action(&mut self, category_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        let name = self
+            .rename_category_input
+            .read_with(cx, |input, _| input.content().to_string());
+        match auth_api::update_category(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &category_id,
+            &name,
+        ) {
+            Ok(_) => {
+                self.status = "Category renamed".to_string();
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn delete_category_action(&mut self, category_id: String, cx: &mut Context<Self>) {
+        let Some(server_id) = self.selected_server_id.clone() else {
+            return;
+        };
+        match auth_api::delete_category(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &category_id,
+        ) {
+            Ok(()) => {
+                self.collapsed_categories.remove(&category_id);
+                self.status = "Category deleted".to_string();
+                self.load_channels();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn assign_selected_channel_category(
         &mut self,
         category_id: Option<String>,
@@ -7556,23 +7601,75 @@ impl Render for HomeScreen {
                             )
                             .child("Grant role to selected channel"),
                     );
+                channel_column = channel_column.child(labelled_field(
+                    "Rename category to",
+                    self.rename_category_input.clone(),
+                ));
                 for category in &self.categories {
                     let move_category_id = category.id.clone();
+                    let rename_category_id = category.id.clone();
+                    let delete_category_id = category.id.clone();
                     channel_column = channel_column.child(
                         div()
-                            .id(format!("move-category-{}", category.id))
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgba(0xffffff22))
-                            .on_click(cx.listener(move |screen, _, _, cx| {
-                                screen.assign_selected_channel_category(
-                                    Some(move_category_id.clone()),
-                                    cx,
-                                )
-                            }))
-                            .child(category_move_label(Some(&category.name))),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(format!("move-category-{}", category.id))
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgba(0xffffff22))
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        screen.assign_selected_channel_category(
+                                            Some(move_category_id.clone()),
+                                            cx,
+                                        )
+                                    }))
+                                    .child(category_move_label(Some(&category.name))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id(format!("rename-category-{}", category.id))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .bg(rgba(0xffffff22))
+                                            .text_xs()
+                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                screen.rename_category_action(
+                                                    rename_category_id.clone(),
+                                                    cx,
+                                                )
+                                            }))
+                                            .child("Rename"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(format!("delete-category-{}", category.id))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .bg(rgba(crate::theme::DANGER))
+                                            .text_xs()
+                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                screen.delete_category_action(
+                                                    delete_category_id.clone(),
+                                                    cx,
+                                                )
+                                            }))
+                                            .child("Delete"),
+                                    ),
+                            ),
                     );
                 }
                 channel_column = channel_column.child(
