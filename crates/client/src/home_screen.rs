@@ -189,6 +189,7 @@ pub struct HomeScreen {
     forwarding_message: Option<ForwardingMessage>,
     forward_channels: Vec<(String, String, bool, Vec<ChannelSummary>)>,
     hovered_message: Option<String>,
+    hovered_channel: Option<String>,
     revealed_spoilers: std::collections::HashSet<String>,
     notifications_mode: crate::client_notifications::NotificationsMode,
     show_quick_switch: bool,
@@ -375,6 +376,7 @@ impl HomeScreen {
             forwarding_message: None,
             forward_channels: Vec::new(),
             hovered_message: None,
+            hovered_channel: None,
             revealed_spoilers: std::collections::HashSet::new(),
             notifications_mode: crate::client_notifications::load_notifications_mode(),
             show_quick_switch: false,
@@ -10455,6 +10457,10 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "check",
                 include_bytes!("../assets/icons/check.png") as &[u8],
             ),
+            (
+                "user-plus",
+                include_bytes!("../assets/icons/user-plus.png") as &[u8],
+            ),
             ("gift", include_bytes!("../assets/icons/gift.png") as &[u8]),
             (
                 "sticker",
@@ -11564,6 +11570,7 @@ impl Render for HomeScreen {
         }
         for (channel, _category_id) in grouped_channels {
             let channel_id = channel.id.clone();
+            let hover_channel_id = channel_id.clone();
             let selected = self.selected_channel_id.as_deref() == Some(channel.id.as_str());
             let channel_unread = self.unread_for("channel", &channel.id);
             channel_list = channel_list.child(
@@ -11585,6 +11592,16 @@ impl Render for HomeScreen {
                     })
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_channel(channel_id.clone(), cx)
+                    }))
+                    .on_hover(cx.listener(move |screen, hovered, _, cx| {
+                        if *hovered {
+                            screen.hovered_channel = Some(hover_channel_id.clone());
+                        } else if screen.hovered_channel.as_deref()
+                            == Some(hover_channel_id.as_str())
+                        {
+                            screen.hovered_channel = None;
+                        }
+                        cx.notify();
                     }))
                     .child({
                         let unread = self.unread_for("channel", &channel.id);
@@ -11619,6 +11636,43 @@ impl Render for HomeScreen {
                             .gap_1()
                             .child(icon)
                             .child(div().flex_1().child(label))
+                            .child(
+                                if self.hovered_channel.as_deref() == Some(channel.id.as_str()) {
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .id(format!("invite-channel-{}", channel.id))
+                                                .px_0p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    screen.create_invite(cx);
+                                                }))
+                                                .child(app_icon("user-plus", 14.0)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(format!("channel-settings-{}", channel.id))
+                                                .px_0p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    screen.show_server_tools = true;
+                                                    cx.notify();
+                                                }))
+                                                .child(app_icon("gear", 14.0)),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                },
+                            )
                     }),
             );
             if channel.kind == "voice" {
@@ -17664,6 +17718,7 @@ mod tests {
                 screen.show_quick_switch = false;
                 screen.show_shortcuts = false;
                 screen.hovered_message = Some("msg2".to_string());
+                screen.hovered_channel = Some("chan1".to_string());
                 cx.notify();
             })
             .expect("update home window for hover screenshot");
