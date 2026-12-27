@@ -748,6 +748,104 @@ pub fn close_direct_conversation(
     Ok(())
 }
 
+pub fn pin_direct_message(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> Result<discord_core::servers::PinnedMessageSummary, String> {
+    let body = to_json(&serde_json::json!({ "message_id": message_id }))?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/pins"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn unpin_direct_message(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/conversations/direct/{conversation_id}/pins/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_direct_pins(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+) -> Result<Vec<discord_core::servers::PinnedMessageSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/conversations/direct/{conversation_id}/pins"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn pin_group_message(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    message_id: &str,
+) -> Result<discord_core::servers::PinnedMessageSummary, String> {
+    let body = to_json(&serde_json::json!({ "message_id": message_id }))?;
+    request_json(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/pins"),
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn unpin_group_message(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/groups/{group_id}/pins/{message_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
+pub fn list_group_pins(
+    base_url: &str,
+    access_token: &str,
+    group_id: &str,
+) -> Result<Vec<discord_core::servers::PinnedMessageSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/groups/{group_id}/pins"),
+        None,
+        Some(access_token),
+    )
+}
+
 pub fn list_direct_conversations(
     base_url: &str,
     access_token: &str,
@@ -2673,14 +2771,14 @@ mod tests {
         create_category, create_channel, create_group, create_role, create_server, delete_message,
         download_url, edit_message, join_voice_channel, list_accessible_channel_members,
         list_audit_entries, list_categories, list_channel_members, list_direct_conversations,
-        list_encrypted_channel_messages, list_group_messages, list_messages,
+        list_encrypted_channel_messages, list_group_messages, list_group_pins, list_messages,
         list_pending_channel_welcomes, list_reactions, list_roles, list_saved_messages,
         list_server_members, list_threads, list_unread_counters, list_user_devices,
-        list_voice_participants, login, mark_read, percent_encode, presign_attachment,
-        presign_direct_attachment, remove_channel_member, remove_role_from_member,
-        remove_saved_message, rename_group, revoke_channel_role, save_message, search_server,
-        search_users, send_encrypted_channel_message, send_group_message, send_message,
-        set_channel_lock, set_slowmode, store_channel_welcome,
+        list_voice_participants, login, mark_read, percent_encode, pin_direct_message,
+        presign_attachment, presign_direct_attachment, remove_channel_member,
+        remove_role_from_member, remove_saved_message, rename_group, revoke_channel_role,
+        save_message, search_server, search_users, send_encrypted_channel_message,
+        send_group_message, send_message, set_channel_lock, set_slowmode, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2867,6 +2965,32 @@ mod tests {
         let base = spawn_one_shot_server("201 Created", "");
 
         assign_forum_tag(&base, "token", "srv1", "forum1", "topic1", "tag1").unwrap();
+    }
+
+    #[test]
+    fn pin_direct_message_parses_the_summary() {
+        let base = spawn_one_shot_server(
+            "201 Created",
+            r#"{"message_id":"msg1","kind":"direct","pinned_by":"u1","pinned_by_display_name":"Amy","pinned_at_ms":5,"author_id":"u1","author_display_name":"Amy","ciphertext_b64":"Y2lwaGVy","message_created_at_ms":4}"#,
+        );
+
+        let pin = pin_direct_message(&base, "token", "conv1", "msg1").unwrap();
+
+        assert_eq!(pin.kind, "direct");
+        assert_eq!(pin.ciphertext_b64.as_deref(), Some("Y2lwaGVy"));
+    }
+
+    #[test]
+    fn list_group_pins_parses_the_summaries() {
+        let base = spawn_one_shot_server(
+            "200 OK",
+            r#"[{"message_id":"msg2","kind":"group","pinned_by":"u2","pinned_by_display_name":"Ben","pinned_at_ms":6,"author_id":"u2","author_display_name":"Ben","ciphertext_b64":"Z3JvdXA=","message_created_at_ms":5}]"#,
+        );
+
+        let pins = list_group_pins(&base, "token", "grp1").unwrap();
+
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].kind, "group");
     }
 
     #[test]

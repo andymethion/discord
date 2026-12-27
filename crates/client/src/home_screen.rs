@@ -2067,7 +2067,156 @@ impl HomeScreen {
             .unwrap_or(false)
     }
 
+    fn load_context_pins(&mut self, kind: &str) {
+        let (context_id, mls_id) = match kind {
+            "direct" => (
+                self.selected_conversation_id.clone(),
+                self.direct_group_id.clone(),
+            ),
+            _ => (self.selected_group_id.clone(), self.group_mls_id.clone()),
+        };
+        let Some(context_id) = context_id else {
+            self.pinned_messages.clear();
+            self.pinned_plaintext.clear();
+            return;
+        };
+        let result = if kind == "direct" {
+            auth_api::list_direct_pins(&self.server_url, &self.access_token, &context_id)
+        } else {
+            auth_api::list_group_pins(&self.server_url, &self.access_token, &context_id)
+        };
+        match result {
+            Ok(pins) => {
+                let mut plaintext = std::collections::HashMap::new();
+                if let Some(mls_id) = mls_id {
+                    if let Ok(provider) = crate::mls_keys::MlsProvider::open(
+                        &crate::mls_keys::default_provider_path(),
+                    ) {
+                        let commits = if kind == "direct" {
+                            auth_api::list_commits(
+                                &self.server_url,
+                                &self.access_token,
+                                &context_id,
+                            )
+                        } else {
+                            auth_api::list_group_commits(
+                                &self.server_url,
+                                &self.access_token,
+                                &context_id,
+                            )
+                        };
+                        if let Ok(commits) = commits {
+                            for commit in &commits {
+                                if let Ok(commit_bytes) = STANDARD.decode(&commit.commit_b64) {
+                                    let _ = crate::mls_session::apply_commit(
+                                        &provider,
+                                        &mls_id,
+                                        &commit_bytes,
+                                    );
+                                }
+                            }
+                        }
+                        for pin in &pins {
+                            if let Some(ciphertext_b64) = &pin.ciphertext_b64 {
+                                if let Ok(bytes) = STANDARD.decode(ciphertext_b64) {
+                                    if let Ok(decrypted) = crate::mls_session::decrypt_direct(
+                                        &provider, &mls_id, &bytes,
+                                    ) {
+                                        plaintext.insert(
+                                            pin.message_id.clone(),
+                                            String::from_utf8_lossy(&decrypted).into_owned(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                self.pinned_messages = pins;
+                self.pinned_plaintext = plaintext;
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn toggle_context_pin(
+        &mut self,
+        kind: String,
+        context_id: String,
+        message_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let is_pinned = self
+            .pinned_messages
+            .iter()
+            .any(|pin| pin.message_id == message_id);
+        let result: Result<(), String> = if is_pinned {
+            match kind.as_str() {
+                "direct" => auth_api::unpin_direct_message(
+                    &self.server_url,
+                    &self.access_token,
+                    &context_id,
+                    &message_id,
+                ),
+                "group" => auth_api::unpin_group_message(
+                    &self.server_url,
+                    &self.access_token,
+                    &context_id,
+                    &message_id,
+                ),
+                _ => {
+                    self.unpin_message_action(message_id, cx);
+                    return;
+                }
+            }
+        } else {
+            match kind.as_str() {
+                "direct" => auth_api::pin_direct_message(
+                    &self.server_url,
+                    &self.access_token,
+                    &context_id,
+                    &message_id,
+                )
+                .map(|_| ()),
+                "group" => auth_api::pin_group_message(
+                    &self.server_url,
+                    &self.access_token,
+                    &context_id,
+                    &message_id,
+                )
+                .map(|_| ()),
+                _ => {
+                    self.pin_message_action(message_id, kind, cx);
+                    return;
+                }
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.status = if is_pinned {
+                    "Message unpinned".to_string()
+                } else {
+                    "Message pinned".to_string()
+                };
+                self.load_pins();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn load_pins(&mut self) {
+        match self.mode {
+            HomeMode::Direct => {
+                self.load_context_pins("direct");
+                return;
+            }
+            HomeMode::Groups => {
+                self.load_context_pins("group");
+                return;
+            }
+            HomeMode::Servers => {}
+        }
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
             self.selected_channel_id.clone(),
@@ -2195,7 +2344,7 @@ impl HomeScreen {
                     .child("No pinned messages yet"),
             );
         }
-        let can_manage = self.can_manage_pins();
+        let can_manage = self.mode != HomeMode::Servers || self.can_manage_pins();
         for pin in &self.pinned_messages {
             let body_text = pin
                 .body
@@ -2243,6 +2392,12 @@ impl HomeScreen {
                 );
             if can_manage {
                 let unpin_id = pin.message_id.clone();
+                let unpin_kind = pin.kind.clone();
+                let unpin_context = match pin.kind.as_str() {
+                    "direct" => self.selected_conversation_id.clone().unwrap_or_default(),
+                    "group" => self.selected_group_id.clone().unwrap_or_default(),
+                    _ => self.selected_channel_id.clone().unwrap_or_default(),
+                };
                 row = row.child(
                     div()
                         .id(format!("unpin-{}", pin.message_id))
@@ -2253,7 +2408,16 @@ impl HomeScreen {
                         .bg(rgba(crate::theme::BG_PANEL))
                         .text_xs()
                         .on_click(cx.listener(move |screen, _, _, cx| {
-                            screen.unpin_message_action(unpin_id.clone(), cx)
+                            if unpin_kind == "direct" || unpin_kind == "group" {
+                                screen.toggle_context_pin(
+                                    unpin_kind.clone(),
+                                    unpin_context.clone(),
+                                    unpin_id.clone(),
+                                    cx,
+                                )
+                            } else {
+                                screen.unpin_message_action(unpin_id.clone(), cx)
+                            }
                         }))
                         .child("Unpin"),
                 );
@@ -5833,6 +5997,7 @@ impl HomeScreen {
         self.selected_conversation_id = Some(conversation_id);
         self.refresh_direct_conversations();
         self.load_direct_messages();
+        self.load_pins();
         self.start_realtime_listener(cx);
         self.status = "Direct conversation started".to_string();
         cx.notify();
@@ -6498,6 +6663,7 @@ impl HomeScreen {
             self.load_avatar_images();
         }
         self.load_group_messages();
+        self.load_pins();
         self.start_realtime_listener(cx);
         cx.notify();
     }
@@ -10461,6 +10627,29 @@ impl Render for HomeScreen {
             "Attach file path (optional)",
             self.attach_path_input.clone(),
         ));
+        group_left = group_left
+            .child(
+                div()
+                    .id("toggle-pins-group")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgba(0xffffff22))
+                    .on_click(cx.listener(|screen, _, _, cx| {
+                        screen.show_pinned = !screen.show_pinned;
+                        if screen.show_pinned {
+                            screen.load_pins();
+                        }
+                        cx.notify();
+                    }))
+                    .child(format!("Pins ({})", self.pinned_messages.len())),
+            )
+            .child(if self.show_pinned {
+                self.pinned_panel(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            });
         group_left = group_left.child(div().flex_1()).child(self.user_panel(cx));
 
         let mut group_main = div().flex_1().h_full().flex().flex_col().child(
@@ -10657,6 +10846,16 @@ impl Render for HomeScreen {
                                                 } else {
                                                     "Save"
                                                 };
+                                                let pin_id_hover = message.id.clone();
+                                                let pin_label_hover = if screen
+                                                    .pinned_messages
+                                                    .iter()
+                                                    .any(|pin| pin.message_id == reply_id_hover)
+                                                {
+                                                    "Unpin"
+                                                } else {
+                                                    "Pin"
+                                                };
                                                 content = content.child(
                                                     div()
                                                         .flex()
@@ -10801,6 +11000,31 @@ impl Render for HomeScreen {
                                                                     },
                                                                 ))
                                                                 .child(saved_label_hover),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(format!(
+                                                                    "pin-hover-{}",
+                                                                    message.id
+                                                                ))
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(rgba(0xffffff22))
+                                                                .text_sm()
+                                                                .on_click(cx.listener(
+                                                                    move |screen, _, _, cx| {
+                                                                        screen.toggle_context_pin(
+                                                                            "group".to_string(),
+                                                                            saved_context_hover
+                                                                                .clone(),
+                                                                            pin_id_hover.clone(),
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                ))
+                                                                .child(pin_label_hover),
                                                         ),
                                                 );
                                             }
@@ -10978,6 +11202,28 @@ impl Render for HomeScreen {
                         "Attach file path (optional)",
                         self.attach_path_input.clone(),
                     ))
+                    .child(
+                        div()
+                            .id("toggle-pins-direct")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(rgba(0xffffff22))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.show_pinned = !screen.show_pinned;
+                                if screen.show_pinned {
+                                    screen.load_pins();
+                                }
+                                cx.notify();
+                            }))
+                            .child(format!("Pins ({})", self.pinned_messages.len())),
+                    )
+                    .child(if self.show_pinned {
+                        self.pinned_panel(cx).into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
                     .child(div().flex_1())
                     .child(self.user_panel(cx)),
             )
@@ -11137,6 +11383,12 @@ impl Render for HomeScreen {
                                     let reply_id_hover_save = reply_id_hover.clone();
                                     let saved_context_hover_save = saved_context_hover.clone();
                                     let saved_label_hover = if screen.is_saved_message("direct", &saved_context_hover, &reply_id_hover) { "Saved" } else { "Save" };
+                                    let pin_id_hover = message.id.clone();
+                                    let pin_label_hover = if screen
+                                        .pinned_messages
+                                        .iter()
+                                        .any(|pin| pin.message_id == reply_id_hover)
+                                    { "Unpin" } else { "Pin" };
                                     content = content.child(
                                         div()
                                             .flex()
@@ -11250,6 +11502,25 @@ impl Render for HomeScreen {
                                                                 )
                                                             }))
                                                             .child(saved_label_hover),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(format!("pin-hover-{}", message.id))
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(rgba(0xffffff22))
+                                                            .text_sm()
+                                                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                screen.toggle_context_pin(
+                                                                    "direct".to_string(),
+                                                                    saved_context_hover.clone(),
+                                                                    pin_id_hover.clone(),
+                                                                    cx,
+                                                                )
+                                                            }))
+                                                            .child(pin_label_hover),
                                                     )
                                                     ,
                                         );
@@ -14109,6 +14380,22 @@ mod tests {
                             peer_display_name: "Marie Dupont".to_string(),
                         }];
                     screen.selected_conversation_id = Some("conv1".to_string());
+                    screen.show_pinned = true;
+                    screen.pinned_messages = vec![discord_core::servers::PinnedMessageSummary {
+                        message_id: "dmsg1".to_string(),
+                        kind: "direct".to_string(),
+                        pinned_by: "user-owner".to_string(),
+                        pinned_by_display_name: "Moi".to_string(),
+                        pinned_at_ms: 3_790_000,
+                        author_id: "user2".to_string(),
+                        author_display_name: "Marie Dupont".to_string(),
+                        body: None,
+                        ciphertext_b64: None,
+                        message_created_at_ms: 3_780_000,
+                    }];
+                    screen
+                        .pinned_plaintext
+                        .insert("dmsg1".to_string(), "Message epingle en DM".to_string());
                     screen.unread_counts.insert("direct:conv1".to_string(), 3);
                     screen.selected_peer = Some(discord_core::auth::UserSummary {
                         id: "user2".to_string(),
