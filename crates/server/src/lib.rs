@@ -215,6 +215,10 @@ pub fn app(state: AppState) -> Router {
             axum::routing::patch(groups_api::rename_group),
         )
         .route(
+            "/groups/{id}/close",
+            axum::routing::post(groups_api::close_group),
+        )
+        .route(
             "/groups/pending-welcomes",
             get(groups_api::list_pending_welcomes),
         )

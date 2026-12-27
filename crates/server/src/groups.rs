@@ -153,7 +153,7 @@ pub async fn list_groups_for_user(
     user_id: Uuid,
 ) -> Result<Vec<GroupListRecord>, GroupError> {
     let rows = sqlx::query_as::<_, GroupListRecord>(
-        "SELECT g.id, g.name, g.created_by, COUNT(p.user_id) AS participant_count FROM group_conversations g JOIN group_participants p ON p.conversation_id = g.id WHERE EXISTS (SELECT 1 FROM group_participants mine WHERE mine.conversation_id = g.id AND mine.user_id = $1) GROUP BY g.id, g.name, g.created_by, g.created_at ORDER BY g.created_at DESC, g.id",
+        "SELECT g.id, g.name, g.created_by, COUNT(p.user_id) AS participant_count FROM group_conversations g JOIN group_participants p ON p.conversation_id = g.id WHERE EXISTS (SELECT 1 FROM group_participants mine WHERE mine.conversation_id = g.id AND mine.user_id = $1) AND NOT EXISTS (SELECT 1 FROM group_conversation_hides h WHERE h.conversation_id = g.id AND h.user_id = $1) GROUP BY g.id, g.name, g.created_by, g.created_at ORDER BY g.created_at DESC, g.id",
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -181,6 +181,22 @@ pub async fn rename_group_conversation(
     .fetch_optional(pool)
     .await?;
     record.ok_or(GroupError::NotFound)
+}
+
+pub async fn hide_group_conversation(
+    pool: &PgPool,
+    group_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), GroupError> {
+    require_participant(pool, group_id, actor_id).await?;
+    sqlx::query(
+        "INSERT INTO group_conversation_hides (conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(group_id)
+    .bind(actor_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn add_group_member(
@@ -429,6 +445,12 @@ pub async fn send_group_message(
     for file_id in attachment_ids {
         crate::files::link_file_to_message(pool, *file_id, id).await?;
     }
+
+    // A new message reopens the group for every participant.
+    sqlx::query("DELETE FROM group_conversation_hides WHERE conversation_id = $1")
+        .bind(group_id)
+        .execute(pool)
+        .await?;
 
     Ok(GroupMessageRecord {
         id,

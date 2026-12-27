@@ -284,4 +284,38 @@ async fn group_membership_welcome_and_commit_delivery_over_http() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Non-participants cannot close the group view.
+    let close_uri = format!("/groups/{group_id}/close");
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &close_uri,
+        Some(&bob_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Carol closes her view of the group; it disappears from her list.
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        &close_uri,
+        Some(&carol_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        "/groups",
+        Some(&carol_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
 }

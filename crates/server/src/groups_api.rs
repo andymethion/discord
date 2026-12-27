@@ -174,6 +174,17 @@ pub async fn add_member(
     })))
 }
 
+pub async fn close_group(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(group_id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    crate::groups::hide_group_conversation(&state.pool, group_id, user.user_id)
+        .await
+        .map_err(map_group_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn rename_group(
     State(state): State<AppState>,
     user: AuthUser,
