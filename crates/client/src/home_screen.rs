@@ -11738,7 +11738,7 @@ impl Render for HomeScreen {
                             }
                             cx.notify();
                         }))
-                        .child(app_icon("pin", 17.0)),
+                        .child(app_icon("pin", 20.0)),
                 )
                 .child(
                     div()
@@ -11764,7 +11764,7 @@ impl Render for HomeScreen {
                             screen.show_search = !screen.show_search;
                             cx.notify();
                         }))
-                        .child(app_icon("search", 17.0)),
+                        .child(app_icon("search", 20.0)),
                 )
                 .child(
                     div()
@@ -11798,7 +11798,7 @@ impl Render for HomeScreen {
                                 screen.start_context_call("group", cx)
                             }
                         }))
-                        .child(app_icon("phone", 17.0)),
+                        .child(app_icon("phone", 20.0)),
                 )
                 .child(
                     div()
@@ -11823,7 +11823,7 @@ impl Render for HomeScreen {
                             screen.show_group_manage = !screen.show_group_manage;
                             cx.notify();
                         }))
-                        .child(app_icon("sliders", 17.0)),
+                        .child(app_icon("sliders", 20.0)),
                 ),
         );
 
@@ -12135,7 +12135,7 @@ impl Render for HomeScreen {
                                                                 cx.notify();
                                                             },
                                                         ))
-                                                        .child(app_icon("reply", 16.0)),
+                                                        .child(app_icon("reply", 18.0)),
                                                 )
                                                 .child(
                                                     div()
@@ -12168,7 +12168,7 @@ impl Render for HomeScreen {
                                                                 );
                                                             },
                                                         ))
-                                                        .child(app_icon("bookmark", 16.0)),
+                                                        .child(app_icon("bookmark", 18.0)),
                                                 )
                                                 .child(
                                                     div()
@@ -12195,7 +12195,7 @@ impl Render for HomeScreen {
                                                                 );
                                                             },
                                                         ))
-                                                        .child(app_icon("copy", 16.0)),
+                                                        .child(app_icon("copy", 18.0)),
                                                 )
                                                 .child(
                                                     div()
@@ -12232,7 +12232,7 @@ impl Render for HomeScreen {
                                                                 );
                                                             },
                                                         ))
-                                                        .child(app_icon("forward", 16.0)),
+                                                        .child(app_icon("forward", 18.0)),
                                                 )
                                                 .child(
                                                     div()
@@ -12265,7 +12265,7 @@ impl Render for HomeScreen {
                                                                 );
                                                             },
                                                         ))
-                                                        .child(app_icon("pin", 17.0)),
+                                                        .child(app_icon("pin", 20.0)),
                                                 );
 
                                                         if t_own {
@@ -12336,7 +12336,7 @@ impl Render for HomeScreen {
                                                                 );
                                                             },
                                                         ))
-                                                        .child(app_icon("trash", 16.0)),
+                                                        .child(app_icon("trash", 18.0)),
                                                 );
                                                         }
                                                         toolbar
@@ -12543,7 +12543,7 @@ impl Render for HomeScreen {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(app_icon("pin", 17.0)),
+                                    .child(app_icon("pin", 20.0)),
                             )
                             .child(
                                 div()
@@ -12569,7 +12569,7 @@ impl Render for HomeScreen {
                                         screen.show_search = !screen.show_search;
                                         cx.notify();
                                     }))
-                                    .child(app_icon("search", 17.0)),
+                                    .child(app_icon("search", 20.0)),
                             )
                             .child(
                                 div()
@@ -12598,7 +12598,7 @@ impl Render for HomeScreen {
                                             screen.start_context_call("direct", cx)
                                         }
                                     }))
-                                    .child(app_icon("phone", 17.0)),
+                                    .child(app_icon("phone", 20.0)),
                             ),
                     )
                     .child(if self.active_call_kind.as_deref() == Some("direct") {
@@ -12833,7 +12833,7 @@ impl Render for HomeScreen {
                                                     screen.status = format!("Replying to: {}", reply_preview);
                                                     cx.notify();
                                                 }))
-                                                .child(app_icon("reply", 16.0)),
+                                                .child(app_icon("reply", 18.0)),
                                         )
 
                                         .child(
@@ -12855,7 +12855,7 @@ impl Render for HomeScreen {
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.toggle_saved_message("direct".to_string(), save_context.clone(), save_id.clone(), cx);
                                                 }))
-                                                .child(app_icon("bookmark", 16.0)),
+                                                .child(app_icon("bookmark", 18.0)),
                                         )
 
                                         .child(
@@ -12877,7 +12877,7 @@ impl Render for HomeScreen {
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.copy_message_text(copy_text.clone(), cx);
                                                 }))
-                                                .child(app_icon("copy", 16.0)),
+                                                .child(app_icon("copy", 18.0)),
                                         )
 
                                         .child(
@@ -12906,7 +12906,7 @@ impl Render for HomeScreen {
                                                         cx,
                                                     );
                                                 }))
-                                                .child(app_icon("forward", 16.0)),
+                                                .child(app_icon("forward", 18.0)),
                                         )
 
                                         .child(
@@ -12928,7 +12928,7 @@ impl Render for HomeScreen {
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.toggle_context_pin("direct".to_string(), pin_context.clone(), pin_id.clone(), cx);
                                                 }))
-                                                .child(app_icon("pin", 17.0)),
+                                                .child(app_icon("pin", 20.0)),
                                         );
 
                                         if t_own {
@@ -12951,7 +12951,7 @@ impl Render for HomeScreen {
                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                         screen.start_edit(edit_id.clone(), edit_body.clone(), cx);
                                                     }))
-                                                    .child(app_icon("pencil", 16.0)),
+                                                    .child(app_icon("pencil", 18.0)),
                                             );
 
                                             toolbar = toolbar.child(
@@ -12973,7 +12973,7 @@ impl Render for HomeScreen {
                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                         screen.delete_direct_message_action(delete_id.clone(), cx);
                                                     }))
-                                                    .child(app_icon("trash", 16.0)),
+                                                    .child(app_icon("trash", 18.0)),
                                             );
 
                                         }
@@ -13297,7 +13297,8 @@ impl Render for HomeScreen {
                                     div()
                                         .w_full()
                                         .px_4()
-                                        .py_2()
+                                        .pt(gpui::px(9.0))
+                                        .pb(gpui::px(9.0))
                                         .border_b_1()
                                         .border_color(rgba(0xffffff22))
                                         .flex()
@@ -13380,7 +13381,7 @@ impl Render for HomeScreen {
                                                         .flex_row()
                                                         .items_center()
                                                         .gap_1()
-                                                        .child(app_icon("pin", 17.0))
+                                                        .child(app_icon("pin", 20.0))
                                                         .child(
                                                             div()
                                                                 .text_xs()
@@ -13413,7 +13414,7 @@ impl Render for HomeScreen {
                                                         !screen.show_members;
                                                     cx.notify();
                                                 }))
-                                                .child(app_icon("users", 19.0)),
+                                                .child(app_icon("users", 22.0)),
                                         )
                                                     .child(
                                                         div()
@@ -13445,7 +13446,7 @@ impl Render for HomeScreen {
                                                                 }
                                                                 cx.notify();
                                                             }))
-                                                            .child(app_icon("message-plus", 17.0)),
+                                                            .child(app_icon("message-plus", 20.0)),
                                                     )
                                                     .child(
                                                         div()
@@ -13471,7 +13472,7 @@ impl Render for HomeScreen {
                                                                 screen.show_search = !screen.show_search;
                                                                 cx.notify();
                                                             }))
-                                                            .child(app_icon("search", 17.0)),
+                                                            .child(app_icon("search", 20.0)),
                                                     )
                                         .child({
                                             let mut row =
@@ -13768,7 +13769,7 @@ impl Render for HomeScreen {
                                                                     screen.status = format!("Replying to: {}", reply_preview);
                                                                     cx.notify();
                                                                 }))
-                                                                .child(app_icon("reply", 16.0)),
+                                                                .child(app_icon("reply", 18.0)),
                                                         )
 
                                                         .child(
@@ -13790,7 +13791,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.toggle_saved_message("channel".to_string(), save_context.clone(), save_id.clone(), cx);
                                                                 }))
-                                                                .child(app_icon("bookmark", 16.0)),
+                                                                .child(app_icon("bookmark", 18.0)),
                                                         )
 
                                                         .child(
@@ -13812,7 +13813,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.copy_message_text(copy_text.clone(), cx);
                                                                 }))
-                                                                .child(app_icon("copy", 16.0)),
+                                                                .child(app_icon("copy", 18.0)),
                                                         )
 
                                                         .child(
@@ -13841,7 +13842,7 @@ impl Render for HomeScreen {
                                                                         cx,
                                                                     );
                                                                 }))
-                                                                .child(app_icon("forward", 16.0)),
+                                                                .child(app_icon("forward", 18.0)),
                                                         )
 
                                                         .child(
@@ -13863,7 +13864,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.create_thread_from_message(thread_id.clone(), thread_body.clone(), cx);
                                                                 }))
-                                                                .child(app_icon("message-plus", 17.0)),
+                                                                .child(app_icon("message-plus", 20.0)),
                                                         );
 
                                                         if screen.can_manage_pins() {
@@ -13886,7 +13887,7 @@ impl Render for HomeScreen {
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.pin_message_action(pin_id.clone(), "encrypted".to_string(), cx);
                                                                     }))
-                                                                    .child(app_icon("pin", 17.0)),
+                                                                    .child(app_icon("pin", 20.0)),
                                                             );
 
                                                         }
@@ -13910,7 +13911,7 @@ impl Render for HomeScreen {
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.start_edit(edit_id.clone(), edit_body.clone(), cx);
                                                                     }))
-                                                                    .child(app_icon("pencil", 16.0)),
+                                                                    .child(app_icon("pencil", 18.0)),
                                                             );
 
                                                             toolbar = toolbar.child(
@@ -13932,7 +13933,7 @@ impl Render for HomeScreen {
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.delete_encrypted_message_action(delete_id.clone(), cx);
                                                                     }))
-                                                                    .child(app_icon("trash", 16.0)),
+                                                                    .child(app_icon("trash", 18.0)),
                                                             );
 
                                                         }
@@ -13956,7 +13957,7 @@ impl Render for HomeScreen {
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.delete_encrypted_message_action(t_id.clone(), cx);
                                                                     }))
-                                                                    .child(app_icon("trash", 16.0)),
+                                                                    .child(app_icon("trash", 18.0)),
                                                             );
                                                         }
                                                         toolbar
@@ -14261,7 +14262,7 @@ impl Render for HomeScreen {
                                                                 screen.status = format!("Replying to: {}", reply_preview);
                                                                 cx.notify();
                                                             }))
-                                                            .child(app_icon("reply", 16.0)),
+                                                            .child(app_icon("reply", 18.0)),
                                                     )
 
                                                     .child(
@@ -14283,7 +14284,7 @@ impl Render for HomeScreen {
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.toggle_saved_message("channel".to_string(), save_context.clone(), save_id.clone(), cx);
                                                             }))
-                                                            .child(app_icon("bookmark", 16.0)),
+                                                            .child(app_icon("bookmark", 18.0)),
                                                     )
 
                                                     .child(
@@ -14305,7 +14306,7 @@ impl Render for HomeScreen {
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.copy_message_text(copy_text.clone(), cx);
                                                             }))
-                                                            .child(app_icon("copy", 16.0)),
+                                                            .child(app_icon("copy", 18.0)),
                                                     )
 
                                                     .child(
@@ -14334,7 +14335,7 @@ impl Render for HomeScreen {
                                                                     cx,
                                                                 );
                                                             }))
-                                                            .child(app_icon("forward", 16.0)),
+                                                            .child(app_icon("forward", 18.0)),
                                                     )
 
                                                     .child(
@@ -14356,7 +14357,7 @@ impl Render for HomeScreen {
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.create_thread_from_message(thread_id.clone(), thread_body.clone(), cx);
                                                             }))
-                                                            .child(app_icon("message-plus", 17.0)),
+                                                            .child(app_icon("message-plus", 20.0)),
                                                     );
 
                                                     if screen.can_manage_pins() {
@@ -14379,7 +14380,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.pin_message_action(pin_id.clone(), "text".to_string(), cx);
                                                                 }))
-                                                                .child(app_icon("pin", 17.0)),
+                                                                .child(app_icon("pin", 20.0)),
                                                         );
 
                                                     }
@@ -14403,7 +14404,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.start_edit(edit_id.clone(), edit_body.clone(), cx);
                                                                 }))
-                                                                .child(app_icon("pencil", 16.0)),
+                                                                .child(app_icon("pencil", 18.0)),
                                                         );
 
                                                         toolbar = toolbar.child(
@@ -14425,7 +14426,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.delete_current_message(delete_id.clone(), cx);
                                                                 }))
-                                                                .child(app_icon("trash", 16.0)),
+                                                                .child(app_icon("trash", 18.0)),
                                                         );
 
                                                     }
@@ -14449,7 +14450,7 @@ impl Render for HomeScreen {
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.delete_current_message(t_id.clone(), cx);
                                                                 }))
-                                                                .child(app_icon("trash", 16.0)),
+                                                                .child(app_icon("trash", 18.0)),
                                                         );
                                                     }
                                                     toolbar
