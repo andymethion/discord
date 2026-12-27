@@ -58,6 +58,7 @@ pub struct HomeScreen {
     voice_camera_published: bool,
     voice_camera_capture_stopped: bool,
     voice_speaking_snapshot: std::collections::HashSet<String>,
+    voice_frame_snapshot: std::collections::HashMap<String, usize>,
     voice_screen_published: bool,
     voice_screen_capture_stopped: bool,
     show_server_tools: bool,
@@ -212,6 +213,7 @@ impl HomeScreen {
             voice_camera_published: false,
             voice_camera_capture_stopped: false,
             voice_speaking_snapshot: std::collections::HashSet::new(),
+            voice_frame_snapshot: std::collections::HashMap::new(),
             voice_screen_published: false,
             voice_screen_capture_stopped: false,
             show_server_tools: false,
@@ -1117,6 +1119,17 @@ impl HomeScreen {
                         &current,
                     ) {
                         screen.voice_speaking_snapshot = current;
+                        changed = true;
+                    }
+                }
+                if let Some(frames) = screen
+                    .voice_client
+                    .as_ref()
+                    .map(|client| client.video_frames())
+                {
+                    let pointers = video_frame_pointers(&frames);
+                    if video_frames_changed(&screen.voice_frame_snapshot, &pointers) {
+                        screen.voice_frame_snapshot = pointers;
                         changed = true;
                     }
                 }
@@ -7340,6 +7353,22 @@ fn unread_badge_suffix(count: i64) -> String {
     }
 }
 
+fn video_frames_changed(
+    previous: &std::collections::HashMap<String, usize>,
+    current: &std::collections::HashMap<String, usize>,
+) -> bool {
+    previous != current
+}
+
+fn video_frame_pointers(
+    frames: &[(String, std::sync::Arc<gpui::RenderImage>)],
+) -> std::collections::HashMap<String, usize> {
+    frames
+        .iter()
+        .map(|(identity, image)| (identity.clone(), std::sync::Arc::as_ptr(image) as usize))
+        .collect()
+}
+
 fn unread_total_for_kind(counts: &std::collections::HashMap<String, i64>, kind: &str) -> i64 {
     let prefix = format!("{kind}:");
     counts
@@ -12236,9 +12265,9 @@ mod tests {
         quick_targets, reply_jump_index, server_unread_totals, should_auto_rejoin_voice,
         sort_members_by_role, switch_draft, thread_title_from_body, tile_is_speaking,
         token_expiry_ms, token_refresh_due, typing_due, unique_download_path, unread_badge_suffix,
-        unread_total_for_kind, voice_count_suffix, window_title_text, EnterAction, ForwardTarget,
-        ForwardTargetKind, HomeMode, HomeScreen, InlineKind, MediaToggleAction, QuickTarget,
-        QuickTargetKind, MAX_ATTACHMENT_BYTES,
+        unread_total_for_kind, video_frames_changed, voice_count_suffix, window_title_text,
+        EnterAction, ForwardTarget, ForwardTargetKind, HomeMode, HomeScreen, InlineKind,
+        MediaToggleAction, QuickTarget, QuickTargetKind, MAX_ATTACHMENT_BYTES,
     };
 
     #[test]
@@ -12709,6 +12738,23 @@ mod tests {
         // Not in a voice channel at all.
         assert!(!should_auto_rejoin_voice(None, Some("text1"), false));
         assert!(!should_auto_rejoin_voice(Some("voice1"), None, false));
+    }
+
+    #[test]
+    fn video_frame_change_rules() {
+        let mut previous: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut current: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        assert!(!video_frames_changed(&previous, &current));
+        current.insert("local".to_string(), 100);
+        assert!(video_frames_changed(&previous, &current));
+        previous = current.clone();
+        assert!(!video_frames_changed(&previous, &current));
+        current.insert("local".to_string(), 200);
+        assert!(video_frames_changed(&previous, &current));
+        current.remove("local");
+        assert!(video_frames_changed(&previous, &current));
     }
 
     #[test]
