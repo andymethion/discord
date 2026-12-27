@@ -11886,59 +11886,6 @@ impl Render for HomeScreen {
                                                             .child("Save"),
                                                     ),
                                             );
-                                                    } else {
-                                                        let edit_id = message.id.clone();
-                                                        let edit_body = screen
-                                                            .group_plaintext
-                                                            .get(&message.id)
-                                                            .cloned()
-                                                            .unwrap_or_default();
-                                                        let delete_id = message.id.clone();
-                                                        content = content.child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .id(format!("edit-group-{}", message.id))
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded_md()
-                                                        .cursor_pointer()
-                                                        .bg(rgba(0xffffff22))
-                                                        .text_sm()
-                                                        .on_click(cx.listener(
-                                                            move |screen, _, _, cx| {
-                                                                screen.start_edit(
-                                                                    edit_id.clone(),
-                                                                    edit_body.clone(),
-                                                                    cx,
-                                                                )
-                                                            },
-                                                        ))
-                                                        .child("Edit"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(format!("delete-group-{}", message.id))
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded_md()
-                                                        .cursor_pointer()
-                                                        .bg(rgba(crate::theme::DANGER))
-                                                        .text_sm()
-                                                        .on_click(cx.listener(
-                                                            move |screen, _, _, cx| {
-                                                                screen.delete_group_message_action(
-                                                                    delete_id.clone(),
-                                                                    cx,
-                                                                )
-                                                            },
-                                                        ))
-                                                        .child("Delete"),
-                                                ),
-                                        );
                                                     }
                                                 }
                                                 let toolbar =
@@ -12537,65 +12484,6 @@ impl Render for HomeScreen {
                                                                 },
                                                             ))
                                                             .child("Save"),
-                                                    ),
-                                            );
-                                        } else {
-                                            let edit_id = message.id.clone();
-                                            let edit_body = screen
-                                                .direct_plaintext
-                                                .get(&message.id)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            let delete_id = message.id.clone();
-                                            content = content.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .id(format!(
-                                                                "edit-direct-{}",
-                                                                message.id
-                                                            ))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(0xffffff22))
-                                                            .text_sm()
-                                                            .on_click(cx.listener(
-                                                                move |screen, _, _, cx| {
-                                                                    screen.start_edit(
-                                                                        edit_id.clone(),
-                                                                        edit_body.clone(),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .child("Edit"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(format!(
-                                                                "delete-direct-{}",
-                                                                message.id
-                                                            ))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(crate::theme::DANGER))
-                                                            .text_sm()
-                                                            .on_click(cx.listener(
-                                                                move |screen, _, _, cx| {
-                                                                    screen.delete_direct_message_action(
-                                                                        delete_id.clone(),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .child("Delete"),
                                                     ),
                                             );
                                         }
@@ -13427,97 +13315,8 @@ impl Render for HomeScreen {
                                                             .child("Save"),
                                                     ),
                                             );
-                                        } else {
-                                            let edit_id = message.id.clone();
-                                            let edit_body = screen
-                                                .encrypted_plaintext
-                                                .get(&message.id)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            let delete_id = message.id.clone();
-                                            content = content.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .id(format!(
-                                                                "edit-encrypted-{}",
-                                                                message.id
-                                                            ))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(0xffffff22))
-                                                            .text_sm()
-                                                            .on_click(cx.listener(
-                                                                move |screen, _, _, cx| {
-                                                                    screen.start_edit(
-                                                                        edit_id.clone(),
-                                                                        edit_body.clone(),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .child("Edit"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(format!(
-                                                                "delete-encrypted-{}",
-                                                                message.id
-                                                            ))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(crate::theme::DANGER))
-                                                            .text_sm()
-                                                            .on_click(cx.listener(
-                                                                move |screen, _, _, cx| {
-                                                                    screen.delete_encrypted_message_action(
-                                                                        delete_id.clone(),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .child("Delete"),
-                                                    ),
-                                            );
                                         }
                                     }
-                                                    if message.sender_user_id != screen.current_user_id
-                                                        && screen.can_manage_pins()
-                                                        && screen.is_hovered(&message.id)
-                                                        && !is_poll
-                                                    {
-                                                        let delete_id = message.id.clone();
-                                                        content = content.child(
-                                                            div()
-                                                                .flex()
-                                                                .flex_row()
-                                                                .gap_2()
-                                                                .child(
-                                                                    div()
-                                                                        .id(format!("moderate-delete-encrypted-{}", message.id))
-                                                                        .px_2()
-                                                                        .py_0p5()
-                                                                        .rounded_md()
-                                                                        .cursor_pointer()
-                                                                        .bg(rgba(crate::theme::DANGER))
-                                                                        .text_sm()
-                                                                        .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                            screen.delete_encrypted_message_action(
-                                                                                delete_id.clone(),
-                                                                                cx,
-                                                                            )
-                                                                        }))
-                                                                        .child("Delete"),
-                                                                ),
-                                                        );
-                                                    }
                                                     let toolbar = if screen.is_hovered(&message.id) && !is_poll {
                                                         let t_id = message.id.clone();
                                                         let t_preview: String = body.clone();
@@ -13689,6 +13488,22 @@ impl Render for HomeScreen {
                                                                     .child("Delete"),
                                                             );
 
+                                                        }
+                                                        if !t_own && screen.can_manage_pins() {
+                                                            toolbar = toolbar.child(
+                                                                div()
+                                                                    .id(format!("toolbar-delete-{}", message.id))
+                                                                    .px_2()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(rgba(0xffffff14))
+                                                                    .text_xs()
+                                                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                        screen.delete_encrypted_message_action(t_id.clone(), cx);
+                                                                    }))
+                                                                    .child("Delete"),
+                                                            );
                                                         }
                                                         toolbar
                                                     } else {
