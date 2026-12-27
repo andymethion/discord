@@ -720,6 +720,24 @@ pub fn list_user_devices(
     )
 }
 
+pub fn close_direct_conversation(
+    base_url: &str,
+    access_token: &str,
+    conversation_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/conversations/direct/{conversation_id}/close"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn list_direct_conversations(
     base_url: &str,
     access_token: &str,
@@ -2574,17 +2592,17 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         add_channel_member, add_reaction, assign_channel_category, assign_forum_tag,
-        backfill_search_index, complete_attachment, create_category, create_channel, create_group,
-        create_role, create_server, delete_message, download_url, edit_message, join_voice_channel,
-        list_categories, list_channel_members, list_direct_conversations,
-        list_encrypted_channel_messages, list_group_messages, list_messages,
-        list_pending_channel_welcomes, list_reactions, list_roles, list_saved_messages,
-        list_server_members, list_threads, list_unread_counters, list_user_devices,
-        list_voice_participants, login, mark_read, percent_encode, presign_attachment,
-        presign_direct_attachment, remove_channel_member, remove_role_from_member,
-        remove_saved_message, rename_group, revoke_channel_role, save_message, search_server,
-        search_users, send_encrypted_channel_message, send_group_message, send_message,
-        set_slowmode, store_channel_welcome,
+        backfill_search_index, close_direct_conversation, complete_attachment, create_category,
+        create_channel, create_group, create_role, create_server, delete_message, download_url,
+        edit_message, join_voice_channel, list_categories, list_channel_members,
+        list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
+        list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
+        list_saved_messages, list_server_members, list_threads, list_unread_counters,
+        list_user_devices, list_voice_participants, login, mark_read, percent_encode,
+        presign_attachment, presign_direct_attachment, remove_channel_member,
+        remove_role_from_member, remove_saved_message, rename_group, revoke_channel_role,
+        save_message, search_server, search_users, send_encrypted_channel_message,
+        send_group_message, send_message, set_slowmode, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2788,6 +2806,13 @@ mod tests {
         let base = spawn_one_shot_server("204 No Content", "");
 
         delete_message(&base, "token", "srv1", "chan1", "msg1").unwrap();
+    }
+
+    #[test]
+    fn close_direct_conversation_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        close_direct_conversation(&base, "token", "conv1").unwrap();
     }
 
     #[test]

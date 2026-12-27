@@ -4880,6 +4880,32 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn close_direct_conversation_action(
+        &mut self,
+        conversation_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        match auth_api::close_direct_conversation(
+            &self.server_url,
+            &self.access_token,
+            &conversation_id,
+        ) {
+            Ok(()) => {
+                if self.selected_conversation_id.as_deref() == Some(conversation_id.as_str()) {
+                    self.selected_conversation_id = None;
+                    self.direct_group_id = None;
+                    self.direct_messages.clear();
+                    self.direct_plaintext.clear();
+                    self.stop_realtime();
+                }
+                self.refresh_direct_conversations();
+                self.status = "Conversation closed".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn refresh_direct_conversations(&mut self) {
         match auth_api::list_direct_conversations(&self.server_url, &self.access_token) {
             Ok(conversations) => self.direct_conversations = conversations,
@@ -9544,9 +9570,13 @@ impl Render for HomeScreen {
                 self.selected_conversation_id.as_deref() == Some(item.conversation_id.as_str());
             let clicked = item.clone();
             let item_unread = self.unread_for("direct", &item.conversation_id);
+            let close_id = item.conversation_id.clone();
             conversation_list = conversation_list.child(
                 div()
                     .id(format!("conversation-{}", item.conversation_id))
+                    .flex()
+                    .flex_row()
+                    .items_center()
                     .px_3()
                     .py_2()
                     .rounded_md()
@@ -9564,11 +9594,25 @@ impl Render for HomeScreen {
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_conversation(clicked.clone(), cx)
                     }))
-                    .child(if item_unread > 0 {
+                    .child(div().flex_1().child(if item_unread > 0 {
                         format!("{} ({})", item.peer_display_name, item_unread)
                     } else {
                         item.peer_display_name.clone()
-                    }),
+                    }))
+                    .child(
+                        div()
+                            .id(format!("close-conversation-{}", item.conversation_id))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                cx.stop_propagation();
+                                screen.close_direct_conversation_action(close_id.clone(), cx)
+                            }))
+                            .child("\u{00d7}"),
+                    ),
             );
         }
 
