@@ -8,6 +8,7 @@ use discord_core::messages::{MessageSummary, PollOptionSummary, PollSummary, Sav
 use discord_core::servers::{
     ChannelSummary, InviteListSummary, MemberSummary, PinnedMessageSummary, ServerSummary,
 };
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, rgba, uniform_list, AppContext, Context, Entity, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
@@ -8853,7 +8854,7 @@ fn author_line(
         .gap_2()
         .child(
             div()
-                .text_sm()
+                .text_base()
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgba(author_color(author_id)))
                 .child(label),
@@ -11916,6 +11917,7 @@ impl Render for HomeScreen {
                                         div()
                                             .px_4()
                                             .py_1()
+                                            .when(grouped, |div| div.py_0p5())
                                             .relative()
                                             .id(format!("row-{}", hover_id))
                                             .on_hover(cx.listener(move |screen, hovered, _, cx| {
@@ -12494,6 +12496,7 @@ impl Render for HomeScreen {
                                         div()
                                             .px_4()
                                             .py_1()
+                                            .when(grouped, |div| div.py_0p5())
                                         .relative()
                                             .id(format!("row-{}", hover_id))
                                             .on_hover(cx.listener(move |screen, hovered, _, cx| {
@@ -13372,6 +13375,7 @@ impl Render for HomeScreen {
                                                         div()
                                                             .px_4()
                                                             .py_1()
+                                                            .when(grouped, |div| div.py_0p5())
                                                         .relative()
                                                             .id(format!("row-{}", hover_id))
                                                             .on_hover(cx.listener(move |screen, hovered, _, cx| {
@@ -13469,7 +13473,7 @@ impl Render for HomeScreen {
                                                             .gap_2()
                                                             .child(
                                                                 div()
-                                                                    .text_sm()
+                                                                    .text_base()
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(rgba(author_color(
                                                                         &message.author_id,
@@ -13858,6 +13862,7 @@ impl Render for HomeScreen {
                                                     div()
                                                         .px_4()
                                                         .py_1()
+                                                        .when(grouped, |div| div.py_0p5())
                                                     .relative()
                                                         .id(format!("row-{}", hover_id))
                                                         .on_hover(cx.listener(move |screen, hovered, _, cx| {
