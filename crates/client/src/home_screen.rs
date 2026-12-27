@@ -4954,6 +4954,7 @@ impl HomeScreen {
             card = card.child(
                 div()
                     .id(format!("delete-poll-{}", poll.id))
+                    .self_start()
                     .px_2()
                     .py_0p5()
                     .rounded_md()
@@ -11883,32 +11884,32 @@ impl Render for HomeScreen {
                                                         == Some(message.id.as_str())
                                                     {
                                                         content = content.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .child(screen.edit_input.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id("save-group-edit")
-                                                            .px_3()
-                                                            .py_1()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(0x5865f2ff))
-                                                            .on_click(cx.listener(
-                                                                |screen, _, _, cx| {
-                                                                    screen.save_group_edit(cx)
-                                                                },
-                                                            ))
-                                                            .child("Save"),
-                                                    ),
-                                            );
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .child(screen.edit_input.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("save-group-edit")
+                                                                .px_3()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(rgba(0x5865f2ff))
+                                                                .on_click(cx.listener(
+                                                                    |screen, _, _, cx| {
+                                                                        screen.save_group_edit(cx)
+                                                                    },
+                                                                ))
+                                                                .child("Save"),
+                                                        ),
+                                                );
                                                     }
                                                 }
                                                 let toolbar =
@@ -11946,136 +11947,180 @@ impl Render for HomeScreen {
                                                         let edit_body = t_preview.clone();
                                                         let delete_id = t_id.clone();
                                                         let mut toolbar = div()
-                                            .absolute()
-                                            .top(gpui::px(-14.0))
-                                            .right(gpui::px(16.0))
-                                            .flex()
-                                            .flex_row()
-                                            .gap_1()
-                                            .px_1()
-                                            .py_0p5()
-                                            .rounded_md()
-                                            .bg(rgba(crate::theme::BG_RAISED))
-                                            .border_1()
-                                            .border_color(rgba(crate::theme::BORDER))
-                                            .child(
-                                                div()
-                                                    .id(format!("toolbar-reply-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff14))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.replying_to_id =
-                                                                Some(reply_id.clone());
-                                                            screen.replying_to_preview =
-                                                                reply_preview.clone();
-                                                            screen.status = format!(
-                                                                "Replying to: {}",
-                                                                reply_preview
-                                                            );
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child("Reply"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(format!("toolbar-save-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff14))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.toggle_saved_message(
-                                                                "group".to_string(),
-                                                                save_context.clone(),
-                                                                save_id.clone(),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child(if t_is_saved {
-                                                        "Saved"
-                                                    } else {
-                                                        "Save"
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(format!("toolbar-copy-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff14))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.copy_message_text(
-                                                                copy_text.clone(),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child("Copy"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(format!("toolbar-forward-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff14))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.begin_forwarding(
-                                                                ForwardingMessage {
-                                                                    body: fwd_body.clone(),
-                                                                    attachment_ids: fwd_atts
-                                                                        .clone(),
-                                                                    source_group_id: fwd_source
-                                                                        .clone(),
-                                                                },
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child("Forward"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(format!("toolbar-pin-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff14))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.toggle_context_pin(
-                                                                "group".to_string(),
-                                                                pin_context.clone(),
-                                                                pin_id.clone(),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child(if t_is_pinned {
-                                                        "Unpin"
-                                                    } else {
-                                                        "Pin"
-                                                    }),
-                                            );
+                                                .absolute()
+                                                .top(gpui::px(-14.0))
+                                                .right(gpui::px(16.0))
+                                                .flex()
+                                                .flex_row()
+                                                .gap_1()
+                                                .px_1()
+                                                .py_0p5()
+                                                .rounded_md()
+                                                .bg(rgba(crate::theme::BG_RAISED))
+                                                .border_1()
+                                                .border_color(rgba(crate::theme::BORDER))
+                                                .child(
+                                                    div()
+                                                        .id(format!("toolbar-reply-{}", message.id))
+                                                        .tooltip({
+                                                            let label: String = "Reply".to_string();
+                                                            move |_window, cx| {
+                                                                let label = label.clone();
+                                                                cx.new(move |_| TooltipText(label))
+                                                                    .into()
+                                                            }
+                                                        })
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff14))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.replying_to_id =
+                                                                    Some(reply_id.clone());
+                                                                screen.replying_to_preview =
+                                                                    reply_preview.clone();
+                                                                screen.status = format!(
+                                                                    "Replying to: {}",
+                                                                    reply_preview
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child("\u{21a9}"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(format!("toolbar-save-{}", message.id))
+                                                        .tooltip({
+                                                            let label: String = if t_is_saved {
+                                                                "Saved".to_string()
+                                                            } else {
+                                                                "Save".to_string()
+                                                            };
+                                                            move |_window, cx| {
+                                                                let label = label.clone();
+                                                                cx.new(move |_| TooltipText(label))
+                                                                    .into()
+                                                            }
+                                                        })
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff14))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.toggle_saved_message(
+                                                                    "group".to_string(),
+                                                                    save_context.clone(),
+                                                                    save_id.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child("\u{2193}"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(format!("toolbar-copy-{}", message.id))
+                                                        .tooltip({
+                                                            let label: String = "Copy".to_string();
+                                                            move |_window, cx| {
+                                                                let label = label.clone();
+                                                                cx.new(move |_| TooltipText(label))
+                                                                    .into()
+                                                            }
+                                                        })
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff14))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.copy_message_text(
+                                                                    copy_text.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child("\u{29c9}"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(format!(
+                                                            "toolbar-forward-{}",
+                                                            message.id
+                                                        ))
+                                                        .tooltip({
+                                                            let label: String =
+                                                                "Forward".to_string();
+                                                            move |_window, cx| {
+                                                                let label = label.clone();
+                                                                cx.new(move |_| TooltipText(label))
+                                                                    .into()
+                                                            }
+                                                        })
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff14))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.begin_forwarding(
+                                                                    ForwardingMessage {
+                                                                        body: fwd_body.clone(),
+                                                                        attachment_ids: fwd_atts
+                                                                            .clone(),
+                                                                        source_group_id: fwd_source
+                                                                            .clone(),
+                                                                    },
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child("\u{27a5}"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(format!("toolbar-pin-{}", message.id))
+                                                        .tooltip({
+                                                            let label: String = if t_is_pinned {
+                                                                "Unpin".to_string()
+                                                            } else {
+                                                                "Pin".to_string()
+                                                            };
+                                                            move |_window, cx| {
+                                                                let label = label.clone();
+                                                                cx.new(move |_| TooltipText(label))
+                                                                    .into()
+                                                            }
+                                                        })
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff14))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.toggle_context_pin(
+                                                                    "group".to_string(),
+                                                                    pin_context.clone(),
+                                                                    pin_id.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child("\u{2691}"),
+                                                );
 
                                                         if t_own {
                                                             toolbar = toolbar.child(
@@ -12084,12 +12129,24 @@ impl Render for HomeScreen {
                                                                         "toolbar-edit-{}",
                                                                         message.id
                                                                     ))
+                                                                    .tooltip({
+                                                                        let label: String =
+                                                                            "Edit".to_string();
+                                                                        move |_window, cx| {
+                                                                            let label =
+                                                                                label.clone();
+                                                                            cx.new(move |_| {
+                                                                                TooltipText(label)
+                                                                            })
+                                                                            .into()
+                                                                        }
+                                                                    })
                                                                     .px_2()
                                                                     .py_0p5()
                                                                     .rounded_md()
                                                                     .cursor_pointer()
                                                                     .bg(rgba(0xffffff14))
-                                                                    .text_xs()
+                                                                    .text_sm()
                                                                     .on_click(cx.listener(
                                                                         move |screen, _, _, cx| {
                                                                             screen.start_edit(
@@ -12099,28 +12156,40 @@ impl Render for HomeScreen {
                                                                             );
                                                                         },
                                                                     ))
-                                                                    .child("Edit"),
+                                                                    .child("\u{270f}"),
                                                             );
 
                                                             toolbar = toolbar.child(
-                                                div()
-                                                    .id(format!("toolbar-delete-{}", message.id))
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(rgba(0xffffff14))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |screen, _, _, cx| {
-                                                            screen.delete_group_message_action(
-                                                                delete_id.clone(),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child("Delete"),
-                                            );
+                                                    div()
+                                                        .id(format!(
+                                                            "toolbar-delete-{}",
+                                                            message.id
+                                                        ))
+                                                        .tooltip({
+                                                            let label: String =
+                                                                "Delete".to_string();
+                                                            move |_window, cx| {
+                                                                let label = label.clone();
+                                                                cx.new(move |_| TooltipText(label))
+                                                                    .into()
+                                                            }
+                                                        })
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(rgba(0xffffff14))
+                                                        .text_sm()
+                                                        .on_click(cx.listener(
+                                                            move |screen, _, _, cx| {
+                                                                screen.delete_group_message_action(
+                                                                    delete_id.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child("\u{2715}"),
+                                                );
                                                         }
                                                         toolbar
                                                     } else {
@@ -12564,60 +12633,88 @@ impl Render for HomeScreen {
                                                                                 .child(
                                             div()
                                                 .id(format!("toolbar-reply-{}", message.id))
+                                                .tooltip({
+                                                    let label: String = "Reply".to_string();
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .bg(rgba(0xffffff14))
-                                                .text_xs()
+                                                .text_sm()
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.replying_to_id = Some(reply_id.clone());
                                                     screen.replying_to_preview = reply_preview.clone();
                                                     screen.status = format!("Replying to: {}", reply_preview);
                                                     cx.notify();
                                                 }))
-                                                .child("Reply"),
+                                                .child("\u{21a9}"),
                                         )
 
                                         .child(
                                             div()
                                                 .id(format!("toolbar-save-{}", message.id))
+                                                .tooltip({
+                                                    let label: String = if t_is_saved { "Saved".to_string() } else { "Save".to_string() };
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .bg(rgba(0xffffff14))
-                                                .text_xs()
+                                                .text_sm()
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.toggle_saved_message("direct".to_string(), save_context.clone(), save_id.clone(), cx);
                                                 }))
-                                                .child(if t_is_saved { "Saved" } else { "Save" }),
+                                                .child("\u{2193}"),
                                         )
 
                                         .child(
                                             div()
                                                 .id(format!("toolbar-copy-{}", message.id))
+                                                .tooltip({
+                                                    let label: String = "Copy".to_string();
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .bg(rgba(0xffffff14))
-                                                .text_xs()
+                                                .text_sm()
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.copy_message_text(copy_text.clone(), cx);
                                                 }))
-                                                .child("Copy"),
+                                                .child("\u{29c9}"),
                                         )
 
                                         .child(
                                             div()
                                                 .id(format!("toolbar-forward-{}", message.id))
+                                                .tooltip({
+                                                    let label: String = "Forward".to_string();
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .bg(rgba(0xffffff14))
-                                                .text_xs()
+                                                .text_sm()
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.begin_forwarding(
                                                         ForwardingMessage {
@@ -12628,53 +12725,74 @@ impl Render for HomeScreen {
                                                         cx,
                                                     );
                                                 }))
-                                                .child("Forward"),
+                                                .child("\u{27a5}"),
                                         )
 
                                         .child(
                                             div()
                                                 .id(format!("toolbar-pin-{}", message.id))
+                                                .tooltip({
+                                                    let label: String = if t_is_pinned { "Unpin".to_string() } else { "Pin".to_string() };
+                                                    move |_window, cx| {
+                                                        let label = label.clone();
+                                                        cx.new(move |_| TooltipText(label)).into()
+                                                    }
+                                                })
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .bg(rgba(0xffffff14))
-                                                .text_xs()
+                                                .text_sm()
                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                     screen.toggle_context_pin("direct".to_string(), pin_context.clone(), pin_id.clone(), cx);
                                                 }))
-                                                .child(if t_is_pinned { "Unpin" } else { "Pin" }),
+                                                .child("\u{2691}"),
                                         );
 
                                         if t_own {
                                             toolbar = toolbar.child(
                                                 div()
                                                     .id(format!("toolbar-edit-{}", message.id))
+                                                    .tooltip({
+                                                        let label: String = "Edit".to_string();
+                                                        move |_window, cx| {
+                                                            let label = label.clone();
+                                                            cx.new(move |_| TooltipText(label)).into()
+                                                        }
+                                                    })
                                                     .px_2()
                                                     .py_0p5()
                                                     .rounded_md()
                                                     .cursor_pointer()
                                                     .bg(rgba(0xffffff14))
-                                                    .text_xs()
+                                                    .text_sm()
                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                         screen.start_edit(edit_id.clone(), edit_body.clone(), cx);
                                                     }))
-                                                    .child("Edit"),
+                                                    .child("\u{270f}"),
                                             );
 
                                             toolbar = toolbar.child(
                                                 div()
                                                     .id(format!("toolbar-delete-{}", message.id))
+                                                    .tooltip({
+                                                        let label: String = "Delete".to_string();
+                                                        move |_window, cx| {
+                                                            let label = label.clone();
+                                                            cx.new(move |_| TooltipText(label)).into()
+                                                        }
+                                                    })
                                                     .px_2()
                                                     .py_0p5()
                                                     .rounded_md()
                                                     .cursor_pointer()
                                                     .bg(rgba(0xffffff14))
-                                                    .text_xs()
+                                                    .text_sm()
                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                         screen.delete_direct_message_action(delete_id.clone(), cx);
                                                     }))
-                                                    .child("Delete"),
+                                                    .child("\u{2715}"),
                                             );
 
                                         }
@@ -13432,60 +13550,88 @@ impl Render for HomeScreen {
                                                                                                                 .child(
                                                             div()
                                                                 .id(format!("toolbar-reply-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = "Reply".to_string();
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.replying_to_id = Some(reply_id.clone());
                                                                     screen.replying_to_preview = reply_preview.clone();
                                                                     screen.status = format!("Replying to: {}", reply_preview);
                                                                     cx.notify();
                                                                 }))
-                                                                .child("Reply"),
+                                                                .child("\u{21a9}"),
                                                         )
 
                                                         .child(
                                                             div()
                                                                 .id(format!("toolbar-save-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = if t_is_saved { "Saved".to_string() } else { "Save".to_string() };
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.toggle_saved_message("channel".to_string(), save_context.clone(), save_id.clone(), cx);
                                                                 }))
-                                                                .child(if t_is_saved { "Saved" } else { "Save" }),
+                                                                .child("\u{2193}"),
                                                         )
 
                                                         .child(
                                                             div()
                                                                 .id(format!("toolbar-copy-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = "Copy".to_string();
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.copy_message_text(copy_text.clone(), cx);
                                                                 }))
-                                                                .child("Copy"),
+                                                                .child("\u{29c9}"),
                                                         )
 
                                                         .child(
                                                             div()
                                                                 .id(format!("toolbar-forward-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = "Forward".to_string();
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.begin_forwarding(
                                                                         ForwardingMessage {
@@ -13496,38 +13642,52 @@ impl Render for HomeScreen {
                                                                         cx,
                                                                     );
                                                                 }))
-                                                                .child("Forward"),
+                                                                .child("\u{27a5}"),
                                                         )
 
                                                         .child(
                                                             div()
                                                                 .id(format!("toolbar-thread-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = "Thread".to_string();
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.create_thread_from_message(thread_id.clone(), thread_body.clone(), cx);
                                                                 }))
-                                                                .child("Thread"),
+                                                                .child("\u{270e}"),
                                                         );
 
                                                         if screen.can_manage_pins() {
                                                             toolbar = toolbar.child(
                                                                 div()
                                                                     .id(format!("toolbar-pin-{}", message.id))
+                                                                    .tooltip({
+                                                                        let label: String = if t_is_pinned { "Unpin".to_string() } else { "Pin".to_string() };
+                                                                        move |_window, cx| {
+                                                                            let label = label.clone();
+                                                                            cx.new(move |_| TooltipText(label)).into()
+                                                                        }
+                                                                    })
                                                                     .px_2()
                                                                     .py_0p5()
                                                                     .rounded_md()
                                                                     .cursor_pointer()
                                                                     .bg(rgba(0xffffff14))
-                                                                    .text_xs()
+                                                                    .text_sm()
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.pin_message_action(pin_id.clone(), "encrypted".to_string(), cx);
                                                                     }))
-                                                                    .child("Pin"),
+                                                                    .child("\u{2691}"),
                                                             );
 
                                                         }
@@ -13535,31 +13695,45 @@ impl Render for HomeScreen {
                                                             toolbar = toolbar.child(
                                                                 div()
                                                                     .id(format!("toolbar-edit-{}", message.id))
+                                                                    .tooltip({
+                                                                        let label: String = "Edit".to_string();
+                                                                        move |_window, cx| {
+                                                                            let label = label.clone();
+                                                                            cx.new(move |_| TooltipText(label)).into()
+                                                                        }
+                                                                    })
                                                                     .px_2()
                                                                     .py_0p5()
                                                                     .rounded_md()
                                                                     .cursor_pointer()
                                                                     .bg(rgba(0xffffff14))
-                                                                    .text_xs()
+                                                                    .text_sm()
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.start_edit(edit_id.clone(), edit_body.clone(), cx);
                                                                     }))
-                                                                    .child("Edit"),
+                                                                    .child("\u{270f}"),
                                                             );
 
                                                             toolbar = toolbar.child(
                                                                 div()
                                                                     .id(format!("toolbar-delete-{}", message.id))
+                                                                    .tooltip({
+                                                                        let label: String = "Delete".to_string();
+                                                                        move |_window, cx| {
+                                                                            let label = label.clone();
+                                                                            cx.new(move |_| TooltipText(label)).into()
+                                                                        }
+                                                                    })
                                                                     .px_2()
                                                                     .py_0p5()
                                                                     .rounded_md()
                                                                     .cursor_pointer()
                                                                     .bg(rgba(0xffffff14))
-                                                                    .text_xs()
+                                                                    .text_sm()
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.delete_encrypted_message_action(delete_id.clone(), cx);
                                                                     }))
-                                                                    .child("Delete"),
+                                                                    .child("\u{2715}"),
                                                             );
 
                                                         }
@@ -13567,16 +13741,23 @@ impl Render for HomeScreen {
                                                             toolbar = toolbar.child(
                                                                 div()
                                                                     .id(format!("toolbar-delete-{}", message.id))
+                                                                    .tooltip({
+                                                                        let label: String = "Delete".to_string();
+                                                                        move |_window, cx| {
+                                                                            let label = label.clone();
+                                                                            cx.new(move |_| TooltipText(label)).into()
+                                                                        }
+                                                                    })
                                                                     .px_2()
                                                                     .py_0p5()
                                                                     .rounded_md()
                                                                     .cursor_pointer()
                                                                     .bg(rgba(0xffffff14))
-                                                                    .text_xs()
+                                                                    .text_sm()
                                                                     .on_click(cx.listener(move |screen, _, _, cx| {
                                                                         screen.delete_encrypted_message_action(t_id.clone(), cx);
                                                                     }))
-                                                                    .child("Delete"),
+                                                                    .child("\u{2715}"),
                                                             );
                                                         }
                                                         toolbar
@@ -13862,60 +14043,88 @@ impl Render for HomeScreen {
                                                                                                         .child(
                                                         div()
                                                             .id(format!("toolbar-reply-{}", message.id))
+                                                            .tooltip({
+                                                                let label: String = "Reply".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
                                                             .px_2()
                                                             .py_0p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
                                                             .bg(rgba(0xffffff14))
-                                                            .text_xs()
+                                                            .text_sm()
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.replying_to_id = Some(reply_id.clone());
                                                                 screen.replying_to_preview = reply_preview.clone();
                                                                 screen.status = format!("Replying to: {}", reply_preview);
                                                                 cx.notify();
                                                             }))
-                                                            .child("Reply"),
+                                                            .child("\u{21a9}"),
                                                     )
 
                                                     .child(
                                                         div()
                                                             .id(format!("toolbar-save-{}", message.id))
+                                                            .tooltip({
+                                                                let label: String = if t_is_saved { "Saved".to_string() } else { "Save".to_string() };
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
                                                             .px_2()
                                                             .py_0p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
                                                             .bg(rgba(0xffffff14))
-                                                            .text_xs()
+                                                            .text_sm()
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.toggle_saved_message("channel".to_string(), save_context.clone(), save_id.clone(), cx);
                                                             }))
-                                                            .child(if t_is_saved { "Saved" } else { "Save" }),
+                                                            .child("\u{2193}"),
                                                     )
 
                                                     .child(
                                                         div()
                                                             .id(format!("toolbar-copy-{}", message.id))
+                                                            .tooltip({
+                                                                let label: String = "Copy".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
                                                             .px_2()
                                                             .py_0p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
                                                             .bg(rgba(0xffffff14))
-                                                            .text_xs()
+                                                            .text_sm()
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.copy_message_text(copy_text.clone(), cx);
                                                             }))
-                                                            .child("Copy"),
+                                                            .child("\u{29c9}"),
                                                     )
 
                                                     .child(
                                                         div()
                                                             .id(format!("toolbar-forward-{}", message.id))
+                                                            .tooltip({
+                                                                let label: String = "Forward".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
                                                             .px_2()
                                                             .py_0p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
                                                             .bg(rgba(0xffffff14))
-                                                            .text_xs()
+                                                            .text_sm()
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.begin_forwarding(
                                                                     ForwardingMessage {
@@ -13926,38 +14135,52 @@ impl Render for HomeScreen {
                                                                     cx,
                                                                 );
                                                             }))
-                                                            .child("Forward"),
+                                                            .child("\u{27a5}"),
                                                     )
 
                                                     .child(
                                                         div()
                                                             .id(format!("toolbar-thread-{}", message.id))
+                                                            .tooltip({
+                                                                let label: String = "Thread".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
                                                             .px_2()
                                                             .py_0p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
                                                             .bg(rgba(0xffffff14))
-                                                            .text_xs()
+                                                            .text_sm()
                                                             .on_click(cx.listener(move |screen, _, _, cx| {
                                                                 screen.create_thread_from_message(thread_id.clone(), thread_body.clone(), cx);
                                                             }))
-                                                            .child("Thread"),
+                                                            .child("\u{270e}"),
                                                     );
 
                                                     if screen.can_manage_pins() {
                                                         toolbar = toolbar.child(
                                                             div()
                                                                 .id(format!("toolbar-pin-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = if t_is_pinned { "Unpin".to_string() } else { "Pin".to_string() };
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.pin_message_action(pin_id.clone(), "text".to_string(), cx);
                                                                 }))
-                                                                .child("Pin"),
+                                                                .child("\u{2691}"),
                                                         );
 
                                                     }
@@ -13965,31 +14188,45 @@ impl Render for HomeScreen {
                                                         toolbar = toolbar.child(
                                                             div()
                                                                 .id(format!("toolbar-edit-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = "Edit".to_string();
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.start_edit(edit_id.clone(), edit_body.clone(), cx);
                                                                 }))
-                                                                .child("Edit"),
+                                                                .child("\u{270f}"),
                                                         );
 
                                                         toolbar = toolbar.child(
                                                             div()
                                                                 .id(format!("toolbar-delete-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = "Delete".to_string();
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.delete_current_message(delete_id.clone(), cx);
                                                                 }))
-                                                                .child("Delete"),
+                                                                .child("\u{2715}"),
                                                         );
 
                                                     }
@@ -13997,16 +14234,23 @@ impl Render for HomeScreen {
                                                         toolbar = toolbar.child(
                                                             div()
                                                                 .id(format!("toolbar-delete-{}", message.id))
+                                                                .tooltip({
+                                                                    let label: String = "Delete".to_string();
+                                                                    move |_window, cx| {
+                                                                        let label = label.clone();
+                                                                        cx.new(move |_| TooltipText(label)).into()
+                                                                    }
+                                                                })
                                                                 .px_2()
                                                                 .py_0p5()
                                                                 .rounded_md()
                                                                 .cursor_pointer()
                                                                 .bg(rgba(0xffffff14))
-                                                                .text_xs()
+                                                                .text_sm()
                                                                 .on_click(cx.listener(move |screen, _, _, cx| {
                                                                     screen.delete_current_message(t_id.clone(), cx);
                                                                 }))
-                                                                .child("Delete"),
+                                                                .child("\u{2715}"),
                                                         );
                                                     }
                                                     toolbar
