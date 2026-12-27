@@ -2467,11 +2467,13 @@ pub fn create_role(
     server_id: &str,
     name: &str,
     permissions: i64,
+    color: Option<u32>,
 ) -> Result<discord_core::servers::RoleSummary, String> {
     let request = discord_core::servers::CreateRoleRequest {
         name: name.to_string(),
         permissions,
         position: None,
+        color,
     };
     let body = to_json(&request)?;
     request_json(
@@ -2492,6 +2494,7 @@ pub fn update_role(
     permissions: i64,
 ) -> Result<discord_core::servers::RoleSummary, String> {
     let request = discord_core::servers::UpdateRoleRequest {
+        color: None,
         name: Some(name.to_string()),
         permissions: Some(permissions),
         position: None,

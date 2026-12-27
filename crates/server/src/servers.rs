@@ -594,6 +594,8 @@ pub struct MemberRecord {
     pub avatar_file_id: Option<Uuid>,
     #[sqlx(default)]
     pub timeout_until_ms: Option<i64>,
+    #[sqlx(default)]
+    pub color: Option<i32>,
 }
 
 pub async fn list_members_for_member(
@@ -603,7 +605,14 @@ pub async fn list_members_for_member(
 ) -> Result<Vec<MemberRecord>, ServerError> {
     get_server_with_role(pool, server_id, user_id).await?;
     let members = sqlx::query_as::<_, MemberRecord>(
-        "SELECT m.user_id, u.username, u.display_name, m.role, u.status_text, u.avatar_file_id, (extract(epoch from m.timeout_until) * 1000)::bigint AS timeout_until_ms FROM server_members m JOIN users u ON u.id = m.user_id WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
+        "SELECT m.user_id, u.username, u.display_name, m.role, u.status_text, u.avatar_file_id, (extract(epoch from m.timeout_until) * 1000)::bigint AS timeout_until_ms, rc.color AS color FROM server_members m JOIN users u ON u.id = m.user_id
+        LEFT JOIN LATERAL (
+            SELECT r.color AS color FROM server_member_roles smr
+            JOIN roles r ON r.id = smr.role_id
+            WHERE smr.user_id = m.user_id AND r.server_id = m.server_id AND r.color <> 0
+            ORDER BY r.position DESC LIMIT 1
+        ) rc ON true
+        WHERE m.server_id = $1 ORDER BY u.display_name, u.username",
     )
     .bind(server_id)
     .fetch_all(pool)
@@ -2566,6 +2575,18 @@ pub struct RoleRecord {
     pub permissions: i64,
     pub position: i32,
     pub is_default: bool,
+    pub color: i32,
+}
+
+fn validate_role_color(color: Option<u32>) -> Result<i32, ServerError> {
+    match color {
+        Some(value) if value > 0x00ff_ffff => Err(ServerError::Validation {
+            field: "color",
+            message: "must be a 24-bit RGB value".to_string(),
+        }),
+        Some(value) => Ok(value as i32),
+        None => Ok(0),
+    }
 }
 
 fn validate_permissions(permissions: i64) -> Result<i64, ServerError> {
@@ -2634,7 +2655,7 @@ async fn load_role_in_server(
     role_id: Uuid,
 ) -> Result<RoleRecord, ServerError> {
     let record: Option<RoleRecord> = sqlx::query_as(
-        "SELECT id, server_id, name, permissions, position, is_default FROM roles WHERE id = $1 AND server_id = $2",
+        "SELECT id, server_id, name, permissions, position, is_default, color FROM roles WHERE id = $1 AND server_id = $2",
     )
     .bind(role_id)
     .bind(server_id)
@@ -2746,6 +2767,7 @@ pub async fn create_role(
     name: &str,
     permissions: i64,
     position: Option<i32>,
+    color: Option<u32>,
 ) -> Result<RoleRecord, ServerError> {
     require_permission(
         pool,
@@ -2756,6 +2778,7 @@ pub async fn create_role(
     .await?;
     let name = validate_category_name(name)?;
     let permissions = validate_permissions(permissions)?;
+    let color = validate_role_color(color)?;
     require_permissions_subset(pool, server_id, actor_id, permissions).await?;
     let ceiling = role_ceiling(pool, server_id, actor_id).await?;
     let position = match position {
@@ -2779,12 +2802,13 @@ pub async fn create_role(
         }
     };
     let record = sqlx::query_as::<_, RoleRecord>(
-        "INSERT INTO roles (server_id, name, permissions, position) VALUES ($1, $2, $3, $4) RETURNING id, server_id, name, permissions, position, is_default",
+        "INSERT INTO roles (server_id, name, permissions, position, color) VALUES ($1, $2, $3, $4, $5) RETURNING id, server_id, name, permissions, position, is_default, color",
     )
     .bind(server_id)
     .bind(name)
     .bind(permissions)
     .bind(position)
+    .bind(color)
     .fetch_one(pool)
     .await
     .map_err(|error| match error {
@@ -2806,7 +2830,7 @@ pub async fn list_roles(
 ) -> Result<Vec<RoleRecord>, ServerError> {
     get_server_with_role(pool, server_id, actor_id).await?;
     let records = sqlx::query_as::<_, RoleRecord>(
-        "SELECT id, server_id, name, permissions, position, is_default FROM roles WHERE server_id = $1 ORDER BY position, id",
+        "SELECT id, server_id, name, permissions, position, is_default, color FROM roles WHERE server_id = $1 ORDER BY position, id",
     )
     .bind(server_id)
     .fetch_all(pool)
@@ -2822,6 +2846,7 @@ pub async fn update_role(
     name: Option<&str>,
     permissions: Option<i64>,
     position: Option<i32>,
+    color: Option<u32>,
 ) -> Result<RoleRecord, ServerError> {
     require_permission(
         pool,
@@ -2852,13 +2877,14 @@ pub async fn update_role(
         require_role_below_ceiling(pool, server_id, actor_id, new_position).await?;
     }
     let record = sqlx::query_as::<_, RoleRecord>(
-        "UPDATE roles SET name = COALESCE($3, name), permissions = COALESCE($4, permissions), position = COALESCE($5, position) WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, permissions, position, is_default",
+        "UPDATE roles SET name = COALESCE($3, name), permissions = COALESCE($4, permissions), position = COALESCE($5, position), color = COALESCE($6, color) WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, permissions, position, is_default, color",
     )
     .bind(role_id)
     .bind(server_id)
     .bind(validated_name)
     .bind(validated_permissions)
     .bind(position)
+    .bind(color.map(|value| value as i32))
     .fetch_optional(pool)
     .await?;
     match record {

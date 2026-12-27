@@ -154,6 +154,7 @@ pub async fn list_members(
                 status_text: participant.status_text.clone(),
                 avatar_file_id: participant.avatar_file_id.map(|id| id.to_string()),
                 timeout_until_ms: None,
+                color: None,
             })
             .collect(),
     ))

@@ -498,6 +498,7 @@ pub async fn list_channel_members_handler(
                 status_text: member.status_text.clone(),
                 avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
                 timeout_until_ms: member.timeout_until_ms,
+                color: member.color.filter(|c| *c > 0).map(|c| c as u32),
             })
             .collect(),
     ))
@@ -511,6 +512,7 @@ fn role_summary(role: &crate::servers::RoleRecord) -> discord_core::servers::Rol
         permissions: role.permissions,
         position: role.position,
         is_default: role.is_default,
+        color: (role.color > 0).then_some(role.color as u32),
     }
 }
 
@@ -527,6 +529,7 @@ pub async fn create_role_handler(
         &request.name,
         request.permissions,
         request.position,
+        request.color,
     )
     .await
     .map_err(map_server_error)?;
@@ -558,6 +561,7 @@ pub async fn update_role_handler(
         request.name.as_deref(),
         request.permissions,
         request.position,
+        request.color,
     )
     .await
     .map_err(map_server_error)?;
@@ -877,6 +881,7 @@ pub async fn list_accessible_channel_members_handler(
                 status_text: member.status_text,
                 avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
                 timeout_until_ms: member.timeout_until_ms,
+                color: member.color.filter(|c| *c > 0).map(|c| c as u32),
             })
             .collect(),
     ))
@@ -989,6 +994,7 @@ pub async fn list_members(
                 status_text: member.status_text.clone(),
                 avatar_file_id: member.avatar_file_id.map(|id| id.to_string()),
                 timeout_until_ms: member.timeout_until_ms,
+                color: member.color.filter(|c| *c > 0).map(|c| c as u32),
             })
             .collect(),
     ))

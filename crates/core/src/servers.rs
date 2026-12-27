@@ -165,6 +165,8 @@ pub struct RoleSummary {
     pub permissions: i64,
     pub position: i32,
     pub is_default: bool,
+    #[serde(default)]
+    pub color: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,6 +175,8 @@ pub struct CreateRoleRequest {
     pub permissions: i64,
     #[serde(default)]
     pub position: Option<i32>,
+    #[serde(default)]
+    pub color: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -183,6 +187,8 @@ pub struct UpdateRoleRequest {
     pub permissions: Option<i64>,
     #[serde(default)]
     pub position: Option<i32>,
+    #[serde(default)]
+    pub color: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -392,6 +398,8 @@ pub struct MemberSummary {
     pub avatar_file_id: Option<String>,
     #[serde(default)]
     pub timeout_until_ms: Option<i64>,
+    #[serde(default)]
+    pub color: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

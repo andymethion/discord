@@ -43,6 +43,7 @@ pub struct HomeScreen {
     threads: Vec<ChannelSummary>,
     thread_title_input: Entity<TextInput>,
     role_name_input: Entity<TextInput>,
+    role_color_input: Entity<TextInput>,
     role_id_input: Entity<TextInput>,
     show_new_category: bool,
     show_new_thread: bool,
@@ -217,6 +218,7 @@ impl HomeScreen {
             threads: Vec::new(),
             thread_title_input: cx.new(|cx| TextInput::new(cx, "Thread title")),
             role_name_input: cx.new(|cx| TextInput::new(cx, "Role name")),
+            role_color_input: cx.new(|cx| TextInput::new(cx, "Role color hex (optional)")),
             role_id_input: cx.new(|cx| TextInput::new(cx, "Role ID")),
             show_new_category: false,
             show_new_thread: false,
@@ -971,7 +973,15 @@ impl HomeScreen {
                             .on_click(cx.listener(move |screen, _, _, cx| {
                                 screen.open_profile(profile_member.clone(), cx)
                             }))
-                            .child(div().text_sm().child(label.clone()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(match member.color {
+                                        Some(color) => rgba((color << 8) | 0xff),
+                                        None => rgba(crate::theme::TEXT),
+                                    })
+                                    .child(label.clone()),
+                            )
                             .child(
                                 if let Some(status) = self
                                     .user_statuses
@@ -3528,6 +3538,10 @@ impl HomeScreen {
                 panel_content = panel_content.child(role_row);
             }
             panel_content = panel_content
+                .child(labelled_field(
+                    "Role color hex (optional)",
+                    self.role_color_input.clone(),
+                ))
                 .child(labelled_field("Role name", self.role_name_input.clone()))
                 .child(
                     div()
@@ -8979,12 +8993,29 @@ impl HomeScreen {
         let name = self
             .role_name_input
             .read_with(cx, |input, _| input.content().to_string());
+        let color_raw = self
+            .role_color_input
+            .read_with(cx, |input, _| input.content().to_string());
+        let color_hex = color_raw.trim().trim_start_matches('#');
+        let color: Option<u32> = if color_hex.is_empty() {
+            None
+        } else {
+            match u32::from_str_radix(color_hex, 16) {
+                Ok(value) if value <= 0x00ff_ffff => Some(value),
+                _ => {
+                    self.status = "role color must be a hex RGB value like 57f287".to_string();
+                    cx.notify();
+                    return;
+                }
+            }
+        };
         match auth_api::create_role(
             &self.server_url,
             &self.access_token,
             &server_id,
             name.trim(),
             permissions,
+            color,
         ) {
             Ok(created) => {
                 self.role_name_input.update(cx, |input, _| input.clear());
@@ -9382,6 +9413,7 @@ fn author_line(
     label: String,
     created_at_ms: i64,
     edited_at_ms: Option<i64>,
+    color: Option<u32>,
 ) -> gpui::Div {
     div()
         .flex()
@@ -9392,7 +9424,10 @@ fn author_line(
             div()
                 .text_base()
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgba(author_color(author_id)))
+                .text_color(rgba(match color {
+                    Some(c) => (c << 8) | 0xff,
+                    None => author_color(author_id),
+                }))
                 .child(label),
         )
         .child(
@@ -12106,6 +12141,13 @@ impl Render for HomeScreen {
                                                         author.clone(),
                                                         message.created_at_ms,
                                                         message.edited_at_ms,
+                                                        screen
+                                                            .server_members
+                                                            .iter()
+                                                            .find(|m| {
+                                                                m.user_id == message.sender_user_id
+                                                            })
+                                                            .and_then(|m| m.color),
                                                     ));
                                                 }
                                                 let dbl_body = body.clone();
@@ -12857,6 +12899,7 @@ impl Render for HomeScreen {
                                             author.clone(),
                                             message.created_at_ms,
                                             message.edited_at_ms,
+                                            None,
 ));
                                     }
                                     let dbl_body = body.clone();
@@ -13796,6 +13839,7 @@ impl Render for HomeScreen {
                                                             author.clone(),
                                                             message.created_at_ms,
                                                             message.edited_at_ms,
+                                                            screen.group_members.iter().find(|m| m.user_id == message.sender_user_id).and_then(|m| m.color),
 ));
                                                     }
                                                     let dbl_body = body.clone();
@@ -14222,9 +14266,15 @@ impl Render for HomeScreen {
                                                                 div()
                                                                     .text_base()
                                                                     .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(rgba(author_color(
-                                                                        &message.author_id,
-                                                                    )))
+                                                                    .text_color(match screen
+                                                                        .server_members
+                                                                        .iter()
+                                                                        .find(|member| member.user_id == message.author_id)
+                                                                        .and_then(|member| member.color)
+                                                                    {
+                                                                        Some(color) => rgba((color << 8) | 0xff),
+                                                                        None => rgba(author_color(&message.author_id)),
+                                                                    })
                                                                     .child(author_label.clone()),
                                                             )
                                                             .child(
@@ -15443,6 +15493,7 @@ mod tests {
     #[test]
     fn member_to_user_summary_carries_identity_fields() {
         let member = discord_core::servers::MemberSummary {
+            color: None,
             user_id: "u42".to_string(),
             username: "marie".to_string(),
             display_name: "Marie Dupont".to_string(),
@@ -15746,6 +15797,7 @@ mod tests {
     #[test]
     fn member_sorting_by_role_then_name() {
         let member = |id: &str, name: &str, role: &str| discord_core::servers::MemberSummary {
+            color: None,
             user_id: id.to_string(),
             username: name.to_lowercase(),
             display_name: name.to_string(),
@@ -16019,6 +16071,7 @@ mod tests {
 
                     screen.server_members = vec![
                         discord_core::servers::MemberSummary {
+                            color: None,
                             user_id: "user-owner".to_string(),
                             username: "moi".to_string(),
                             display_name: "Moi".to_string(),
@@ -16028,6 +16081,7 @@ mod tests {
                             status_text: String::new(),
                         },
                         discord_core::servers::MemberSummary {
+                            color: Some(0x57f287),
                             user_id: "user2".to_string(),
                             username: "marie".to_string(),
                             display_name: "Marie Dupont".to_string(),
@@ -16039,6 +16093,7 @@ mod tests {
                     ];
                     screen.channel_members = vec![
                         discord_core::servers::MemberSummary {
+                            color: None,
                             user_id: "user2".to_string(),
                             username: "marie".to_string(),
                             display_name: "Marie Dupont".to_string(),
@@ -16091,6 +16146,7 @@ mod tests {
                     screen.show_pinned = true;
                     screen.show_saved = true;
                     screen.profile_user = Some(discord_core::servers::MemberSummary {
+                        color: None,
                         user_id: "user2".to_string(),
                         username: "marie".to_string(),
                         display_name: "Marie Dupont".to_string(),
@@ -16294,6 +16350,7 @@ mod tests {
                         "Parfait, j'apporte les captures.".to_string(),
                     );
                     screen.group_members = vec![discord_core::servers::MemberSummary {
+                        color: None,
                         user_id: "user2".to_string(),
                         username: "marie".to_string(),
                         display_name: "Marie Dupont".to_string(),
