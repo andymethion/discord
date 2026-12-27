@@ -465,51 +465,55 @@ fn spawn_camera_capture(
         let generation_at_start = generation.load(Ordering::SeqCst);
         let generation = generation.clone();
         let generation_for_capture = generation.clone();
-        let capture = tokio::task::spawn_blocking(move || -> Option<mpsc::Receiver<Vec<u8>>> {
-            use nokhwa::pixel_format::RgbFormat;
-            use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
-            let (tx, rx) = mpsc::channel::<Vec<u8>>();
-            std::thread::spawn(move || {
-                let mut camera = match nokhwa::Camera::new(
-                    CameraIndex::Index(0),
-                    RequestedFormat::new::<RgbFormat>(
-                        RequestedFormatType::AbsoluteHighestResolution,
-                    ),
-                ) {
-                    Ok(camera) => camera,
-                    Err(_) => return,
-                };
-                while !stop.load(Ordering::SeqCst)
-                    && generation_for_capture.load(Ordering::SeqCst) == generation_at_start
-                {
-                    match camera.frame() {
-                        Ok(buffer) => {
-                            if let Ok(image) = buffer.decode_image::<RgbFormat>() {
-                                let resized = image::imageops::resize(
-                                    &image,
-                                    CAMERA_WIDTH,
-                                    CAMERA_HEIGHT,
-                                    image::imageops::FilterType::Triangle,
-                                );
-                                if tx.send(resized.into_raw()).is_err() {
-                                    break;
+        let capture =
+            tokio::task::spawn_blocking(move || -> Option<tokio::sync::mpsc::Receiver<Vec<u8>>> {
+                use nokhwa::pixel_format::RgbFormat;
+                use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
+                let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+                std::thread::spawn(move || {
+                    let mut camera = match nokhwa::Camera::new(
+                        CameraIndex::Index(0),
+                        RequestedFormat::new::<RgbFormat>(
+                            RequestedFormatType::AbsoluteHighestResolution,
+                        ),
+                    ) {
+                        Ok(camera) => camera,
+                        Err(_) => return,
+                    };
+                    while !stop.load(Ordering::SeqCst)
+                        && generation_for_capture.load(Ordering::SeqCst) == generation_at_start
+                    {
+                        match camera.frame() {
+                            Ok(buffer) => {
+                                if let Ok(image) = buffer.decode_image::<RgbFormat>() {
+                                    let resized = image::imageops::resize(
+                                        &image,
+                                        CAMERA_WIDTH,
+                                        CAMERA_HEIGHT,
+                                        image::imageops::FilterType::Triangle,
+                                    );
+                                    if tx.blocking_send(resized.into_raw()).is_err() {
+                                        break;
+                                    }
                                 }
                             }
+                            Err(_) => break,
                         }
-                        Err(_) => break,
                     }
-                }
-            });
-            Some(rx)
-        })
-        .await;
-        let rx = match capture {
+                });
+                Some(rx)
+            })
+            .await;
+        let mut rx = match capture {
             Ok(Some(rx)) => rx,
             _ => return,
         };
         loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(rgb) => {
+            match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                Ok(Some(rgb)) => {
+                    if generation.load(Ordering::SeqCst) != generation_at_start {
+                        break;
+                    }
                     let mut buffer = I420Buffer::new(CAMERA_WIDTH, CAMERA_HEIGHT);
                     rgb_to_i420_into(&mut buffer, &rgb, CAMERA_WIDTH, CAMERA_HEIGHT);
                     let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
@@ -524,13 +528,13 @@ fn spawn_camera_capture(
                         }
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Ok(None) => break,
+                Err(_) => {
                     if generation.load(Ordering::SeqCst) != generation_at_start {
                         break;
                     }
                     continue;
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     })
@@ -547,47 +551,51 @@ fn spawn_screen_capture(
         let generation_at_start = generation.load(Ordering::SeqCst);
         let generation = generation.clone();
         let generation_for_capture = generation.clone();
-        let capture = tokio::task::spawn_blocking(move || -> Option<mpsc::Receiver<Vec<u8>>> {
-            let (tx, rx) = mpsc::channel::<Vec<u8>>();
-            std::thread::spawn(move || {
-                let monitor = match xcap::Monitor::all() {
-                    Ok(mut monitors) if !monitors.is_empty() => monitors.remove(0),
-                    _ => return,
-                };
-                while !stop.load(Ordering::SeqCst)
-                    && generation_for_capture.load(Ordering::SeqCst) == generation_at_start
-                {
-                    match monitor.capture_image() {
-                        Ok(image) => {
-                            let resized = image::imageops::resize(
-                                &image,
-                                SCREEN_WIDTH,
-                                SCREEN_HEIGHT,
-                                image::imageops::FilterType::Triangle,
-                            );
-                            let rgb: Vec<u8> = resized
-                                .pixels()
-                                .flat_map(|px| [px[0], px[1], px[2]])
-                                .collect();
-                            if tx.send(rgb).is_err() {
-                                break;
+        let capture =
+            tokio::task::spawn_blocking(move || -> Option<tokio::sync::mpsc::Receiver<Vec<u8>>> {
+                let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+                std::thread::spawn(move || {
+                    let monitor = match xcap::Monitor::all() {
+                        Ok(mut monitors) if !monitors.is_empty() => monitors.remove(0),
+                        _ => return,
+                    };
+                    while !stop.load(Ordering::SeqCst)
+                        && generation_for_capture.load(Ordering::SeqCst) == generation_at_start
+                    {
+                        match monitor.capture_image() {
+                            Ok(image) => {
+                                let resized = image::imageops::resize(
+                                    &image,
+                                    SCREEN_WIDTH,
+                                    SCREEN_HEIGHT,
+                                    image::imageops::FilterType::Triangle,
+                                );
+                                let rgb: Vec<u8> = resized
+                                    .pixels()
+                                    .flat_map(|px| [px[0], px[1], px[2]])
+                                    .collect();
+                                if tx.blocking_send(rgb).is_err() {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(66));
                             }
-                            std::thread::sleep(Duration::from_millis(66));
+                            Err(_) => break,
                         }
-                        Err(_) => break,
                     }
-                }
-            });
-            Some(rx)
-        })
-        .await;
-        let rx = match capture {
+                });
+                Some(rx)
+            })
+            .await;
+        let mut rx = match capture {
             Ok(Some(rx)) => rx,
             _ => return,
         };
         loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(rgb) => {
+            match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                Ok(Some(rgb)) => {
+                    if generation.load(Ordering::SeqCst) != generation_at_start {
+                        break;
+                    }
                     let mut buffer = I420Buffer::new(SCREEN_WIDTH, SCREEN_HEIGHT);
                     rgb_to_i420_into(&mut buffer, &rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
                     let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
@@ -602,13 +610,13 @@ fn spawn_screen_capture(
                         }
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Ok(None) => break,
+                Err(_) => {
                     if generation.load(Ordering::SeqCst) != generation_at_start {
                         break;
                     }
                     continue;
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     })
