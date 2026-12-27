@@ -190,6 +190,7 @@ pub struct HomeScreen {
     forward_channels: Vec<(String, String, bool, Vec<ChannelSummary>)>,
     hovered_message: Option<String>,
     hovered_channel: Option<String>,
+    hovered_conversation: Option<String>,
     revealed_spoilers: std::collections::HashSet<String>,
     notifications_mode: crate::client_notifications::NotificationsMode,
     show_quick_switch: bool,
@@ -377,6 +378,7 @@ impl HomeScreen {
             forward_channels: Vec::new(),
             hovered_message: None,
             hovered_channel: None,
+            hovered_conversation: None,
             revealed_spoilers: std::collections::HashSet::new(),
             notifications_mode: crate::client_notifications::load_notifications_mode(),
             show_quick_switch: false,
@@ -2975,7 +2977,10 @@ impl HomeScreen {
                                     div()
                                         .text_xs()
                                         .text_color(rgba(crate::theme::TEXT_MUTED))
-                                        .child(format_time_ms(pin.message_created_at_ms)),
+                                        .child(discord_timestamp_label(
+                                            pin.message_created_at_ms,
+                                            now_ms(),
+                                        )),
                                 ),
                         )
                         .child(div().child(body_text))
@@ -10325,7 +10330,7 @@ fn author_line(
                 })
                 .child(format!(
                     "{}{}",
-                    format_time_ms(created_at_ms),
+                    discord_timestamp_label(created_at_ms, now_ms()),
                     edited_suffix(edited_at_ms)
                 )),
         )
@@ -11469,6 +11474,38 @@ fn format_time_ms(created_at_ms: i64) -> String {
     format!("{hours:02}:{minutes:02}")
 }
 
+fn discord_timestamp_label(created_at_ms: i64, now_ms: i64) -> String {
+    let day_ms = 86_400_000;
+    let created_day = created_at_ms.div_euclid(day_ms);
+    let now_day = now_ms.div_euclid(day_ms);
+    let secs = created_at_ms.div_euclid(1000).rem_euclid(86_400);
+    let hours = secs / 3600;
+    let minutes = (secs / 60) % 60;
+    let hour12 = match hours % 12 {
+        0 => 12,
+        h => h,
+    };
+    let suffix = if hours < 12 { "AM" } else { "PM" };
+    let time = format!("{hour12}:{minutes:02} {suffix}");
+    if created_day == now_day {
+        format!("Today at {time}")
+    } else if created_day == now_day - 1 {
+        format!("Yesterday at {time}")
+    } else {
+        let z = created_day + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = if month <= 2 { y + 1 } else { y };
+        format!("{month:02}/{day:02}/{year:04}")
+    }
+}
+
 fn labelled_field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
     div()
         .flex()
@@ -12429,6 +12466,7 @@ impl Render for HomeScreen {
             let clicked = item.clone();
             let item_unread = self.unread_for("direct", &item.conversation_id);
             let close_id = item.conversation_id.clone();
+            let hover_conversation_id = item.conversation_id.clone();
             conversation_list = conversation_list.child(
                 div()
                     .id(format!("conversation-{}", item.conversation_id))
@@ -12453,6 +12491,16 @@ impl Render for HomeScreen {
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.select_conversation(clicked.clone(), cx)
                     }))
+                    .on_hover(cx.listener(move |screen, hovered, _, cx| {
+                        if *hovered {
+                            screen.hovered_conversation = Some(hover_conversation_id.clone());
+                        } else if screen.hovered_conversation.as_deref()
+                            == Some(hover_conversation_id.as_str())
+                        {
+                            screen.hovered_conversation = None;
+                        }
+                        cx.notify();
+                    }))
                     .child(self.avatar_element(&item.peer_user_id, &item.peer_display_name))
                     .child(div().flex_1().child(if item_unread > 0 {
                         format!("{} ({})", item.peer_display_name, item_unread)
@@ -12460,18 +12508,25 @@ impl Render for HomeScreen {
                         item.peer_display_name.clone()
                     }))
                     .child(
-                        div()
-                            .id(format!("close-conversation-{}", item.conversation_id))
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(rgba(crate::theme::TEXT_MUTED))
-                            .on_click(cx.listener(move |screen, _, _, cx| {
-                                cx.stop_propagation();
-                                screen.close_direct_conversation_action(close_id.clone(), cx)
-                            }))
-                            .child("\u{00d7}"),
+                        if self.hovered_conversation.as_deref()
+                            == Some(item.conversation_id.as_str())
+                        {
+                            div()
+                                .id(format!("close-conversation-{}", item.conversation_id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    cx.stop_propagation();
+                                    screen.close_direct_conversation_action(close_id.clone(), cx)
+                                }))
+                                .child("\u{00d7}")
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        },
                     ),
             );
         }
@@ -12666,6 +12721,7 @@ impl Render for HomeScreen {
             let clicked = group.clone();
             let group_unread = self.unread_for("group", &group.id);
             let close_group_id = group.id.clone();
+            let hover_group_id = group.id.clone();
             group_list =
                 group_list.child(
                     div()
@@ -12691,6 +12747,16 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.select_group(clicked.clone(), cx)
                         }))
+                        .on_hover(cx.listener(move |screen, hovered, _, cx| {
+                            if *hovered {
+                                screen.hovered_conversation = Some(hover_group_id.clone());
+                            } else if screen.hovered_conversation.as_deref()
+                                == Some(hover_group_id.as_str())
+                            {
+                                screen.hovered_conversation = None;
+                            }
+                            cx.notify();
+                        }))
                         .child(avatar_circle(&group.id, &group.name))
                         .child(div().flex_1().child(if group_unread > 0 {
                             format!(
@@ -12701,18 +12767,23 @@ impl Render for HomeScreen {
                             format!("{} ({})", group.name, group.participant_count)
                         }))
                         .child(
-                            div()
-                                .id(format!("close-group-{}", group.id))
-                                .px_2()
-                                .py_0p5()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .text_color(rgba(crate::theme::TEXT_MUTED))
-                                .on_click(cx.listener(move |screen, _, _, cx| {
-                                    cx.stop_propagation();
-                                    screen.close_group_action(close_group_id.clone(), cx)
-                                }))
-                                .child("\u{00d7}"),
+                            if self.hovered_conversation.as_deref() == Some(group.id.as_str()) {
+                                div()
+                                    .id(format!("close-group-{}", group.id))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        cx.stop_propagation();
+                                        screen.close_group_action(close_group_id.clone(), cx)
+                                    }))
+                                    .child("\u{00d7}")
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            },
                         ),
                 );
         }
@@ -15694,9 +15765,7 @@ impl Render for HomeScreen {
                                                                     })
                                                                     .child(format!(
                                                                         "{}{}",
-                                                                        format_time_ms(
-                                                                            message.created_at_ms,
-                                                                        ),
+                                                                        discord_timestamp_label(message.created_at_ms, now_ms()),
                                                                         edited_suffix(
                                                                             message.edited_at_ms
                                                                         ),
@@ -17747,6 +17816,7 @@ mod tests {
                             peer_display_name: "Marie Dupont".to_string(),
                         }];
                     screen.selected_conversation_id = Some("conv1".to_string());
+                    screen.hovered_conversation = Some("conv1".to_string());
                     screen.show_pinned = false;
                     screen.pinned_messages = vec![discord_core::servers::PinnedMessageSummary {
                         message_id: "dmsg1".to_string(),
@@ -17832,6 +17902,7 @@ mod tests {
                         participant_count: 3,
                     }];
                     screen.selected_group_id = Some("grp1".to_string());
+                    screen.hovered_conversation = Some("grp1".to_string());
                     screen.unread_counts.insert("group:grp1".to_string(), 2);
                     screen.group_messages = vec![
                         discord_core::groups::GroupMessageSummary {
