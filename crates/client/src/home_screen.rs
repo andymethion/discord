@@ -88,6 +88,7 @@ pub struct HomeScreen {
     show_new_group: bool,
     show_new_dm: bool,
     show_friends: bool,
+    show_inbox: bool,
     friend_requests_incoming: Vec<discord_core::auth::FriendRequestSummary>,
     friend_requests_outgoing: Vec<discord_core::auth::FriendRequestSummary>,
     friends_list: Vec<UserSummary>,
@@ -272,6 +273,7 @@ impl HomeScreen {
             show_new_group: false,
             show_new_dm: false,
             show_friends: false,
+            show_inbox: false,
             friend_requests_incoming: Vec::new(),
             friend_requests_outgoing: Vec::new(),
             friends_list: Vec::new(),
@@ -2742,6 +2744,143 @@ impl HomeScreen {
             Err(error) => self.status = error,
         }
         cx.notify();
+    }
+
+    fn inbox_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut panel = div()
+            .id("inbox-panel-scroll")
+            .absolute()
+            .top(gpui::px(64.0))
+            .right(gpui::px(16.0))
+            .w(gpui::px(360.0))
+            .max_h(gpui::px(520.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded_lg()
+            .bg(rgba(crate::theme::BG_FLOATING))
+            .border_1()
+            .border_color(rgba(crate::theme::BORDER))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .pb_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("Inbox"),
+                    )
+                    .child(
+                        div()
+                            .id("close-inbox")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.show_inbox = false;
+                                cx.notify();
+                            }))
+                            .child("\u{00d7}"),
+                    ),
+            );
+        let mut any_unread = false;
+        for item in &self.direct_conversations {
+            let unread = self.unread_for("direct", &item.conversation_id);
+            if unread > 0 {
+                any_unread = true;
+                let conversation = item.clone();
+                let peer_id = item.peer_user_id.clone();
+                let avatar = if let Some(image) = self
+                    .avatar_files
+                    .get(&peer_id)
+                    .and_then(|fid| self.avatar_images.get(fid))
+                {
+                    div()
+                        .w(gpui::px(32.0))
+                        .h(gpui::px(32.0))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .flex_none()
+                        .child(
+                            gpui::img(gpui::ImageSource::Render(image.clone()))
+                                .w(gpui::px(32.0))
+                                .h(gpui::px(32.0)),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(gpui::px(32.0))
+                        .h(gpui::px(32.0))
+                        .rounded_full()
+                        .flex_none()
+                        .bg(rgba(author_color(&peer_id)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgba(0xffffffff))
+                        .child(
+                            div()
+                                .text_xs()
+                                .child(avatar_initials(&item.peer_display_name)),
+                        )
+                        .into_any_element()
+                };
+                panel = panel.child(
+                    div()
+                        .id(format!("inbox-row-{}", item.conversation_id))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.select_conversation(conversation.clone(), cx)
+                        }))
+                        .child(avatar)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .child(item.peer_display_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .min_w(gpui::px(18.0))
+                                .h(gpui::px(18.0))
+                                .px_1()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgba(crate::theme::DANGER))
+                                .text_xs()
+                                .text_color(rgba(0xffffffff))
+                                .child(unread.to_string()),
+                        ),
+                );
+            }
+        }
+        if !any_unread {
+            panel = panel.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                    .text_center()
+                    .child("No mentions or invites here yet."),
+            );
+        }
+        panel.into_any_element()
     }
 
     fn pinned_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -8037,6 +8176,7 @@ impl HomeScreen {
 
     fn select_conversation(&mut self, item: DirectConversationListItem, cx: &mut Context<Self>) {
         self.show_friends = false;
+        self.show_inbox = false;
         self.show_nitro = false;
         self.show_shop = false;
         self.stash_current_draft(cx);
@@ -10313,6 +10453,16 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "check",
                 include_bytes!("../assets/icons/check.png") as &[u8],
             ),
+            ("gift", include_bytes!("../assets/icons/gift.png") as &[u8]),
+            (
+                "sticker",
+                include_bytes!("../assets/icons/sticker.png") as &[u8],
+            ),
+            (
+                "inbox",
+                include_bytes!("../assets/icons/inbox.png") as &[u8],
+            ),
+            ("help", include_bytes!("../assets/icons/help.png") as &[u8]),
             ("x", include_bytes!("../assets/icons/x.png") as &[u8]),
             ("gem", include_bytes!("../assets/icons/gem.png") as &[u8]),
             (
@@ -12835,6 +12985,56 @@ impl Render for HomeScreen {
                             cx.notify();
                         }))
                         .child(app_icon("sliders", 20.0)),
+                )
+                .child(
+                    div()
+                        .id("toggle-inbox")
+                        .tooltip({
+                            let label: String = "Inbox".to_string();
+                            move |_window, cx| {
+                                let label = label.clone();
+                                cx.new(move |_| TooltipText(label)).into()
+                            }
+                        })
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if self.show_inbox {
+                            rgba(crate::theme::ACCENT)
+                        } else {
+                            rgba(crate::theme::BG_RAISED)
+                        })
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_inbox = !screen.show_inbox;
+                            cx.notify();
+                        }))
+                        .child(app_icon("inbox", 20.0)),
+                )
+                .child(
+                    div()
+                        .id("toggle-help")
+                        .tooltip({
+                            let label: String = "Help".to_string();
+                            move |_window, cx| {
+                                let label = label.clone();
+                                cx.new(move |_| TooltipText(label)).into()
+                            }
+                        })
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if self.show_shortcuts {
+                            rgba(crate::theme::ACCENT)
+                        } else {
+                            rgba(crate::theme::BG_RAISED)
+                        })
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.show_shortcuts = !screen.show_shortcuts;
+                            cx.notify();
+                        }))
+                        .child(app_icon("help", 20.0)),
                 ),
         );
 
@@ -13465,7 +13665,95 @@ impl Render for HomeScreen {
                                                 }))
                                                 .child("+"),
                                         )
-                                        .child(div().flex_1().child(self.group_composer.clone())),
+                                        .child(div().flex_1().child(self.group_composer.clone()))
+                                        .child(
+                                            div()
+                                                .id("composer-gift")
+                                            .tooltip({
+                                                let label: String = "Gift a subscription".to_string();
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_1()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.status = "Gifts are not available in this self-hosted build".to_string();
+                                                    cx.notify();
+                                                }))
+                                                .child(app_icon("gift", 20.0)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("composer-gif")
+                                            .tooltip({
+                                                let label: String = "GIF".to_string();
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_1()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.status = "GIF search is not available in this self-hosted build".to_string();
+                                                    cx.notify();
+                                                }))
+                                                .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).child("GIF")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("composer-sticker")
+                                            .tooltip({
+                                                let label: String = "Sticker".to_string();
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_1()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.status = "Stickers are not available in this self-hosted build".to_string();
+                                                    cx.notify();
+                                                }))
+                                                .child(app_icon("sticker", 20.0)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("composer-emoji")
+                                            .tooltip({
+                                                let label: String = "Emoji".to_string();
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_1()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    let input = screen.group_composer.clone();
+                                                    input.update(cx, |input, _| {
+                                                        let current = input.content().to_string();
+                                                        input.set_content(&format!("{current}\u{1f600}"));
+                                                    });
+                                                    cx.notify();
+                                                }))
+                                                .child(app_icon("smile", 20.0)),
+                                        )
                                 ),
                         ),
                 )
@@ -13623,7 +13911,57 @@ impl Render for HomeScreen {
                                         }
                                     }))
                                     .child(app_icon("phone", 20.0)),
-                            ),
+                            )
+                                .child(
+                                    div()
+                                        .id("toggle-inbox")
+                                    .tooltip({
+                                        let label: String = "Inbox".to_string();
+                                        move |_window, cx| {
+                                            let label = label.clone();
+                                            cx.new(move |_| TooltipText(label)).into()
+                                        }
+                                    })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(if self.show_inbox {
+                                            rgba(crate::theme::ACCENT)
+                                        } else {
+                                            rgba(crate::theme::BG_RAISED)
+                                        })
+                                        .on_click(cx.listener(|screen, _, _, cx| {
+                                            screen.show_inbox = !screen.show_inbox;
+                                            cx.notify();
+                                        }))
+                                        .child(app_icon("inbox", 20.0)),
+                                )
+                                .child(
+                                    div()
+                                        .id("toggle-help")
+                                    .tooltip({
+                                        let label: String = "Help".to_string();
+                                        move |_window, cx| {
+                                            let label = label.clone();
+                                            cx.new(move |_| TooltipText(label)).into()
+                                        }
+                                    })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(if self.show_shortcuts {
+                                            rgba(crate::theme::ACCENT)
+                                        } else {
+                                            rgba(crate::theme::BG_RAISED)
+                                        })
+                                        .on_click(cx.listener(|screen, _, _, cx| {
+                                            screen.show_shortcuts = !screen.show_shortcuts;
+                                            cx.notify();
+                                        }))
+                                        .child(app_icon("help", 20.0)),
+                                )
                     )
                     .child(if self.active_call_kind.as_deref() == Some("direct") {
                         self.call_bar(cx).into_any_element()
@@ -14097,6 +14435,94 @@ impl Render for HomeScreen {
                                         .child("+"),
                                 )
                             .child(div().flex_1().child(self.dm_composer.clone()))
+                            .child(
+                                div()
+                                    .id("composer-gift")
+                                .tooltip({
+                                    let label: String = "Gift a subscription".to_string();
+                                    move |_window, cx| {
+                                        let label = label.clone();
+                                        cx.new(move |_| TooltipText(label)).into()
+                                    }
+                                })
+                                    .px_1()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.status = "Gifts are not available in this self-hosted build".to_string();
+                                        cx.notify();
+                                    }))
+                                    .child(app_icon("gift", 20.0)),
+                            )
+                            .child(
+                                div()
+                                    .id("composer-gif")
+                                .tooltip({
+                                    let label: String = "GIF".to_string();
+                                    move |_window, cx| {
+                                        let label = label.clone();
+                                        cx.new(move |_| TooltipText(label)).into()
+                                    }
+                                })
+                                    .px_1()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.status = "GIF search is not available in this self-hosted build".to_string();
+                                        cx.notify();
+                                    }))
+                                    .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).child("GIF")),
+                            )
+                            .child(
+                                div()
+                                    .id("composer-sticker")
+                                .tooltip({
+                                    let label: String = "Sticker".to_string();
+                                    move |_window, cx| {
+                                        let label = label.clone();
+                                        cx.new(move |_| TooltipText(label)).into()
+                                    }
+                                })
+                                    .px_1()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.status = "Stickers are not available in this self-hosted build".to_string();
+                                        cx.notify();
+                                    }))
+                                    .child(app_icon("sticker", 20.0)),
+                            )
+                            .child(
+                                div()
+                                    .id("composer-emoji")
+                                .tooltip({
+                                    let label: String = "Emoji".to_string();
+                                    move |_window, cx| {
+                                        let label = label.clone();
+                                        cx.new(move |_| TooltipText(label)).into()
+                                    }
+                                })
+                                    .px_1()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_color(rgba(crate::theme::TEXT_MUTED))
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        let input = screen.dm_composer.clone();
+                                        input.update(cx, |input, _| {
+                                            let current = input.content().to_string();
+                                            input.set_content(&format!("{current}\u{1f600}"));
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(app_icon("smile", 20.0)),
+                            )
                             )
                             ,
                     ),
@@ -14165,6 +14591,7 @@ impl Render for HomeScreen {
                         || screen.show_shortcuts
                         || screen.show_poll_form
                         || screen.show_pinned
+                        || screen.show_inbox
                         || screen.show_server_tools
                         || screen.show_saved
                         || screen.profile_user.is_some()
@@ -14183,6 +14610,7 @@ impl Render for HomeScreen {
                     screen.show_shortcuts = false;
                     screen.show_poll_form = false;
                     screen.show_pinned = false;
+                    screen.show_inbox = false;
                     screen.show_server_tools = false;
                     screen.show_saved = false;
                     screen.profile_user = None;
@@ -14502,6 +14930,56 @@ impl Render for HomeScreen {
                                                             .child(div().flex_1().child(self.server_search_input.clone()))
                                                             .child(app_icon("search", 14.0)),
                                                     )
+                                                        .child(
+                                                            div()
+                                                                .id("toggle-inbox")
+                                                            .tooltip({
+                                                                let label: String = "Inbox".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
+                                                                .px_3()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(if self.show_inbox {
+                                                                    rgba(crate::theme::ACCENT)
+                                                                } else {
+                                                                    rgba(crate::theme::BG_RAISED)
+                                                                })
+                                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                                    screen.show_inbox = !screen.show_inbox;
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(app_icon("inbox", 20.0)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("toggle-help")
+                                                            .tooltip({
+                                                                let label: String = "Help".to_string();
+                                                                move |_window, cx| {
+                                                                    let label = label.clone();
+                                                                    cx.new(move |_| TooltipText(label)).into()
+                                                                }
+                                                            })
+                                                                .px_3()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(if self.show_shortcuts {
+                                                                    rgba(crate::theme::ACCENT)
+                                                                } else {
+                                                                    rgba(crate::theme::BG_RAISED)
+                                                                })
+                                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                                    screen.show_shortcuts = !screen.show_shortcuts;
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(app_icon("help", 20.0)),
+                                                        )
                                 )
                                 .child(if !self.message_search_results.is_empty() {
                                     div()
@@ -15640,6 +16118,69 @@ impl Render for HomeScreen {
                                         .child(div().flex_1().child(self.composer_input.clone()))
                                         .child(
                                             div()
+                                                .id("composer-gift")
+                                            .tooltip({
+                                                let label: String = "Gift a subscription".to_string();
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_1()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.status = "Gifts are not available in this self-hosted build".to_string();
+                                                    cx.notify();
+                                                }))
+                                                .child(app_icon("gift", 20.0)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("composer-gif")
+                                            .tooltip({
+                                                let label: String = "GIF".to_string();
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_1()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.status = "GIF search is not available in this self-hosted build".to_string();
+                                                    cx.notify();
+                                                }))
+                                                .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).child("GIF")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("composer-sticker")
+                                            .tooltip({
+                                                let label: String = "Sticker".to_string();
+                                                move |_window, cx| {
+                                                    let label = label.clone();
+                                                    cx.new(move |_| TooltipText(label)).into()
+                                                }
+                                            })
+                                                .px_1()
+                                                .py_1()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.status = "Stickers are not available in this self-hosted build".to_string();
+                                                    cx.notify();
+                                                }))
+                                                .child(app_icon("sticker", 20.0)),
+                                        )
+                                        .child(
+                                            div()
                                                 .id("toggle-emoji-picker")
                                                 .px_2()
                                                 .py_1()
@@ -15716,6 +16257,11 @@ impl Render for HomeScreen {
             })
             .child(if self.show_pinned {
                 self.pinned_panel(cx)
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.show_inbox {
+                self.inbox_panel(cx)
             } else {
                 div().into_any_element()
             })
