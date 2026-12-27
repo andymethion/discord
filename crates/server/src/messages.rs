@@ -779,8 +779,8 @@ pub async fn delete_message(
     message_id: Uuid,
     actor_id: Uuid,
 ) -> Result<MessageRecord, MessageError> {
-    require_channel_member(pool, channel_id, actor_id).await?;
-    delete_message_record(pool, scylla, channel_id, message_id, actor_id).await
+    let server_id = require_channel_member(pool, channel_id, actor_id).await?;
+    delete_message_record(pool, scylla, server_id, channel_id, message_id, actor_id).await
 }
 
 pub async fn delete_message_in_server(
@@ -795,12 +795,13 @@ pub async fn delete_message_in_server(
     if owner_server_id != server_id {
         return Err(MessageError::ChannelNotFound);
     }
-    delete_message_record(pool, scylla, channel_id, message_id, actor_id).await
+    delete_message_record(pool, scylla, server_id, channel_id, message_id, actor_id).await
 }
 
 async fn delete_message_record(
     pool: &PgPool,
     scylla: &Session,
+    server_id: Uuid,
     channel_id: Uuid,
     message_id: Uuid,
     actor_id: Uuid,
@@ -849,7 +850,17 @@ async fn delete_message_record(
         return Err(MessageError::MessageNotFound);
     }
     if author_id != actor_id {
-        return Err(MessageError::Forbidden);
+        // Server owners and admins may moderate other members' messages.
+        let membership = crate::servers::get_server_with_role(pool, server_id, actor_id)
+            .await
+            .map_err(|error| match error {
+                crate::servers::ServerError::Forbidden => MessageError::Forbidden,
+                crate::servers::ServerError::Database(db_error) => MessageError::Database(db_error),
+                other => MessageError::Store(other.to_string()),
+            })?;
+        if membership.role != "owner" && membership.role != "admin" {
+            return Err(MessageError::Forbidden);
+        }
     }
 
     let deleted_at_ms = SystemTime::now()

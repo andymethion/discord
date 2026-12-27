@@ -589,3 +589,136 @@ async fn channel_polls_create_vote_and_change_vote() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and a reachable ScyllaDB development instance"]
+async fn moderators_can_delete_other_members_messages() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let scylla_hosts =
+        std::env::var("TEST_SCYLLA_HOSTS").unwrap_or_else(|_| "127.0.0.1:9042".to_string());
+    let scylla = connect_session(&scylla_hosts).await.unwrap();
+    run_scylla_schema(&scylla).await.unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: Some(std::sync::Arc::new(scylla)),
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    async fn register_token(state: AppState, email: &str, username: &str) -> String {
+        let (status, body) = call(
+            state,
+            "POST",
+            "/auth/register",
+            None,
+            json!({"email": email, "username": username, "password": "super-secret-password"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        body["access_token"].as_str().unwrap().to_string()
+    }
+
+    let owner_token = register_token(state.clone(), "wanda@example.com", "wanda").await;
+    let member_token = register_token(state.clone(), "xena@example.com", "xena").await;
+    let other_token = register_token(state.clone(), "yuri@example.com", "yuri").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name":"Mod club","encryption_mode":"unencrypted"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/channels"),
+        Some(&owner_token),
+        json!({"name":"general"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let channel_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let code = body["code"].as_str().unwrap().to_string();
+    for token in [&member_token, &other_token] {
+        let (status, _) = call(
+            state.clone(),
+            "POST",
+            "/servers/join",
+            Some(token),
+            json!({"code": code}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let messages_uri = format!("/servers/{server_id}/channels/{channel_id}/messages");
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &messages_uri,
+        Some(&member_token),
+        json!({"body": "member message"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let message_id = body["id"].as_str().unwrap().to_string();
+    let message_uri = format!("{messages_uri}/{message_id}");
+
+    // Another plain member cannot delete it.
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &message_uri,
+        Some(&other_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The server owner (moderator) can.
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &message_uri,
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &messages_uri,
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}

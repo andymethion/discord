@@ -1615,15 +1615,17 @@ pub async fn delete_encrypted_channel_message(
     actor_user_id: Uuid,
     message_id: Uuid,
 ) -> Result<EncryptedChannelMessageRecord, ServerError> {
-    let existing = require_own_encrypted_channel_message(
-        pool,
-        scylla,
-        server_id,
-        channel_id,
-        actor_user_id,
-        message_id,
-    )
-    .await?;
+    require_encrypted_channel_member(pool, server_id, channel_id, actor_user_id).await?;
+    let existing = find_encrypted_channel_message(scylla, channel_id, message_id)
+        .await?
+        .ok_or(ServerError::ChannelNotFound)?;
+    if existing.sender_user_id != actor_user_id {
+        // Server owners and admins may moderate other members' messages.
+        let membership = get_server_with_role(pool, server_id, actor_user_id).await?;
+        if membership.role != "owner" && membership.role != "admin" {
+            return Err(ServerError::Forbidden);
+        }
+    }
     scylla
         .query_unpaged(
             "DELETE FROM discord.group_messages WHERE conversation_id = ? AND created_at_ms = ? AND id = ?",
