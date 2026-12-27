@@ -55,6 +55,9 @@ fn map_server_error(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) 
             "invalid_invite",
             "invalid or expired invitation",
         ),
+        ServerError::InviteNotFound => {
+            error(StatusCode::NOT_FOUND, "not_found", "invite not found")
+        }
         ServerError::Store(store_error) => {
             tracing::error!(error = %store_error, "message store request failed");
             error(
@@ -746,6 +749,42 @@ pub async fn remove_member_handler(
     Path((server_id, target_user_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
     crate::servers::remove_server_member(&state.pool, server_id, user.user_id, target_user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_invites_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(server_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<discord_core::servers::InviteListSummary>>> {
+    let invites = crate::servers::list_invites(&state.pool, server_id, user.user_id)
+        .await
+        .map_err(map_server_error)?;
+    Ok(Json(
+        invites
+            .into_iter()
+            .map(|invite| discord_core::servers::InviteListSummary {
+                id: invite.id.to_string(),
+                server_id: server_id.to_string(),
+                created_by: invite.created_by.to_string(),
+                created_at_ms: invite.created_at_ms,
+                expires_at_ms: invite.expires_at_ms,
+                max_uses: invite.max_uses,
+                used_count: invite.used_count,
+                revoked: invite.revoked,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn revoke_invite_handler(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((server_id, invite_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    crate::servers::revoke_invite(&state.pool, server_id, invite_id, user.user_id)
         .await
         .map_err(map_server_error)?;
     Ok(StatusCode::NO_CONTENT)

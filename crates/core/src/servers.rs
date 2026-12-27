@@ -179,6 +179,18 @@ pub struct CreateInviteRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InviteListSummary {
+    pub id: String,
+    pub server_id: String,
+    pub created_by: String,
+    pub created_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+    pub max_uses: Option<i32>,
+    pub used_count: i32,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InviteSummary {
     pub id: String,
     pub server_id: String,

@@ -22,6 +22,8 @@ pub enum ServerError {
     Forbidden,
     #[error("invalid or expired invitation")]
     InvalidInvite,
+    #[error("invite not found")]
+    InviteNotFound,
     #[error("message store error: {0}")]
     Store(String),
 }
@@ -305,6 +307,66 @@ pub fn hash_invite_code(code: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InviteListRecord {
+    pub id: Uuid,
+    pub created_by: Uuid,
+    pub created_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+    pub max_uses: Option<i32>,
+    pub used_count: i32,
+    pub revoked: bool,
+}
+
+pub async fn list_invites(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<InviteListRecord>, ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, i64, Option<i64>, Option<i32>, i32, bool)>(
+        "SELECT id, created_by, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from expires_at) * 1000)::bigint, max_uses, used_count, revoked_at IS NOT NULL FROM invitations WHERE server_id = $1 ORDER BY created_at DESC, id DESC",
+    )
+    .bind(server_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, created_by, created_at_ms, expires_at_ms, max_uses, used_count, revoked)| {
+                InviteListRecord {
+                    id,
+                    created_by,
+                    created_at_ms,
+                    expires_at_ms,
+                    max_uses,
+                    used_count,
+                    revoked,
+                }
+            },
+        )
+        .collect())
+}
+
+pub async fn revoke_invite(
+    pool: &PgPool,
+    server_id: Uuid,
+    invite_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    require_server_admin(pool, server_id, actor_id).await?;
+    let result =
+        sqlx::query("UPDATE invitations SET revoked_at = now() WHERE id = $1 AND server_id = $2")
+            .bind(invite_id)
+            .bind(server_id)
+            .execute(pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(ServerError::InviteNotFound);
+    }
+    Ok(())
 }
 
 pub async fn create_invite(

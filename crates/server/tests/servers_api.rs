@@ -448,3 +448,120 @@ async fn channel_topic_set_clear_and_permissions_over_http() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["topic"], "");
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a disposable Postgres database"]
+async fn list_and_revoke_invites_over_http() {
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = connect_pool(&database_url).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    sqlx::query("DELETE FROM users")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let state = AppState {
+        pool,
+        config: Config::from_vars(HashMap::new()).unwrap(),
+        scylla: None,
+        events_tx: tokio::sync::broadcast::channel(64).0,
+        valkey: None,
+        s3: None,
+    };
+
+    let owner_token = register(state.clone(), "irene@example.com", "irene").await;
+    let guest_token = register(state.clone(), "jacques@example.com", "jacques").await;
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        "/servers",
+        Some(&owner_token),
+        json!({"name":"Invite club"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let server_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        state.clone(),
+        "POST",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        json!({"max_uses": 3}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let invite_id = body["id"].as_str().unwrap().to_string();
+    let code = body["code"].as_str().unwrap().to_string();
+
+    // Plain members cannot list invites.
+    let (status, _) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/invites"),
+        Some(&guest_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let invites = body.as_array().unwrap();
+    assert_eq!(invites.len(), 1);
+    assert_eq!(invites[0]["id"], invite_id.as_str());
+    assert_eq!(invites[0]["used_count"], 0);
+    assert_eq!(invites[0]["max_uses"], 3);
+    assert_eq!(invites[0]["revoked"], false);
+    assert!(invites[0].get("code").is_none(), "codes are never listed");
+
+    // Revoke: the code stops working.
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{server_id}/invites/{invite_id}"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = call(
+        state.clone(),
+        "POST",
+        "/servers/join",
+        Some(&guest_token),
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(
+        state.clone(),
+        "GET",
+        &format!("/servers/{server_id}/invites"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().unwrap()[0]["revoked"], true);
+
+    let (status, _) = call(
+        state.clone(),
+        "DELETE",
+        &format!("/servers/{server_id}/invites/00000000-0000-0000-0000-000000000999"),
+        Some(&owner_token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

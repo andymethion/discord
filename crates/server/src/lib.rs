@@ -136,7 +136,12 @@ pub fn app(state: AppState) -> Router {
         )
         .route(
             "/servers/{id}/invites",
-            axum::routing::post(servers_api::create_invite_handler),
+            axum::routing::post(servers_api::create_invite_handler)
+                .get(servers_api::list_invites_handler),
+        )
+        .route(
+            "/servers/{id}/invites/{invite_id}",
+            axum::routing::delete(servers_api::revoke_invite_handler),
         )
         .route(
             "/servers/{server_id}/channels/{channel_id}/messages",

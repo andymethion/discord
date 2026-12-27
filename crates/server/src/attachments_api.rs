@@ -48,6 +48,9 @@ fn map_server_error(server_error: ServerError) -> (StatusCode, Json<ErrorBody>) 
             "invalid_invite",
             "invalid or expired invitation",
         ),
+        ServerError::InviteNotFound => {
+            error(StatusCode::NOT_FOUND, "not_found", "invite not found")
+        }
         ServerError::Store(store_error) => {
             tracing::error!(error = %store_error, "attachment request failed");
             error(
