@@ -33,6 +33,7 @@ pub struct HomeScreen {
     selected_server_id: Option<String>,
     channels: Vec<ChannelSummary>,
     server_members: Vec<MemberSummary>,
+    channel_members: Vec<MemberSummary>,
     categories: Vec<discord_core::servers::CategorySummary>,
     collapsed_categories: std::collections::HashSet<String>,
     roles: Vec<discord_core::servers::RoleSummary>,
@@ -177,6 +178,7 @@ impl HomeScreen {
             selected_server_id: None,
             channels: Vec::new(),
             server_members: Vec::new(),
+            channel_members: Vec::new(),
             categories: Vec::new(),
             collapsed_categories: std::collections::HashSet::new(),
             roles: Vec::new(),
@@ -687,6 +689,7 @@ impl HomeScreen {
         self.messages.clear();
         self.stop_realtime();
         self.channels.clear();
+        self.channel_members.clear();
         self.load_channels();
         cx.notify();
     }
@@ -720,6 +723,7 @@ impl HomeScreen {
         self.refresh_voice_participants();
         self.show_pinned = false;
         self.load_messages();
+        self.load_channel_members();
         self.load_pins();
         self.start_realtime_listener(cx);
         cx.notify();
@@ -6045,6 +6049,48 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn load_channel_members(&mut self) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            self.channel_members.clear();
+            return;
+        };
+        match auth_api::list_channel_members(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+        ) {
+            Ok(members) => self.channel_members = members,
+            Err(_) => self.channel_members.clear(),
+        }
+    }
+
+    fn revoke_channel_access_action(&mut self, user_id: String, cx: &mut Context<Self>) {
+        let (Some(server_id), Some(channel_id)) = (
+            self.selected_server_id.clone(),
+            self.selected_channel_id.clone(),
+        ) else {
+            return;
+        };
+        match auth_api::remove_channel_member(
+            &self.server_url,
+            &self.access_token,
+            &server_id,
+            &channel_id,
+            &user_id,
+        ) {
+            Ok(()) => {
+                self.status = "Access revoked".to_string();
+                self.load_channel_members();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn grant_channel_access(&mut self, cx: &mut Context<Self>) {
         let (Some(server_id), Some(channel_id)) = (
             self.selected_server_id.clone(),
@@ -6068,6 +6114,7 @@ impl HomeScreen {
                 self.channel_member_input
                     .update(cx, |input, _| input.clear());
                 self.status = "Access granted".to_string();
+                self.load_channel_members();
             }
             Err(error) => self.status = error,
         }
@@ -7681,6 +7728,33 @@ impl Render for HomeScreen {
                             )
                             .child("Grant access to selected channel"),
                     );
+                for member in &self.channel_members {
+                    let member_user_id = member.user_id.clone();
+                    let mut member_row = div().flex().flex_row().items_center().gap_2().child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(rgba(0xa6adc8ff))
+                            .child(format!("{} ({})", member.display_name, member.username)),
+                    );
+                    if self.can_manage_pins() {
+                        member_row = member_row.child(
+                            div()
+                                .id(format!("remove-channel-member-{}", member.user_id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::DANGER))
+                                .text_xs()
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.revoke_channel_access_action(member_user_id.clone(), cx)
+                                }))
+                                .child("Revoke"),
+                        );
+                    }
+                    channel_column = channel_column.child(member_row);
+                }
                 channel_column = channel_column.child(labelled_field(
                     "Rename role to",
                     self.rename_role_input.clone(),
@@ -11767,6 +11841,16 @@ mod tests {
                             role: "member".to_string(),
                             avatar_file_id: None,
                             status_text: "En réunion".to_string(),
+                        },
+                    ];
+                    screen.channel_members = vec![
+                        discord_core::servers::MemberSummary {
+                            user_id: "user2".to_string(),
+                            username: "marie".to_string(),
+                            display_name: "Marie Dupont".to_string(),
+                            role: "member".to_string(),
+                            avatar_file_id: None,
+                            status_text: String::new(),
                         },
                     ];
                     screen

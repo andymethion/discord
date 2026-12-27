@@ -2012,6 +2012,26 @@ pub fn list_channel_members(
     )
 }
 
+pub fn remove_channel_member(
+    base_url: &str,
+    access_token: &str,
+    server_id: &str,
+    channel_id: &str,
+    user_id: &str,
+) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "DELETE",
+        &format!("/servers/{server_id}/channels/{channel_id}/members/{user_id}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn list_roles(
     base_url: &str,
     access_token: &str,
@@ -2390,8 +2410,8 @@ mod tests {
         list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
         list_server_members, list_threads, list_unread_counters, list_user_devices,
         list_voice_participants, login, mark_read, percent_encode, presign_attachment,
-        presign_direct_attachment, search_server, search_users, send_encrypted_channel_message,
-        send_group_message, send_message, store_channel_welcome,
+        presign_direct_attachment, remove_channel_member, search_server, search_users,
+        send_encrypted_channel_message, send_group_message, send_message, store_channel_welcome,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -2515,6 +2535,13 @@ mod tests {
         let base = spawn_one_shot_server("204 No Content", "");
 
         delete_message(&base, "token", "srv1", "chan1", "msg1").unwrap();
+    }
+
+    #[test]
+    fn remove_channel_member_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        remove_channel_member(&base, "token", "srv1", "chan1", "user1").unwrap();
     }
 
     #[test]
