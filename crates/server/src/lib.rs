@@ -5,6 +5,7 @@ pub mod conversations;
 pub mod conversations_api;
 pub mod db;
 pub mod files;
+pub mod friends;
 pub mod groups;
 pub mod groups_api;
 pub mod messages;
@@ -72,6 +73,19 @@ pub fn app(state: AppState) -> Router {
                 .delete(auth::api::unblock_user_handler),
         )
         .route("/users/search", get(auth::api::search_users_handler))
+        .route("/friends", get(friends::list_friends_handler))
+        .route(
+            "/friends/requests",
+            get(friends::list_friend_requests_handler).post(friends::send_friend_request_handler),
+        )
+        .route(
+            "/friends/requests/{id}/accept",
+            axum::routing::post(friends::accept_friend_request_handler),
+        )
+        .route(
+            "/friends/requests/{id}/decline",
+            axum::routing::post(friends::decline_friend_request_handler),
+        )
         .route(
             "/users/{id}/devices",
             get(auth::api::list_user_devices_handler),

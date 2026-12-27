@@ -56,6 +56,19 @@ pub struct UserSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendFriendRequestRequest {
+    pub user_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FriendRequestSummary {
+    pub id: String,
+    pub direction: String,
+    pub user: UserSummary,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegisterDeviceRequest {
     pub name: String,
     pub signing_public_key: String,

@@ -88,6 +88,9 @@ pub struct HomeScreen {
     show_new_group: bool,
     show_new_dm: bool,
     show_friends: bool,
+    friend_requests_incoming: Vec<discord_core::auth::FriendRequestSummary>,
+    friend_requests_outgoing: Vec<discord_core::auth::FriendRequestSummary>,
+    friends_list: Vec<UserSummary>,
     show_nitro: bool,
     show_shop: bool,
     friends_tab: u8,
@@ -269,6 +272,9 @@ impl HomeScreen {
             show_new_group: false,
             show_new_dm: false,
             show_friends: false,
+            friend_requests_incoming: Vec::new(),
+            friend_requests_outgoing: Vec::new(),
+            friends_list: Vec::new(),
             show_nitro: false,
             show_shop: false,
             friends_tab: 0,
@@ -7280,6 +7286,7 @@ impl HomeScreen {
         if self.show_add_friend && !self.search_results.is_empty() {
             for user in &self.search_results {
                 let peer = user.clone();
+                let peer_name = user.display_name.clone();
                 let peer_id = user.id.clone();
                 list = list.child(
                     div()
@@ -7324,6 +7331,31 @@ impl HomeScreen {
                                     cx.notify();
                                 }))
                                 .child(app_icon("message-plus", 17.0)),
+                        )
+                        .child(
+                            div()
+                                .id(format!("friend-add-{}", peer_id))
+                                .px_2()
+                                .py_1()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    match auth_api::send_friend_request(
+                                        &screen.server_url,
+                                        &screen.access_token,
+                                        &peer_id,
+                                    ) {
+                                        Ok(_) => {
+                                            screen.status =
+                                                format!("Friend request sent to {}", peer_name);
+                                            screen.refresh_friends();
+                                        }
+                                        Err(error) => screen.status = error,
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(app_icon("users", 16.0)),
                         ),
                 );
             }
@@ -7338,15 +7370,167 @@ impl HomeScreen {
                 _ => true,
             })
             .collect();
+        struct FriendRowData {
+            id: String,
+            username: String,
+            display_name: String,
+            conversation: Option<DirectConversationListItem>,
+        }
+        let mut merged: Vec<FriendRowData> = Vec::new();
+        if tab != 2 {
+            for item in &filtered {
+                merged.push(FriendRowData {
+                    id: item.peer_user_id.clone(),
+                    username: item.peer_username.clone(),
+                    display_name: item.peer_display_name.clone(),
+                    conversation: Some((*item).clone()),
+                });
+            }
+            if tab != 3 {
+                for user in &self.friends_list {
+                    let online_ok = tab != 0 || self.online_users.contains(&user.id);
+                    if !merged.iter().any(|row| row.id == user.id) && online_ok {
+                        merged.push(FriendRowData {
+                            id: user.id.clone(),
+                            username: user.username.clone(),
+                            display_name: user.display_name.clone(),
+                            conversation: None,
+                        });
+                    }
+                }
+            }
+        }
         if tab == 2 {
-            list = list.child(
-                div()
-                    .p_4()
-                    .text_sm()
-                    .text_color(rgba(crate::theme::TEXT_MUTED))
-                    .child("There are no pending friend requests. Here's where you'll see friend requests."),
-            );
-        } else if filtered.is_empty() {
+            if self.friend_requests_incoming.is_empty() {
+                list = list.child(
+                    div()
+                        .p_4()
+                        .text_sm()
+                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                        .child("There are no pending friend requests. Here's where you'll see friend requests."),
+                );
+            }
+            for req in &self.friend_requests_incoming {
+                let accept_id = req.id.clone();
+                let decline_id = req.id.clone();
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .child(account_avatar(self, &req.user.id, &req.user.display_name))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child(req.user.display_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                                        .child("Incoming Friend Request"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(format!("accept-friend-{}", accept_id))
+                                .px_2()
+                                .py_1()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    match auth_api::respond_friend_request(
+                                        &screen.server_url,
+                                        &screen.access_token,
+                                        &accept_id,
+                                        true,
+                                    ) {
+                                        Ok(()) => {
+                                            screen.status = "Friend request accepted".to_string();
+                                            screen.refresh_friends();
+                                        }
+                                        Err(error) => screen.status = error,
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(app_icon("check", 16.0)),
+                        )
+                        .child(
+                            div()
+                                .id(format!("decline-friend-{}", decline_id))
+                                .px_2()
+                                .py_1()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(rgba(crate::theme::BG_RAISED))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    match auth_api::respond_friend_request(
+                                        &screen.server_url,
+                                        &screen.access_token,
+                                        &decline_id,
+                                        false,
+                                    ) {
+                                        Ok(()) => {
+                                            screen.status = "Friend request declined".to_string();
+                                            screen.refresh_friends();
+                                        }
+                                        Err(error) => screen.status = error,
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(app_icon("x", 16.0)),
+                        ),
+                );
+            }
+            if !self.friend_requests_outgoing.is_empty() {
+                list = list.child(
+                    div()
+                        .px_3()
+                        .pt_3()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgba(crate::theme::TEXT_MUTED))
+                        .child("OUTGOING FRIEND REQUESTS"),
+                );
+                for req in &self.friend_requests_outgoing {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .child(account_avatar(self, &req.user.id, &req.user.display_name))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .child(div().text_sm().child(req.user.display_name.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgba(crate::theme::TEXT_MUTED))
+                                            .child("Pending"),
+                                    ),
+                            ),
+                    );
+                }
+            }
+        } else if merged.is_empty() {
             list = list.child(
                 div()
                     .p_4()
@@ -7355,13 +7539,18 @@ impl HomeScreen {
                     .child("There are no friends here yet."),
             );
         }
-        for item in &filtered {
-            let conversation = (*item).clone();
-            let peer_id = item.peer_user_id.clone();
-            let online = self.online_users.contains(&item.peer_user_id);
+        for row_data in &merged {
+            let conversation = row_data.conversation.clone();
+            let peer_id = row_data.id.clone();
+            let peer_username = row_data.username.clone();
+            let peer_display = row_data.display_name.clone();
+            let click_id = peer_id.clone();
+            let click_username = peer_username.clone();
+            let click_display = peer_display.clone();
+            let online = self.online_users.contains(&peer_id);
             list = list.child(
                 div()
-                    .id(format!("friend-{}", item.peer_user_id))
+                    .id(format!("friend-{}", peer_id))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -7371,13 +7560,29 @@ impl HomeScreen {
                     .rounded_md()
                     .cursor_pointer()
                     .on_click(cx.listener(move |screen, _, _, cx| {
-                        screen.select_conversation(conversation.clone(), cx)
+                        if let Some(conv) = conversation.clone() {
+                            screen.select_conversation(conv, cx);
+                        } else {
+                            screen.select_peer(
+                                UserSummary {
+                                    id: click_id.clone(),
+                                    email: String::new(),
+                                    username: click_username.clone(),
+                                    display_name: click_display.clone(),
+                                    avatar_file_id: screen.avatar_files.get(&click_id).cloned(),
+                                },
+                                cx,
+                            );
+                            screen.show_new_dm = true;
+                            screen.show_friends = false;
+                            cx.notify();
+                        }
                     }))
                     .child(
                         div()
                             .relative()
                             .flex_none()
-                            .child(account_avatar(self, &peer_id, &item.peer_display_name))
+                            .child(account_avatar(self, &peer_id, &peer_display))
                             .child(
                                 div()
                                     .absolute()
@@ -7404,13 +7609,13 @@ impl HomeScreen {
                                 div()
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .child(item.peer_display_name.clone()),
+                                    .child(peer_display.clone()),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(rgba(crate::theme::TEXT_MUTED))
-                                    .child(format!("@{}", item.peer_username)),
+                                    .child(format!("@{}", peer_username)),
                             ),
                     ),
             );
@@ -7469,6 +7674,22 @@ impl HomeScreen {
         page.child(body)
     }
 
+    fn refresh_friends(&mut self) {
+        if let Ok(friends) = auth_api::list_friends(&self.server_url, &self.access_token) {
+            self.friends_list = friends;
+        }
+        if let Ok(requests) =
+            auth_api::list_friend_requests(&self.server_url, &self.access_token, "incoming")
+        {
+            self.friend_requests_incoming = requests;
+        }
+        if let Ok(requests) =
+            auth_api::list_friend_requests(&self.server_url, &self.access_token, "outgoing")
+        {
+            self.friend_requests_outgoing = requests;
+        }
+    }
+
     fn enter_direct_mode(&mut self, cx: &mut Context<Self>) {
         self.mode = HomeMode::Direct;
         self.show_friends = true;
@@ -7478,6 +7699,7 @@ impl HomeScreen {
         self.stop_realtime();
         self.refresh_direct_conversations();
         self.refresh_pending_count();
+        self.refresh_friends();
         cx.notify();
     }
 
@@ -10011,6 +10233,11 @@ fn app_icon(name: &'static str, size: f32) -> gpui::AnyElement {
                 "volume",
                 include_bytes!("../assets/icons/volume.png") as &[u8],
             ),
+            (
+                "check",
+                include_bytes!("../assets/icons/check.png") as &[u8],
+            ),
+            ("x", include_bytes!("../assets/icons/x.png") as &[u8]),
             ("gem", include_bytes!("../assets/icons/gem.png") as &[u8]),
             (
                 "shopping-bag",

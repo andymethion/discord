@@ -692,6 +692,62 @@ pub fn delete_direct_message(
     Ok(())
 }
 
+pub fn send_friend_request(
+    base_url: &str,
+    access_token: &str,
+    user_id: &str,
+) -> Result<discord_core::auth::FriendRequestSummary, String> {
+    let request = discord_core::auth::SendFriendRequestRequest {
+        user_id: user_id.to_string(),
+    };
+    let body = to_json(&request)?;
+    request_json(
+        base_url,
+        "POST",
+        "/friends/requests",
+        Some(&body),
+        Some(access_token),
+    )
+}
+
+pub fn list_friend_requests(
+    base_url: &str,
+    access_token: &str,
+    direction: &str,
+) -> Result<Vec<discord_core::auth::FriendRequestSummary>, String> {
+    request_json(
+        base_url,
+        "GET",
+        &format!("/friends/requests?direction={direction}"),
+        None,
+        Some(access_token),
+    )
+}
+
+pub fn list_friends(base_url: &str, access_token: &str) -> Result<Vec<UserSummary>, String> {
+    request_json(base_url, "GET", "/friends", None, Some(access_token))
+}
+
+pub fn respond_friend_request(
+    base_url: &str,
+    access_token: &str,
+    request_id: &str,
+    accept: bool,
+) -> Result<(), String> {
+    let action = if accept { "accept" } else { "decline" };
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/friends/requests/{request_id}/{action}"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn search_users(
     base_url: &str,
     access_token: &str,
