@@ -2381,6 +2381,117 @@ pub async fn require_permission(
     }
 }
 
+async fn load_role_in_server(
+    pool: &PgPool,
+    server_id: Uuid,
+    role_id: Uuid,
+) -> Result<RoleRecord, ServerError> {
+    let record: Option<RoleRecord> = sqlx::query_as(
+        "SELECT id, server_id, name, permissions, position, is_default FROM roles WHERE id = $1 AND server_id = $2",
+    )
+    .bind(role_id)
+    .bind(server_id)
+    .fetch_optional(pool)
+    .await?;
+    record.ok_or(ServerError::Validation {
+        field: "role_id",
+        message: "must reference a role in this server".to_string(),
+    })
+}
+
+struct RoleCeiling {
+    /// Server owners and legacy admins bypass hierarchy limits (their
+    /// effective permissions are already PERM_ALL).
+    bypass: bool,
+    highest_position: i32,
+}
+
+async fn role_ceiling(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+) -> Result<RoleCeiling, ServerError> {
+    let membership = get_server_with_role(pool, server_id, actor_id).await?;
+    if membership.role == "owner" {
+        return Ok(RoleCeiling {
+            bypass: true,
+            highest_position: i32::MAX,
+        });
+    }
+    if membership.role == "admin" {
+        return Ok(RoleCeiling {
+            bypass: true,
+            highest_position: i32::MAX - 1,
+        });
+    }
+    let positions: Vec<i32> = sqlx::query_scalar(
+        "SELECT r.position FROM roles r JOIN server_member_roles smr ON smr.role_id = r.id WHERE r.server_id = $1 AND smr.user_id = $2",
+    )
+    .bind(server_id)
+    .bind(actor_id)
+    .fetch_all(pool)
+    .await?;
+    if let Some(highest) = positions.into_iter().max() {
+        return Ok(RoleCeiling {
+            bypass: false,
+            highest_position: highest,
+        });
+    }
+    let default_position: Option<i32> =
+        sqlx::query_scalar("SELECT position FROM roles WHERE server_id = $1 AND is_default")
+            .bind(server_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(RoleCeiling {
+        bypass: false,
+        highest_position: default_position.unwrap_or(0),
+    })
+}
+
+async fn require_role_below_ceiling(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    role_position: i32,
+) -> Result<RoleCeiling, ServerError> {
+    let ceiling = role_ceiling(pool, server_id, actor_id).await?;
+    if !ceiling.bypass && role_position > ceiling.highest_position {
+        return Err(ServerError::Forbidden);
+    }
+    Ok(ceiling)
+}
+
+async fn require_permissions_subset(
+    pool: &PgPool,
+    server_id: Uuid,
+    actor_id: Uuid,
+    granted: i64,
+) -> Result<(), ServerError> {
+    let effective = effective_permissions(pool, server_id, actor_id).await?;
+    if granted & !effective != 0 {
+        return Err(ServerError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn require_not_managing_owner(
+    pool: &PgPool,
+    server_id: Uuid,
+    target_user_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), ServerError> {
+    let target = get_server_with_role(pool, server_id, target_user_id).await?;
+    if target.role != "owner" {
+        return Ok(());
+    }
+    let actor = get_server_with_role(pool, server_id, actor_id).await?;
+    if actor.role == "owner" {
+        Ok(())
+    } else {
+        Err(ServerError::Forbidden)
+    }
+}
+
 pub async fn create_role(
     pool: &PgPool,
     server_id: Uuid,
@@ -2398,15 +2509,26 @@ pub async fn create_role(
     .await?;
     let name = validate_category_name(name)?;
     let permissions = validate_permissions(permissions)?;
+    require_permissions_subset(pool, server_id, actor_id, permissions).await?;
+    let ceiling = role_ceiling(pool, server_id, actor_id).await?;
     let position = match position {
-        Some(position) => position,
+        Some(position) => {
+            if !ceiling.bypass && position > ceiling.highest_position {
+                return Err(ServerError::Forbidden);
+            }
+            position
+        }
         None => {
-            sqlx::query_scalar(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM roles WHERE server_id = $1",
-            )
-            .bind(server_id)
-            .fetch_one(pool)
-            .await?
+            if ceiling.bypass {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM roles WHERE server_id = $1",
+                )
+                .bind(server_id)
+                .fetch_one(pool)
+                .await?
+            } else {
+                ceiling.highest_position
+            }
         }
     };
     let record = sqlx::query_as::<_, RoleRecord>(
@@ -2469,6 +2591,19 @@ pub async fn update_role(
         Some(permissions) => Some(validate_permissions(permissions)?),
         None => None,
     };
+    let existing = load_role_in_server(pool, server_id, role_id)
+        .await
+        .map_err(|error| match error {
+            ServerError::Validation { .. } => ServerError::ChannelNotFound,
+            other => other,
+        })?;
+    require_role_below_ceiling(pool, server_id, actor_id, existing.position).await?;
+    if let Some(granted) = validated_permissions {
+        require_permissions_subset(pool, server_id, actor_id, granted).await?;
+    }
+    if let Some(new_position) = position {
+        require_role_below_ceiling(pool, server_id, actor_id, new_position).await?;
+    }
     let record = sqlx::query_as::<_, RoleRecord>(
         "UPDATE roles SET name = COALESCE($3, name), permissions = COALESCE($4, permissions), position = COALESCE($5, position) WHERE id = $1 AND server_id = $2 RETURNING id, server_id, name, permissions, position, is_default",
     )
@@ -2498,19 +2633,19 @@ pub async fn delete_role(
         discord_core::servers::PERM_MANAGE_ROLES,
     )
     .await?;
-    let is_default: Option<bool> =
-        sqlx::query_scalar("SELECT is_default FROM roles WHERE id = $1 AND server_id = $2")
-            .bind(role_id)
-            .bind(server_id)
-            .fetch_optional(pool)
-            .await?;
-    match is_default {
-        None => Err(ServerError::ChannelNotFound),
-        Some(true) => Err(ServerError::Validation {
+    let existing = load_role_in_server(pool, server_id, role_id)
+        .await
+        .map_err(|error| match error {
+            ServerError::Validation { .. } => ServerError::ChannelNotFound,
+            other => other,
+        })?;
+    require_role_below_ceiling(pool, server_id, actor_id, existing.position).await?;
+    match existing.is_default {
+        true => Err(ServerError::Validation {
             field: "role_id",
             message: "the default role cannot be deleted".to_string(),
         }),
-        Some(false) => {
+        false => {
             sqlx::query("DELETE FROM roles WHERE id = $1 AND server_id = $2")
                 .bind(role_id)
                 .bind(server_id)
@@ -2556,7 +2691,10 @@ pub async fn assign_role_to_member(
         discord_core::servers::PERM_MANAGE_ROLES,
     )
     .await?;
-    require_role_in_server(pool, server_id, role_id).await?;
+    let role = load_role_in_server(pool, server_id, role_id).await?;
+    require_role_below_ceiling(pool, server_id, actor_id, role.position).await?;
+    require_permissions_subset(pool, server_id, actor_id, role.permissions).await?;
+    require_not_managing_owner(pool, server_id, target_user_id, actor_id).await?;
     get_server_with_role(pool, server_id, target_user_id).await?;
     sqlx::query(
         "INSERT INTO server_member_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -2582,6 +2720,9 @@ pub async fn remove_role_from_member(
         discord_core::servers::PERM_MANAGE_ROLES,
     )
     .await?;
+    let role = load_role_in_server(pool, server_id, role_id).await?;
+    require_role_below_ceiling(pool, server_id, actor_id, role.position).await?;
+    require_not_managing_owner(pool, server_id, target_user_id, actor_id).await?;
     sqlx::query("DELETE FROM server_member_roles WHERE user_id = $1 AND role_id = $2")
         .bind(target_user_id)
         .bind(role_id)
