@@ -13931,81 +13931,6 @@ impl Render for HomeScreen {
                                                                     .child("Cancel"),
                                                             ),
                                                     );
-                                                } else if message.author_id
-                                                    == screen.current_user_id
-                                                {
-                                                    let message_id = message.id.clone();
-                                                    let body = message.body.clone();
-                                                    let delete_id = message.id.clone();
-                                                    item = item.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .id(format!("edit-{}", message.id))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(0xffffff22))
-                                                            .on_click(cx.listener(
-                                                                move |screen, _, _, cx| {
-                                                                    screen.start_edit(
-                                                                        message_id.clone(),
-                                                                        body.clone(),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .child("Edit"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(format!("delete-{}", message.id))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .bg(rgba(crate::theme::DANGER))
-                                                            .on_click(cx.listener(
-                                                                move |screen, _, _, cx| {
-                                                                    screen.delete_current_message(
-                                                                        delete_id.clone(),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .child("Delete"),
-                                                    ),
-                                            );
-                                                }
-                                                if message.author_id != screen.current_user_id
-                                                    && screen.can_manage_pins()
-                                                    && screen.is_hovered(&message.id)
-                                                {
-                                                    let delete_id = message.id.clone();
-                                                    item = item.child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .gap_2()
-                                                            .child(
-                                                                div()
-                                                                    .id(format!("moderate-delete-{}", message.id))
-                                                                    .px_2()
-                                                                    .py_0p5()
-                                                                    .rounded_md()
-                                                                    .cursor_pointer()
-                                                                    .bg(rgba(crate::theme::DANGER))
-                                                                    .text_sm()
-                                                                    .on_click(cx.listener(move |screen, _, _, cx| {
-                                                                        screen.delete_current_message(delete_id.clone(), cx)
-                                                                    }))
-                                                                    .child("Delete"),
-                                                            ),
-                                                    );
                                                 }
                                                 let toolbar = if screen.is_hovered(&message.id) {
                                                     let t_id = message.id.clone();
@@ -14178,6 +14103,22 @@ impl Render for HomeScreen {
                                                                 .child("Delete"),
                                                         );
 
+                                                    }
+                                                    if !t_own && screen.can_manage_pins() {
+                                                        toolbar = toolbar.child(
+                                                            div()
+                                                                .id(format!("toolbar-delete-{}", message.id))
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .bg(rgba(0xffffff14))
+                                                                .text_xs()
+                                                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                                                    screen.delete_current_message(t_id.clone(), cx);
+                                                                }))
+                                                                .child("Delete"),
+                                                        );
                                                     }
                                                     toolbar
                                                 } else {
