@@ -835,6 +835,20 @@ pub fn set_slowmode(
         .ok_or_else(|| "missing slowmode_seconds in response".to_string())
 }
 
+pub fn close_group(base_url: &str, access_token: &str, group_id: &str) -> Result<(), String> {
+    let (status, response) = request_raw(
+        base_url,
+        "POST",
+        &format!("/groups/{group_id}/close"),
+        None,
+        Some(access_token),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("{status}: {response}"));
+    }
+    Ok(())
+}
+
 pub fn rename_group(
     base_url: &str,
     access_token: &str,
@@ -2592,9 +2606,9 @@ fn parse_base_url(base_url: &str) -> Result<(String, String), String> {
 mod tests {
     use super::{
         add_channel_member, add_reaction, assign_channel_category, assign_forum_tag,
-        backfill_search_index, close_direct_conversation, complete_attachment, create_category,
-        create_channel, create_group, create_role, create_server, delete_message, download_url,
-        edit_message, join_voice_channel, list_categories, list_channel_members,
+        backfill_search_index, close_direct_conversation, close_group, complete_attachment,
+        create_category, create_channel, create_group, create_role, create_server, delete_message,
+        download_url, edit_message, join_voice_channel, list_categories, list_channel_members,
         list_direct_conversations, list_encrypted_channel_messages, list_group_messages,
         list_messages, list_pending_channel_welcomes, list_reactions, list_roles,
         list_saved_messages, list_server_members, list_threads, list_unread_counters,
@@ -2813,6 +2827,13 @@ mod tests {
         let base = spawn_one_shot_server("204 No Content", "");
 
         close_direct_conversation(&base, "token", "conv1").unwrap();
+    }
+
+    #[test]
+    fn close_group_succeeds_on_no_content() {
+        let base = spawn_one_shot_server("204 No Content", "");
+
+        close_group(&base, "token", "grp1").unwrap();
     }
 
     #[test]

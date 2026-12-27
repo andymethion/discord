@@ -6164,6 +6164,25 @@ impl HomeScreen {
         cx.notify();
     }
 
+    fn close_group_action(&mut self, group_id: String, cx: &mut Context<Self>) {
+        match auth_api::close_group(&self.server_url, &self.access_token, &group_id) {
+            Ok(()) => {
+                if self.selected_group_id.as_deref() == Some(group_id.as_str()) {
+                    self.selected_group_id = None;
+                    self.group_mls_id = None;
+                    self.group_members.clear();
+                    self.group_messages.clear();
+                    self.group_plaintext.clear();
+                    self.stop_realtime();
+                }
+                self.refresh_groups();
+                self.status = "Group closed".to_string();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn rename_selected_group(&mut self, cx: &mut Context<Self>) {
         let Some(group_id) = self.selected_group_id.clone() else {
             self.status = "select a group first".to_string();
@@ -9694,10 +9713,14 @@ impl Render for HomeScreen {
             let selected = self.selected_group_id.as_deref() == Some(group.id.as_str());
             let clicked = group.clone();
             let group_unread = self.unread_for("group", &group.id);
+            let close_group_id = group.id.clone();
             group_list =
                 group_list.child(
                     div()
                         .id(format!("group-{}", group.id))
+                        .flex()
+                        .flex_row()
+                        .items_center()
                         .px_3()
                         .py_2()
                         .rounded_md()
@@ -9715,14 +9738,28 @@ impl Render for HomeScreen {
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.select_group(clicked.clone(), cx)
                         }))
-                        .child(if group_unread > 0 {
+                        .child(div().flex_1().child(if group_unread > 0 {
                             format!(
                                 "{} ({}) \u{00b7} {}",
                                 group.name, group.participant_count, group_unread
                             )
                         } else {
                             format!("{} ({})", group.name, group.participant_count)
-                        }),
+                        }))
+                        .child(
+                            div()
+                                .id(format!("close-group-{}", group.id))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_color(rgba(crate::theme::TEXT_MUTED))
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    cx.stop_propagation();
+                                    screen.close_group_action(close_group_id.clone(), cx)
+                                }))
+                                .child("\u{00d7}"),
+                        ),
                 );
         }
         if self.groups.is_empty() {
