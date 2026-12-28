@@ -11667,6 +11667,8 @@ impl Render for HomeScreen {
                     })
                     .bg(if selected {
                         rgba(0x404249ff)
+                    } else if self.hovered_channel.as_deref() == Some(channel.id.as_str()) {
+                        rgba(0xffffff0a)
                     } else {
                         rgba(0x00000000)
                     })
@@ -12561,7 +12563,28 @@ impl Render for HomeScreen {
                         }
                         cx.notify();
                     }))
-                    .child(self.avatar_element(&item.peer_user_id, &item.peer_display_name))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(self.avatar_element(&item.peer_user_id, &item.peer_display_name))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(gpui::px(0.0))
+                                    .right(gpui::px(0.0))
+                                    .w(gpui::px(14.0))
+                                    .h(gpui::px(14.0))
+                                    .rounded_full()
+                                    .bg(rgba(if self.online_users.contains(&item.peer_user_id) {
+                                        crate::theme::SUCCESS
+                                    } else {
+                                        crate::theme::TEXT_MUTED
+                                    }))
+                                    .border_2()
+                                    .border_color(rgba(crate::theme::BG_PANEL)),
+                            ),
+                    )
                     .child(div().flex_1().child(if item_unread > 0 {
                         format!("{} ({})", item.peer_display_name, item_unread)
                     } else {
@@ -17996,6 +18019,7 @@ mod tests {
                         display_name: "Marie Dupont".to_string(),
                         avatar_file_id: None,
                     });
+                    screen.online_users.insert("user2".to_string());
                     screen.direct_messages = vec![
                         discord_core::conversations::DirectMessageSummary {
                             id: "dmsg2".to_string(),
